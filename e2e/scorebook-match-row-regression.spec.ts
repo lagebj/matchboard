@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 
 /**
  * Shared Match Presentation correction — issues #852 (scheduled kickoff-time overflow /
@@ -23,14 +23,6 @@ const VIEWPORTS = [
 ];
 
 const THEMES: ("light" | "dark")[] = ["light", "dark"];
-
-/** Whether an element's own text is being clipped by CSS truncation (`text-overflow: ellipsis` +
- * `overflow: hidden`) — `scrollWidth` exceeding `clientWidth` is the standard real-DOM signal;
- * jsdom cannot compute either. */
-async function isTruncated(page: Page, testId: string, text: string) {
-  const locator = page.getByTestId(testId).getByText(text, { exact: true });
-  return locator.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
-}
 
 for (const viewport of VIEWPORTS) {
   for (const theme of THEMES) {
@@ -62,14 +54,36 @@ for (const viewport of VIEWPORTS) {
         expect(intersects).toBe(false);
       });
 
-      test("issue #852: 'Scheduled' remains readable and the opponent name stays identifiable", async ({ page }) => {
+      test("issue #852: 'Scheduled' remains readable and the opponent name stays fully readable, never clipped", async ({
+        page,
+      }) => {
         const row = page.getByTestId("row-scheduled-long-opponent-home");
         await expect(row.getByText("Scheduled")).toBeVisible();
-        // At every tested width, the full opponent name is visible somewhere in the row — either
-        // not truncated at all, or (320px only) still present on a wrapped secondary line.
-        await expect(row.getByText("Nordbyen FK", { exact: true })).toBeVisible();
-        if (viewport.width >= 390) {
-          expect(await isTruncated(page, "row-scheduled-long-opponent-home", "Nordbyen FK")).toBe(false);
+        const nameEl = row.getByText("Nordbyen FK", { exact: true });
+        await expect(nameEl).toBeVisible();
+
+        // Real geometry, at every tested width including 320px — not just "an element with this
+        // text exists." `scrollWidth > clientWidth` is the real-DOM signal for CSS
+        // ellipsis/clip truncation; jsdom cannot compute either, so this is Playwright-only
+        // coverage. The design intentionally allows the date to wrap onto its own line at the
+        // narrowest widths (freeing the name's own row for the full name) — but the name itself,
+        // which never wraps (single-line `truncate`), must never actually be clipped as a result.
+        const metrics = await nameEl.evaluate((el) => ({
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+          textContent: el.textContent,
+        }));
+        expect(metrics.textContent).toBe("Nordbyen FK");
+        expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
+
+        // Belt-and-braces: the name element's own bounding box must not extend past the row's
+        // right edge (would indicate overflow bleeding rather than clean ellipsis clipping).
+        const nameBox = await nameEl.boundingBox();
+        const rowBox = await row.boundingBox();
+        expect(nameBox).not.toBeNull();
+        expect(rowBox).not.toBeNull();
+        if (nameBox && rowBox) {
+          expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + 1);
         }
       });
 
