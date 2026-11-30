@@ -1,5 +1,13 @@
 # Gate E — Wave 3 Current-State Audit (E03, E07)
 
+> **Remediation note (2026-11-30):** §4/§5 below were updated after an independent external
+> review found the original candidate's E07 window-boundary presentation conflated SUPPORTING
+> match counts with ELIGIBLE match totals and derived dates from the wrong fields. Full detail:
+> `REVIEW_RECORD.md` "Remediation review", `DATA_TRUTH_AND_FIXTURES.md`. The production-code audit
+> in §1-§3 and the "Production implementation" sections are otherwise unchanged by the
+> remediation — no new production code was read or audited; only this wave's own UI-Lab-only
+> presentation changed.
+
 ## E03 — Season Review Overview
 
 ### Production implementation (verified by reading the actual code, not assumed from docs)
@@ -169,25 +177,29 @@
 
 ### 4. Data or evidence gaps
 
-- None for the two-window comparison itself: `sample.matches`, `sample.recentMatches`,
-  `firstObservedAt`, `lastObservedAt` are all already on the real contract and already populated
-  by the real builder. No new field or domain calculation is required to show both windows.
-- Window **start/end calendar boundaries** are not stored per-window on `TeamSeasonPattern` — only
-  `firstObservedAt`/`lastObservedAt` (the pattern's overall span) and `sample.recentMatches` (a
-  count, not a date) exist. A precise "recent window started on <date>" boundary is therefore
-  **approximated** in this wave's directional component from `lastObservedAt` and the
-  `recentMatches` count rather than read from an exact stored recent-window-start date — disclosed
-  explicitly in `DATA_TRUTH_AND_FIXTURES.md` and the component's own UI text, never presented as
-  more precise than it is.
+- None for the two-window comparison itself: `sample.matches`, `sample.recentMatches` are already
+  on the real contract and already populated by the real builder. No new field or domain
+  calculation is required to show both windows' SUPPORTING counts.
+- Window **start/end calendar boundaries and eligible-match totals** are not stored per-window on
+  `TeamSeasonPattern` at all — only `firstObservedAt`/`lastObservedAt` (the pattern's own overall
+  observation span, not a window boundary) and `sample.recentMatches` (a supporting-match count,
+  not a date or an eligible-match total) exist. This wave's remediation (2026-11-30) resolved this
+  gap entirely within UI-Lab-only code — not by approximating from `firstObservedAt`/
+  `lastObservedAt` (the original candidate's defect) but by having the UI-Lab fixture itself carry
+  the real match-level dates and deriving exact window boundaries and eligible totals directly
+  from them (`SeasonWindowBounds`, `seasonal-themes-fixtures.ts`). The production contract still
+  has no equivalent field — see `BLOCKERS.md` BLK-E07-01.
 
 ### 5. Directional capabilities needed only in UI Lab
 
 - `SeasonalWindowBreakdown` (`src/app/dev/ui-lab/gate-e/e07-seasonal-themes/shared/
-  seasonal-window-breakdown.tsx`): reads only existing `TeamSeasonPattern` fields, derives
-  "earlier matches" as `sample.matches - sample.recentMatches` (the same subtraction
-  `presentTacticalTheme()`'s own "of the last 4" clause already implies), and renders both
-  windows through the real `PeriodBars` primitive. No second recurring-theme or trajectory
-  algorithm.
+  seasonal-window-breakdown.tsx`): reads the real pattern's `sample.matches`/`sample.recentMatches`
+  (SUPPORTING counts; "earlier" is still the same legitimate `sample.matches - sample.recentMatches`
+  subtraction `presentTacticalTheme()`'s own "of the last 4" clause already implies) alongside a
+  separate `SeasonWindowBounds` argument (real fixture dates, real ELIGIBLE-match totals per
+  window), and renders both windows through the real `PeriodBars` primitive, explicitly labelling
+  each count "N of M eligible matches" so the two numbers are never confused. No second
+  recurring-theme or trajectory algorithm.
 
 ### 6. Capabilities that cannot be represented without further authorisation
 

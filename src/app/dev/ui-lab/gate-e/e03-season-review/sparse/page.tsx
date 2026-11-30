@@ -23,7 +23,6 @@ export default async function E03SparsePage({ searchParams }: { searchParams: Pr
   const activeTab = resolveSeasonReviewTab(tab);
   const fixture = buildE03SparseFixture();
   const currentModel = buildSeasonReviewViewModel(fixture.current);
-  const previousModel = fixture.previous ? buildSeasonReviewViewModel(fixture.previous) : null;
 
   return (
     <div className="min-h-screen">
@@ -53,8 +52,8 @@ export default async function E03SparsePage({ searchParams }: { searchParams: Pr
             <>
               <SeasonReviewOverview stories={currentModel.stories} />
               <SeasonReviewComparatorPanel
-                currentStories={currentModel.stories}
-                previousStories={previousModel?.stories ?? null}
+                current={{ leagueSeasonId: fixture.leagueSeasonId, ...fixture.current.opportunityDistribution }}
+                previous={fixture.previous ? { leagueSeasonId: fixture.previous.leagueSeasonId, ...fixture.previous.opportunityDistribution } : null}
                 previousLeagueSeasonName={fixture.previousLeagueSeasonName}
               />
             </>

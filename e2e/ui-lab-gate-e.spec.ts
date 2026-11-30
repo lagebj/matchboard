@@ -547,6 +547,16 @@ test.describe("E03 — story-first Season Review", () => {
     await expect(page.getByText(/vs Autumn 2026/).first()).toBeVisible();
   });
 
+  test("rich: the comparator shows denominator-normalised shares and a percentage-point change, not a misleading raw-count delta", async ({ page }) => {
+    await page.goto(`${E03}/rich`);
+    const comparatorText = await page.locator("[data-e03-comparator]").innerText();
+    // 3 of 22 (13.6%) this season vs 7 of 20 (35.0%) in the previous season.
+    expect(comparatorText).toContain("3 of 22 players (13.6%)");
+    expect(comparatorText).toContain("7 of 20 players (35.0%)");
+    // The percentage-point change (21.4 pp), never a raw count difference.
+    expect(comparatorText).toContain("21.4 pp");
+  });
+
   test("rich: switching to the Teams tab preserves the Season Review heading and shows both teams", async ({ page }) => {
     await page.goto(`${E03}/rich`);
     await page.getByRole("link", { name: "Teams", exact: true }).click();
@@ -587,12 +597,23 @@ test.describe("E03 — story-first Season Review", () => {
 });
 
 test.describe("E07 — seasonal team themes", () => {
-  test("two-windows: both themes render with distinct trajectory labels and the directional window breakdown", async ({ page }) => {
+  test("two-windows: both themes render with distinct trajectory labels and explicit, accurate window boundaries", async ({ page }) => {
     await page.goto(`${E07}/two-windows`);
     await expect(page.getByText("Less evident recently").first()).toBeVisible();
     await expect(page.getByText("Stronger recently").first()).toBeVisible();
-    await expect(page.getByText(/^Earlier \(from/).first()).toBeVisible();
-    await expect(page.getByText(/^Recent \(last/).first()).toBeVisible();
+    await expect(page.getByText("Emerging pattern")).toHaveCount(0);
+
+    const breakdowns = page.locator("[data-e07-window-breakdown]");
+    await expect(breakdowns).toHaveCount(2);
+    for (let i = 0; i < 2; i++) {
+      const text = await breakdowns.nth(i).innerText();
+      // Real fixture match dates, not observation-creation timestamps.
+      expect(text).toContain("Earlier (2027-02-14 to 2027-03-21)");
+      expect(text).toContain("Recent (2027-04-11 to 2027-05-02)");
+      // Supporting-match counts are explicitly distinguished from eligible-match totals.
+      expect(text).toMatch(/of 6 eligible matches earlier/);
+      expect(text).toMatch(/of 4 eligible matches recently/);
+    }
     await expect(page.getByText("Directional — UI Lab only").first()).toBeVisible();
   });
 

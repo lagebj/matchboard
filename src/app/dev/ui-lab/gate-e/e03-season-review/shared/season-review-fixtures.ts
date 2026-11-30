@@ -47,11 +47,14 @@ function emptyTrendRollup(totalPlayersConsidered: number): SeasonTrendRollup {
 
 /**
  * SPARSE: a league season with deliberately limited recorded evidence -- most families are
- * genuinely empty (never padded). Only one family (unresolved coaching themes) clears its
- * eligibility bar, so the real selector emits exactly one story. The zero-story case (every
- * family empty) is covered by a focused unit test on `buildSeasonReviewViewModel()` itself
- * rather than a second visual route (`09_SEASON_REVIEW.md`/mission brief: "may be covered
- * within focused component tests if a separate visual candidate is not needed").
+ * genuinely empty (never padded). Two families clear their eligibility bar (Opportunity
+ * distribution: 1 of 9 players without core opportunity; Unresolved coaching themes: 1 active
+ * focus), so the real selector emits exactly two stories -- fewer than the 3-5 rich range, never
+ * padded to a fixed count (`season-review-fixtures.test.ts` asserts this exact pair). The
+ * zero-story case (every family empty) is covered by a focused unit test on
+ * `buildSeasonReviewViewModel()` itself rather than a second visual route (`09_SEASON_REVIEW.md`/
+ * mission brief: "may be covered within focused component tests if a separate visual candidate
+ * is not needed").
  */
 export function buildE03SparseFixture(): SeasonReviewFixtureScenario {
   const leagueSeasonId = "gate-e-w3-e03-sparse-ls";

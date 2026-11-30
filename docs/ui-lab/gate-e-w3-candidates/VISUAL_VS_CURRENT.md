@@ -54,13 +54,16 @@ for a rendered screenshot comparison, same reasoning as above. Described from
    own match counts side by side (a real `PeriodBars` bar pair), next to the same real trajectory
    and confidence labels — the conclusion and its own supporting counts are both visible at once.
 4. **User-impact proof**: `GATE-E-W3-E07-TWO-WINDOWS` lets a reviewer verify, from the same
-   screen, that "Stronger recently" for the pressing pattern is backed by 4 earlier and 4 recent
-   matches (not, say, 1 earlier match versus 4 recent ones) — a sanity check production's current
-   label alone does not support. `GATE-E-W3-E07-INSUFFICIENT` demonstrates the current production
-   empty state is already honest (no change proposed there) and names exactly why no comparison
-   is possible (2 completed matches, below the engine's own bar).
-5. **Accepted trade-offs**: the window breakdown approximates window boundaries from existing
-   fields (no exact per-window start date exists in the real contract, `CURRENT_STATE_AUDIT.md`
-   §4) — disclosed in its own rendered text, not presented as more precise than the real data
-   supports. It is UI-Lab-only; adding it to production `TeamPatternsTab` is a separate,
-   unauthorised shared-component change.
+   screen, that "Stronger recently" for the pressing pattern is backed by 2 of 6 eligible earlier
+   matches versus 4 of 4 eligible recent matches (not, say, an unsupported or borderline split) —
+   a sanity check production's current label alone does not support. `GATE-E-W3-E07-INSUFFICIENT`
+   demonstrates the current production empty state is already honest (no change proposed there)
+   and names exactly why no comparison is possible (2 completed matches, below the engine's own
+   bar).
+5. **Accepted trade-offs**: the window breakdown's dates and eligible-match totals come from the
+   UI-Lab fixture's own real match list (exact, not approximated, within this fixture) — but the
+   production `TeamSeasonPattern` contract itself still has no equivalent per-window boundary
+   field (`CURRENT_STATE_AUDIT.md` §4, `BLOCKERS.md` BLK-E07-01), so a real production match set
+   would need the same fixture-level match dates this UI-Lab wrapper assumes are already
+   available to the caller. It is UI-Lab-only; adding it to production `TeamPatternsTab` is a
+   separate, unauthorised shared-component change.

@@ -2,7 +2,7 @@
   "programmeRevision": "0.169.20",
   "baseCommitSha": "0e9311094fc886faf4f8b6453ffb66c5b1ca28b3",
   "authority": "UI_LAB_DESIGN_REFERENCE_ONLY — dev-only, production-disabled candidate presentation under src/app/dev/ui-lab/gate-e/e03-season-review/ and src/app/dev/ui-lab/gate-e/e07-seasonal-themes/. Not a production implementation, not an authorization, not a security proof. Scope and authority sources: docs/ui-lab/gate-e-w3-candidates/SOURCE_RECONCILIATION.md.",
-  "note": "Gate E W3 — E03 (Season Review / story-first season evidence, XR-A01 XR-A02 XR-A04 XR-V01) and E07 (Season review / Assistant Coach seasonal themes). Four child candidates of two official register rows. E03's two states (sparse, rich) reuse the real, unmodified buildSeasonReviewViewModel(), SeasonReviewOverview, SeasonReviewTeams, SeasonReviewDevelopment and the real getSeasonReviewTabs()/resolveSeasonReviewTab() local-tab contract — these are pure, prop-driven production components needing no fixture-safe seam (unlike Gate B/D's self-fetching components). A UI-Lab-only directional SeasonReviewComparatorPanel runs the same real selector twice (current + previous league season) to demonstrate the XR-A01 comparator and an XR-A02 distribution visual production's real Overview card does not render today (BLK-E03-01/02). E07's two states (two-windows, insufficient) reuse the real, unmodified TeamPatternsTab and presentPattern()/trajectoryLabel()/confidenceLabel() (ADR-0156 Team Season Profile) against typed TeamSeasonPattern fixtures. A UI-Lab-only directional SeasonalWindowBreakdown shows each pattern's own earlier/recent observation counts (derived only from existing sample.matches/sample.recentMatches fields, no new domain calculation) alongside the real trajectory/confidence labels production already renders without this per-window breakdown (BLK-E07-01/02). The insufficient state renders the real, unmodified TeamPatternsTab empty-evidence state with zero fixture patterns, matching what the real builder's own sufficiency gates would themselves exclude. No production route, shared component, or domain service changed. Players/Opportunity tabs are out of this wave's scope (self-fetching children would need a new fixture-safe seam; the register row's acceptance question does not require them) — see WAVE_SCOPE.md. All four candidates are CANDIDATE, pending owner review — none approved, none merged, none self-approved. E04-E06/E08 deferred. One unrelated, pre-existing flaky test (player-development-cycle-insight.test.ts) was observed during validation and filed as issue #856 (BLK-E07-03) — not fixed in this PR, out of scope.",
+  "note": "Gate E W3 — E03 (Season Review / story-first season evidence, XR-A01 XR-A02 XR-A04 XR-V01) and E07 (Season review / Assistant Coach seasonal themes). Four child candidates of two official register rows. Remediated 2026-11-30 after an independent external review found three evidence-integrity defects (full detail: REVIEW_RECORD.md 'Remediation review'). E03's two states (sparse, rich) reuse the real, unmodified buildSeasonReviewViewModel(), SeasonReviewOverview, SeasonReviewTeams, SeasonReviewDevelopment and the real getSeasonReviewTabs()/resolveSeasonReviewTab() local-tab contract — these are pure, prop-driven production components needing no fixture-safe seam. A UI-Lab-only directional SeasonReviewComparatorPanel reads the raw OpportunityDistributionInput facts for the current and (when available) a previous league season directly and compares SHARES via compareOpportunityShares() (opportunity-share-comparison.ts), expressed in percentage points — never raw counts across differently-sized populations, and never conflating a genuine recorded zero with 'no data' — to demonstrate the XR-A01 comparator and an XR-A02 distribution visual production's real Overview card does not render today (BLK-E03-01/02). E07's two states (two-windows, insufficient) reuse the real, unmodified TeamPatternsTab, presentPattern()/trajectoryLabel()/confidenceLabel() (ADR-0156 Team Season Profile presentation) AND buildTacticalThemePatterns()/classifyThemeTrajectory()/classifyThemeConfidence() (the real pattern/trajectory/confidence CLASSIFIERS, qualitative-patterns.ts/trajectory.ts) — every TeamSeasonPattern in this wave is the classifier's own output against a fixed 10-match, match-level observation fixture, never a hand-assigned literal. A UI-Lab-only directional SeasonalWindowBreakdown shows each pattern's own earlier/recent SUPPORTING match counts (the same sample.matches/sample.recentMatches subtraction as before) alongside real window boundary dates and ELIGIBLE-match totals from a SeasonWindowBounds wrapper carrying the fixture's own real match dates (never approximated from firstObservedAt/lastObservedAt) (BLK-E07-01/02). The insufficient state calls the real builder with zero observations rather than hand-constructing the zero-pattern outcome. No production route, shared component, or domain service changed. Players/Opportunity tabs are out of this wave's scope — see WAVE_SCOPE.md. All four candidates are CANDIDATE, pending owner review — none approved, none merged, none self-approved. E04-E06/E08 deferred. One unrelated, pre-existing flaky test (player-development-cycle-insight.test.ts) was observed during validation and filed as issue #856 (BLK-E07-03) — not fixed in this PR, out of scope.",
   "candidates": [
     {
       "scenarioId": "GATE-E-W3-E03-SPARSE",
@@ -19,6 +19,7 @@
         "src/components/touchline/shell/touchline-page-header.tsx",
         "src/app/dev/ui-lab/gate-e/e03-season-review/shared/season-review-fixtures.ts",
         "src/app/dev/ui-lab/gate-e/e03-season-review/shared/season-review-comparator-panel.tsx",
+        "src/app/dev/ui-lab/gate-e/e03-season-review/shared/opportunity-share-comparison.ts",
         "src/app/dev/ui-lab/gate-e/e03-season-review/sparse/page.tsx"
       ],
       "lifecycle": "production",
@@ -29,7 +30,7 @@
       "baselineAssetRef": "NO_BASELINE_CAPABILITY for a rendered comparison — production /season requires authentication; current behaviour is described from code in CURRENT_STATE_AUDIT.md and VISUAL_VS_CURRENT.md.",
       "knownGaps": [
         "BLK-E03-01: production SeasonReviewOverview renders supportingVisual as two plain numbers, not a seven-primitive evidence visualization.",
-        "BLK-E03-02: buildSeasonReviewViewModel() has no comparator input; the directional comparator panel is UI-Lab-only.",
+        "BLK-E03-02: buildSeasonReviewViewModel() has no comparator input; the directional comparator panel is UI-Lab-only (remediated 2026-11-30 to compare denominator-normalised shares, not raw counts).",
         "BLK-E03-03: Players/Opportunity tabs are out of this wave's candidate routes."
       ],
       "approval": null
@@ -51,6 +52,7 @@
         "src/components/touchline/shell/touchline-page-header.tsx",
         "src/app/dev/ui-lab/gate-e/e03-season-review/shared/season-review-fixtures.ts",
         "src/app/dev/ui-lab/gate-e/e03-season-review/shared/season-review-comparator-panel.tsx",
+        "src/app/dev/ui-lab/gate-e/e03-season-review/shared/opportunity-share-comparison.ts",
         "src/app/dev/ui-lab/gate-e/e03-season-review/rich/page.tsx"
       ],
       "lifecycle": "production",
@@ -61,7 +63,7 @@
       "baselineAssetRef": "NO_BASELINE_CAPABILITY for a rendered comparison — see CURRENT_STATE_AUDIT.md and VISUAL_VS_CURRENT.md.",
       "knownGaps": [
         "BLK-E03-01 (as above) — this candidate's DistributionBar usage is directional, not a production change.",
-        "BLK-E03-02 (as above) — the DeltaMetric comparator is directional, not a production change.",
+        "BLK-E03-02 (as above) — the DeltaMetric comparator is directional and now share-based (percentage points), not a production change.",
         "BLK-E03-03: Players/Opportunity tabs are out of this wave's candidate routes."
       ],
       "approval": null
@@ -74,6 +76,9 @@
       "componentOwners": [
         "src/lib/team-season-profile/contracts.ts",
         "src/lib/team-season-profile/presentation.ts",
+        "src/lib/team-season-profile/qualitative-patterns.ts",
+        "src/lib/team-season-profile/trajectory.ts",
+        "src/lib/team-season-profile/rate-comparison.ts",
         "src/components/team/team-patterns-tab.tsx",
         "src/components/shell/org-slug-context.tsx",
         "src/components/viz/period-bars.tsx",
@@ -89,7 +94,7 @@
       "dataContractRef": "docs/ui-lab/gate-e-w3-candidates/DATA_TRUTH_AND_FIXTURES.md",
       "baselineAssetRef": "NO_BASELINE_CAPABILITY for a rendered comparison — production Team Season Profile requires authentication; current behaviour is described from code in CURRENT_STATE_AUDIT.md and VISUAL_VS_CURRENT.md.",
       "knownGaps": [
-        "BLK-E07-01: TeamSeasonPattern has no stored per-window start/end date; the breakdown approximates window boundaries from firstObservedAt/lastObservedAt/recentMatches.",
+        "BLK-E07-01: TeamSeasonPattern has no stored per-window start/end date or eligible-match total; remediated 2026-11-30 to read a UI-Lab-only SeasonWindowBounds wrapper carrying the fixture's own real match dates instead of approximating from firstObservedAt/lastObservedAt.",
         "BLK-E07-02: production TeamPatternsTab never renders this per-window breakdown; it is UI-Lab-only and directional."
       ],
       "approval": null
@@ -101,6 +106,7 @@
       "fixtureVersion": 1,
       "componentOwners": [
         "src/lib/team-season-profile/contracts.ts",
+        "src/lib/team-season-profile/qualitative-patterns.ts",
         "src/components/team/team-patterns-tab.tsx",
         "src/components/shell/org-slug-context.tsx",
         "src/components/touchline/shell/touchline-page-header.tsx",

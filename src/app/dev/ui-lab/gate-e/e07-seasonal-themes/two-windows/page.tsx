@@ -6,14 +6,16 @@ import { SeasonalWindowBreakdown } from "../shared/seasonal-window-breakdown";
 import { buildE07TwoWindowsFixture } from "../shared/seasonal-themes-fixtures";
 
 /**
- * Gate E W3 — `GATE-E-W3-E07-TWO-WINDOWS`. One team with two tactical-theme patterns carrying
- * real, independently classified trajectories (`STRENGTHENING` pressing, `WEAKENING` defensive
- * transition) across an explicit earlier/recent window split. Reuses the real, unmodified
- * `TeamPatternsTab` and `presentPattern()`; the two-window breakdown below each theme is
- * UI-Lab-only and directional (see `SeasonalWindowBreakdown`'s own header comment).
+ * Gate E W3 — `GATE-E-W3-E07-TWO-WINDOWS`. One team, one fixed 10-match season fixture run
+ * through the real, unmodified `buildTacticalThemePatterns()` — the resulting two tactical-theme
+ * patterns' trajectories (`STRENGTHENING` pressing, `WEAKENING` defensive transition) are the
+ * classifier's own output, not hand-assigned (see `seasonal-themes-fixtures.ts`). Reuses the
+ * real, unmodified `TeamPatternsTab` and `presentPattern()`; the two-window breakdown below each
+ * theme is UI-Lab-only and directional (see `SeasonalWindowBreakdown`'s own header comment).
  */
 export default function E07TwoWindowsPage() {
-  const { data, patterns } = buildE07TwoWindowsFixture();
+  const { data, patterns, windowBounds } = buildE07TwoWindowsFixture();
+  if (!windowBounds) throw new Error("GATE-E-W3-E07-TWO-WINDOWS fixture must produce window bounds");
 
   return (
     <div className="min-h-screen">
@@ -41,6 +43,7 @@ export default function E07TwoWindowsPage() {
               key={p.key}
               pattern={p}
               title={data.themes.find((t) => t.key === p.key)?.title ?? p.subtype}
+              windowBounds={windowBounds}
             />
           ))}
         </div>

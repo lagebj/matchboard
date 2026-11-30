@@ -18,10 +18,16 @@ describe("Gate E W3 — E03 rich season evidence", () => {
     expect(screen.getByText("Unresolved coaching and development themes")).toBeInTheDocument();
   });
 
-  it("the directional comparator panel shows a real distribution and a real delta against the previous season", async () => {
-    await renderPage();
+  it("the directional comparator panel shows denominator-normalised shares and a percentage-point change, not a raw-count delta", async () => {
+    const { container } = await renderPage();
     expect(screen.getByText("Opportunity distribution — distribution and comparator")).toBeInTheDocument();
     expect(screen.getAllByText(/vs Autumn 2026/).length).toBeGreaterThan(0);
+    const text = container.textContent ?? "";
+    // 3 of 22 (13.6%) this season vs 7 of 20 (35.0%) previous season -- both counts AND shares visible.
+    expect(text).toContain("3 of 22 players (13.6%)");
+    expect(text).toContain("7 of 20 players (35.0%)");
+    // The percentage-point change (-21.4 pp), not the raw count difference.
+    expect(text).toContain("21.4 pp");
   });
 
   it("Teams tab shows both teams' real support/movement distribution and recurring patterns", async () => {

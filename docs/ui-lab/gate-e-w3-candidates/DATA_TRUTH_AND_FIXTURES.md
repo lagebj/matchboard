@@ -1,5 +1,29 @@
 # Gate E W3 — Data Truth and Fixtures (E03, E07)
 
+## Remediation (2026-11-30)
+
+A remediation pass corrected three evidence-integrity defects the independent external review
+found in the original candidate (full detail: `REVIEW_RECORD.md` "Remediation review"):
+
+1. **E07 trajectory/confidence were hand-assigned, not derived.** `seasonal-themes-fixtures.ts`
+   now supplies a fixed 10-match, match-level `TeamThemeObservation[]` fixture and runs it through
+   the real, unmodified `buildTacticalThemePatterns()` (`qualitative-patterns.ts`). Every
+   `trajectory`/`evidenceStrength` value below is that function's real output — passing a
+   hand-assigned literal through `presentPattern()` never validated it was classified correctly,
+   because `presentPattern()` only presents an already-classified value.
+2. **E07 window presentation conflated supporting-match counts with eligible-match totals, and
+   used observation timestamps as if they were window boundaries.** `SeasonalWindowBreakdown` now
+   takes an explicit `SeasonWindowBounds` (real fixture match dates, real eligible-match totals
+   per window) and labels "N of M eligible matches" per window, instead of deriving a boundary
+   date from `firstObservedAt`/`lastObservedAt`.
+3. **E03's comparator passed raw counts across differently-sized populations.** The directional
+   comparator now compares SHARES (percentages of each season's own total) via
+   `compareOpportunityShares()` (`opportunity-share-comparison.ts`), expressing the change in
+   percentage points, and treats a genuinely recorded zero as a valid, usable baseline rather than
+   gating the whole panel on the canonical story selector's own eligibility decision.
+
+The sections below describe the fixtures as they exist **after** this remediation.
+
 ## Determinism
 
 No fixture uses `Date.now()` or any clock-dependent default. Every date is a fixed ISO string:
@@ -8,9 +32,11 @@ No fixture uses `Date.now()` or any clock-dependent default. Every date is a fix
   recurring-pattern helper), `2027-05-30T00:00:00.000Z`/`2027-05-23T00:00:00.000Z` (rich season's
   own recurring-pattern/movement dates), `2026-10-28T00:00:00.000Z` (the previous season's own
   recurring-pattern date).
-- E07: `2027-02-14T00:00:00.000Z`/`2027-05-23T00:00:00.000Z` (pressing pattern's
-  `firstObservedAt`/`lastObservedAt`), `2027-03-01T00:00:00.000Z`/`2027-05-30T00:00:00.000Z`
-  (defensive-transition pattern).
+- E07: ten fixed completed-match kickoff dates from `2027-02-14` to `2027-05-02`
+  (`TWO_WINDOWS_MATCHES`), plus fourteen fixed `TeamThemeObservation.createdAt` timestamps in the
+  same range (`TWO_WINDOWS_OBSERVATIONS`) — both are plain data, never read by any trajectory/
+  confidence computation itself (the classifier only ever reasons about match-ID set membership
+  in the earlier/recent window, never about a timestamp's value).
 
 Both `e03-season-review/*/page.tsx` and `e07-seasonal-themes/*/page.tsx` are plain React Server
 Components with no client-side state, no `useState`/`useEffect`, and (for E07) no searchParams at
@@ -47,33 +73,59 @@ data, but run through the real domain functions (`buildSeasonReviewViewModel()`,
 
 ### E07 fixtures (`e07-seasonal-themes/shared/seasonal-themes-fixtures.ts`)
 
-- `buildE07TwoWindowsFixture()` — two `TeamSeasonPattern` objects validated against the real
-  shape every field in `contracts.ts`'s `teamSeasonPatternSchema` expects (though not run through
-  `.parse()` directly in the fixture, since these are typed literals, not JSON payloads — the
-  type system enforces the same shape at compile time). `evidenceStrength`/`trajectory` values
-  are independently chosen per pattern (`ESTABLISHED`/`STRENGTHENING` and `EMERGING`/`WEAKENING`)
-  to demonstrate that confidence and trajectory are genuinely separate dimensions (ADR-0156 §4),
-  never collapsed into one.
-- `buildE07InsufficientFixture()` — zero `TeamSeasonPattern` rows, `completedMatches: 2`. This
-  mirrors what the real `buildTeamSeasonProfile()` would itself produce for a 2-match season (its
-  own sufficiency gates would exclude every candidate pattern before `patterns[]` is populated) —
-  the fixture does not call the real builder (which needs full match/DB-shaped sources, too heavy
-  for a UI-Lab-only candidate, same precedent as E02's fixture-safe stand-in for a private
-  lifecycle function) but reproduces its real, already-tested exclusion OUTCOME directly.
+- `buildE07TwoWindowsFixture()` calls the real, unmodified `buildTacticalThemePatterns()`
+  (`qualitative-patterns.ts`) against:
+  - `TWO_WINDOWS_MATCHES` — 10 fixed completed matches, exact IDs (`match-01`…`match-10`), exact
+    ascending kickoff dates `2027-02-14` → `2027-05-02`.
+  - `TWO_WINDOWS_RECENT_MATCH_IDS` — the real canonical rule ("latest 4 completed matches")
+    applied to those exact dates: `match-07`…`match-10`.
+  - `TWO_WINDOWS_OBSERVATIONS` — 14 fixed `TeamThemeObservation` rows: 6 `PRESSING`/`WORKING`
+    (2 of the 6 earlier matches, all 4 recent matches) and 8 `DEFENSIVE_TRANSITION`/`PROBLEM`
+    (all 6 earlier matches, 2 of the 4 recent matches).
+
+  The builder's own output — not a hand-assigned literal — is what the fixture exports: pressing
+  classifies `STRENGTHENING`/`ESTABLISHED` (earlier rate 2/6 ≈ 0.33 → recent rate 4/4 = 1.0, a
+  genuine, large material difference; 6 distinct supporting matches overall), and defensive
+  transition classifies `WEAKENING`/`ESTABLISHED` (earlier rate 6/6 = 1.0 → recent rate 2/4 = 0.5,
+  a genuine material difference at the classifier's own ≥0.5-absolute/≥50%-relative gate; 8
+  distinct supporting matches overall). Both patterns land on `ESTABLISHED` confidence — this is
+  a mathematical consequence of `STRENGTHENING`/`WEAKENING` requiring ≥2 supporting matches in
+  *each* window (so ≥4 distinct matches total, which is already `classifyThemeConfidence()`'s own
+  `ESTABLISHED` threshold), not a fixture choice — see `seasonal-themes-fixtures.test.ts`'s
+  independent re-derivation of both values from the raw observations.
+- `TWO_WINDOWS_BOUNDS` — a UI-Lab-only `SeasonWindowBounds` wrapper (not a production contract
+  field) carrying the real window boundary dates and eligible-match totals computed directly from
+  `TWO_WINDOWS_MATCHES`: earlier = `2027-02-14` to `2027-03-21` (6 eligible matches), recent =
+  `2027-04-11` to `2027-05-02` (4 eligible matches). `SeasonalWindowBreakdown` reads this directly
+  — it no longer derives a boundary from `firstObservedAt`/`lastObservedAt`.
+- `buildE07InsufficientFixture()` — calls `buildTacticalThemePatterns([], 2, new Set())` (the same
+  real builder, with zero observations and a 2-match season) rather than hand-constructing the
+  "zero patterns" outcome; the builder's own per-phase `continue` on empty observations is what
+  produces `patterns: []`, not an assertion about what it would produce.
 
 ## Known fixture/source assumptions and limitations
 
-- **E07 window dates are approximated, not exact.** `SeasonalWindowBreakdown` labels the recent
-  window as "last N" (a count, matching `presentTacticalTheme()`'s own existing wording) and the
-  earlier window as "from <firstObservedAt>" — it does not claim an exact recent-window start
-  date, because the real `TeamSeasonPattern` contract does not store one (`CURRENT_STATE_AUDIT.md`
-  §4). This is disclosed in the component's own rendered text ("Reads only existing
-  `TeamSeasonPattern` fields") and in `EVIDENCE_PROVENANCE.md`.
+- **The production `TeamSeasonPattern` contract itself still has no per-window boundary-date
+  field** (`CURRENT_STATE_AUDIT.md` §4) — `SeasonWindowBounds` is a UI-Lab-only wrapper carrying
+  real fixture match dates alongside the canonical pattern, not a change to that contract
+  (`BLOCKERS.md` BLK-E07-01). Within this wave's own fixture, the dates and eligible-match totals
+  it carries are exact, not approximated, because the fixture controls the full match list.
 - **E03's comparator assumes the previous season is independently finalised real data, not a
   "before" snapshot of the same season.** The fixture's "previous" `SeasonReviewViewModelInput` is
   a distinct, independently-set set of numbers (not derived by subtracting a delta from the
   current season), matching XR-A01's "two compatible periods" comparator type honestly — it is
   not a synthetic improvement narrative.
+- **E03's comparator compares SHARES, not raw counts.** `compareOpportunityShares()`
+  (`opportunity-share-comparison.ts`) divides each season's `playersWithoutCoreOpportunity` by its
+  own `totalPlayers` before comparing — the rich fixture's 7/20 (35.0%) vs 3/22 (≈13.6%) produces a
+  −21.4 percentage-point change, never the misleading raw-count difference (−4). A genuinely
+  recorded zero in either season (`playersWithoutCoreOpportunity === 0`) is a valid, usable
+  comparator value, and is never conflated with "the canonical story selector omitted this
+  season's story" — the comparator reads the raw `OpportunityDistributionInput` facts directly,
+  not the selector's own eligibility-gated `SeasonReviewStory[]` output. Covered by a dedicated
+  table-driven test suite (`opportunity-share-comparison.test.ts`) exercising both zero-baseline
+  cases, a missing previous season, a zero-denominator season on either side, and an identical
+  season compared against itself.
 - Teams/movement/recurring-pattern data in both E03 fixtures is sized small enough to read at a
   glance in a screenshot review (1-2 teams, 1-2 recurring patterns) — this is a capture-legibility
   choice, not a claim about typical real-world season size.

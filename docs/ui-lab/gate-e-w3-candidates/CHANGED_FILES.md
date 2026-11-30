@@ -1,6 +1,61 @@
 # Gate E W3 — Changed Files
 
-## Modified
+## Remediation (2026-11-30)
+
+Following the independent external review documented in `REVIEW_RECORD.md` "Remediation
+review", on top of the original implementation listed below:
+
+### Modified
+
+- `e2e/ui-lab-gate-e.spec.ts` — fixed a Playwright locator strict-mode violation
+  (`getByText("Less evident recently")` matched two elements), and rewrote the E07 window-
+  breakdown assertions and added an E03 percentage-point assertion to match the corrected
+  rendering described below.
+- `src/app/dev/ui-lab/gate-e/e07-seasonal-themes/shared/seasonal-themes-fixtures.ts` — rewritten:
+  patterns are now produced by the real `buildTacticalThemePatterns()` from a fixed 10-match
+  observation fixture, never hand-assigned. Exports `SeasonWindowBounds`/`TWO_WINDOWS_BOUNDS` and
+  the underlying match/observation fixture data.
+- `src/app/dev/ui-lab/gate-e/e07-seasonal-themes/shared/seasonal-window-breakdown.tsx` — now takes
+  a `windowBounds: SeasonWindowBounds` prop and renders real match dates / eligible-match totals
+  per window instead of deriving a boundary from `firstObservedAt`/`lastObservedAt`.
+- `src/app/dev/ui-lab/gate-e/e07-seasonal-themes/two-windows/page.tsx` — passes `windowBounds`
+  through to `SeasonalWindowBreakdown`.
+- `src/app/dev/ui-lab/gate-e/e07-seasonal-themes/shared/__tests__/seasonal-themes-fixtures.test.ts`
+  — rewritten to independently re-derive trajectory/confidence from the raw observation fixture
+  via the real classifier functions, rather than asserting a hand-assigned label echoes back.
+- `src/app/dev/ui-lab/gate-e/e07-seasonal-themes/two-windows/__tests__/page.test.tsx` — rewritten
+  to assert the real date ranges/eligible counts and to avoid ambiguous `getByText` substring
+  matching (scoped `container.querySelectorAll`/`textContent` checks instead).
+- `src/app/dev/ui-lab/gate-e/e03-season-review/shared/season-review-comparator-panel.tsx` —
+  rewritten: reads raw `OpportunityDistributionInput` facts directly (not the selector's
+  eligibility-gated story output) and compares denominator-normalised shares via
+  `compareOpportunityShares()`, in percentage points, with a genuine zero treated as a valid
+  baseline.
+- `src/app/dev/ui-lab/gate-e/e03-season-review/rich/page.tsx`,
+  `src/app/dev/ui-lab/gate-e/e03-season-review/sparse/page.tsx` — updated to pass the new
+  `SeasonReviewComparatorPanel` props (raw facts, not stories); removed the now-unused
+  `previousModel` variable.
+- `src/app/dev/ui-lab/gate-e/e03-season-review/rich/__tests__/page.test.tsx` — added an assertion
+  for the share-based, denominator-visible, percentage-point comparator output.
+- `src/app/dev/ui-lab/gate-e/e03-season-review/shared/season-review-fixtures.ts` — corrected a
+  stale doc comment claiming the sparse fixture produces one eligible story (it produces two; the
+  fixture data itself did not change).
+
+### New
+
+- `src/app/dev/ui-lab/gate-e/e03-season-review/shared/opportunity-share-comparison.ts` — pure
+  `compareOpportunityShares()` function (UI-Lab-only).
+- `src/app/dev/ui-lab/gate-e/e03-season-review/shared/__tests__/opportunity-share-comparison.test.ts`
+  — table-driven tests covering the raw-count example, both zero-baseline directions, a missing
+  previous season, zero-denominator seasons on either side, and an identical-season comparison.
+
+No production file (`src/app/(app)/**`, `src/components/**`, `src/domain/**`, `src/lib/season/**`,
+`src/lib/team-season-profile/**`, `src/lib/evidence/**`) was touched by the remediation — every
+change is under `src/app/dev/ui-lab/gate-e/**`, its tests, or `e2e/ui-lab-gate-e.spec.ts`.
+
+## Original implementation
+
+### Modified
 
 - `src/app/dev/ui-lab/gate-e/page.tsx` — added E03/E07 entries to the Gate E index.
 - `e2e/ui-lab-gate-e.spec.ts` — appended E03/E07 Playwright suites (`describe` blocks only; every
