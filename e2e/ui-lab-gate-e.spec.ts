@@ -516,6 +516,138 @@ test.describe("E02 — responsive layout", () => {
   });
 });
 
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Gate E W3 (register E03, "Season Review — story-first season evidence", and E07, "Season
+// review — Assistant Coach seasonal themes"). Both reuse real, unmodified production
+// presentation components composed with typed fixture data and plain `<Link href>` tab
+// navigation (no client router mocking needed, unlike E01/E02's season/round selectors).
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+const E03 = "/dev/ui-lab/gate-e/e03-season-review";
+const E07 = "/dev/ui-lab/gate-e/e07-seasonal-themes";
+
+test.describe("E03 — story-first Season Review", () => {
+  test("sparse: exactly the two eligible stories render, with no fabricated minimum count", async ({ page }) => {
+    await page.goto(`${E03}/sparse`);
+    await expect(page.getByText("Opportunity distribution", { exact: true })).toBeVisible();
+    await expect(page.getByText("Unresolved coaching and development themes", { exact: true })).toBeVisible();
+    await expect(page.getByText("Support and movement concentration")).toHaveCount(0);
+    await expect(page.getByText("No earlier finalised league season exists")).toBeVisible();
+  });
+
+  test("rich: all five eligible story families render in fixed order, with a real comparator against the previous season", async ({ page }) => {
+    await page.goto(`${E03}/rich`);
+    const titles = await page.locator("h3").allTextContents();
+    expect(titles.slice(0, 5)).toEqual([
+      "Opportunity distribution",
+      "Support and movement concentration",
+      "Positional breadth and development exposure",
+      "Recurring tactical and team patterns",
+      "Unresolved coaching and development themes",
+    ]);
+    await expect(page.getByText(/vs Autumn 2026/).first()).toBeVisible();
+  });
+
+  test("rich: the comparator shows denominator-normalised shares and a percentage-point change, not a misleading raw-count delta", async ({ page }) => {
+    await page.goto(`${E03}/rich`);
+    const comparatorText = await page.locator("[data-e03-comparator]").innerText();
+    // 3 of 22 (13.6%) this season vs 7 of 20 (35.0%) in the previous season.
+    expect(comparatorText).toContain("3 of 22 players (13.6%)");
+    expect(comparatorText).toContain("7 of 20 players (35.0%)");
+    // The percentage-point change (21.4 pp), never a raw count difference.
+    expect(comparatorText).toContain("21.4 pp");
+  });
+
+  test("rich: switching to the Teams tab preserves the Season Review heading and shows both teams", async ({ page }) => {
+    await page.goto(`${E03}/rich`);
+    await page.getByRole("link", { name: "Teams", exact: true }).click();
+    await page.waitForURL(/tab=teams/);
+    await expect(page.getByRole("heading", { name: "Season Review" })).toBeVisible();
+    await expect(page.getByText("Fjellsiden IF").first()).toBeVisible();
+    await expect(page.getByText("Kvisten IL").first()).toBeVisible();
+  });
+
+  test("rich: a direct URL load with ?tab=development restores that tab with no click required", async ({ page }) => {
+    await page.goto(`${E03}/rich?tab=development`);
+    await expect(page.getByRole("link", { name: "Development", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByText("Active development focuses")).toBeVisible();
+  });
+
+  test("rich: browser Back restores the previously selected tab", async ({ page }) => {
+    await page.goto(`${E03}/rich`);
+    await page.getByRole("link", { name: "Teams", exact: true }).click();
+    await page.waitForURL(/tab=teams/);
+    await page.getByRole("link", { name: "Development", exact: true }).click();
+    await page.waitForURL(/tab=development/);
+    await page.goBack();
+    await expect(page).toHaveURL(/tab=teams/);
+    await expect(page.getByText("Movement paths")).toBeVisible();
+  });
+
+  test("no horizontal overflow at mobile width on either state", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const state of ["sparse", "rich"]) {
+      await page.goto(`${E03}/${state}`);
+      const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(scrollWidth, state).toBeLessThanOrEqual(innerWidth + 1);
+    }
+  });
+});
+
+test.describe("E07 — seasonal team themes", () => {
+  test("two-windows: both themes render with distinct trajectory labels and explicit, accurate window boundaries", async ({ page }) => {
+    await page.goto(`${E07}/two-windows`);
+    await expect(page.getByText("Less evident recently").first()).toBeVisible();
+    await expect(page.getByText("Stronger recently").first()).toBeVisible();
+    await expect(page.getByText("Emerging pattern")).toHaveCount(0);
+
+    const breakdowns = page.locator("[data-e07-window-breakdown]");
+    await expect(breakdowns).toHaveCount(2);
+    for (let i = 0; i < 2; i++) {
+      const text = await breakdowns.nth(i).innerText();
+      // Real fixture match dates, not observation-creation timestamps.
+      expect(text).toContain("Earlier (2027-02-14 to 2027-03-21)");
+      expect(text).toContain("Recent (2027-04-11 to 2027-05-02)");
+      // Supporting-match counts are explicitly distinguished from eligible-match totals.
+      expect(text).toMatch(/of 6 eligible matches earlier/);
+      expect(text).toMatch(/of 4 eligible matches recently/);
+    }
+    await expect(page.getByText("Directional — UI Lab only").first()).toBeVisible();
+  });
+
+  test("insufficient: the real empty-evidence state renders with no trend, confidence label or trajectory", async ({ page }) => {
+    await page.goto(`${E07}/insufficient`);
+    await expect(page.getByText("Season patterns will appear as completed-match evidence builds.")).toBeVisible();
+    await expect(page.getByText(/2 completed matches so far this season/)).toBeVisible();
+    await expect(page.getByText("Established pattern")).toHaveCount(0);
+    await expect(page.getByText("Stronger recently")).toHaveCount(0);
+  });
+
+  test("no horizontal overflow at mobile width on either state", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const state of ["two-windows", "insufficient"]) {
+      await page.goto(`${E07}/${state}`);
+      const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(scrollWidth, state).toBeLessThanOrEqual(innerWidth + 1);
+    }
+  });
+
+  test("no AI provider call or Server Action is made to render either state", async ({ page }) => {
+    const serverActions: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.headers()["next-action"]) serverActions.push(req.url());
+    });
+    await page.goto(`${E07}/two-windows`);
+    await page.goto(`${E07}/insufficient`);
+    expect(serverActions).toEqual([]);
+  });
+});
+
 test.describe("E02 — XR-S01: the same match keeps one identity across scheduled, live and completed", () => {
   const states: [string, string, string | null][] = [
     ["upcoming", "Scheduled", null],
