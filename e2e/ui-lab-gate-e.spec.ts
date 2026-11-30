@@ -589,7 +589,7 @@ test.describe("E03 — story-first Season Review", () => {
 test.describe("E07 — seasonal team themes", () => {
   test("two-windows: both themes render with distinct trajectory labels and the directional window breakdown", async ({ page }) => {
     await page.goto(`${E07}/two-windows`);
-    await expect(page.getByText("Less evident recently")).toBeVisible();
+    await expect(page.getByText("Less evident recently").first()).toBeVisible();
     await expect(page.getByText("Stronger recently").first()).toBeVisible();
     await expect(page.getByText(/^Earlier \(from/).first()).toBeVisible();
     await expect(page.getByText(/^Recent \(last/).first()).toBeVisible();
