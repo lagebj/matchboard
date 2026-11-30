@@ -667,3 +667,156 @@ test.describe("E02 — XR-S01: the same match keeps one identity across schedule
     });
   }
 });
+
+const E04 = "/dev/ui-lab/gate-e/e04-opponent-context";
+
+/**
+ * Gate E W4 (register E04, "Opponent Detail — Previous encounter context"). Required states:
+ * `history-known`, `history-unknown`. Both connect a Match Preparation panel and an Opponent
+ * Detail panel via a local `?panel=` query param — real navigation, so direct URL loads and
+ * browser Back are exercised with no client-side state to fake (`docs/ui-lab/gate-e-w4-
+ * candidates/SOURCE_RECONCILIATION.md`).
+ */
+test.describe("E04 — opponent history known: evidence actionable in Match Preparation", () => {
+  test("Match Preparation shows the real opponent memory with qualifiers, never a fabricated 0-0", async ({ page }) => {
+    await page.goto(`${E04}/history-known`);
+    await expect(page.getByText("Nordstrand IL vs Lysaker FK")).toBeVisible();
+    await expect(page.getByText("What we know about this opponent")).toBeVisible();
+    await expect(page.getByText("Pressing described as a problem in 2 of 3 recorded meetings against this opponent.")).toBeVisible();
+    await expect(page.getByText(/Drew 0.0/)).toHaveCount(0);
+  });
+
+  test('clicking "Opponent detail" navigates locally and preserves the same opponent and upcoming match', async ({ page }) => {
+    await page.goto(`${E04}/history-known`);
+    await page.getByRole("link", { name: "Opponent detail" }).click();
+    await page.waitForURL(/panel=opponent-detail/);
+    await expect(page.getByRole("heading", { name: "Lysaker FK" })).toBeVisible();
+    await expect(page.getByText(/Preparing for the upcoming match on Saturday, 27 March 2027/)).toBeVisible();
+  });
+
+  test("a direct URL load of the Opponent detail panel restores it with no click required", async ({ page }) => {
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    await expect(page.getByRole("link", { name: "Opponent detail" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("e04-encounter-detail-list")).toBeVisible();
+  });
+
+  test("the cancelled and unrecorded-result encounters outside the 5-match compact-memory cap are actually visible, not only present in data", async ({ page }) => {
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    const older = page.getByTestId("e04-older-encounters");
+    await expect(older).toBeVisible();
+    await expect(page.getByTestId("e04-older-encounter-match-gate-e-w4-e04-2025-04")).toContainText("Cancelled");
+    await expect(page.getByTestId("e04-older-encounter-match-gate-e-w4-e04-2024-09")).toContainText("Result not recorded");
+  });
+
+  test("browser Back restores the previously selected panel", async ({ page }) => {
+    await page.goto(`${E04}/history-known`);
+    await page.getByRole("link", { name: "Opponent detail" }).click();
+    await page.waitForURL(/panel=opponent-detail/);
+    await page.getByRole("link", { name: "Match preparation" }).click();
+    await page.waitForURL((url) => !url.search.includes("panel=opponent-detail"));
+    await page.goBack();
+    await expect(page).toHaveURL(/panel=opponent-detail/);
+    await expect(page.getByTestId("e04-encounter-detail-list")).toBeVisible();
+  });
+
+  test("an individual encounter opens on demand to reveal its own recorded observation, collapsed by default", async ({ page }) => {
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    const row = page.getByTestId("e04-encounter-match-gate-e-w4-e04-2026-11");
+    await expect(row).not.toHaveAttribute("open", "");
+    await expect(row).not.toContainText("Same early high press again");
+    await row.locator("summary").click();
+    await expect(row).toHaveAttribute("open", "");
+    await expect(row).toContainText("Same early high press again");
+  });
+
+  test('"Review this evidence in Match Preparation" returns to Match Preparation with the same match, never a mutation control', async ({ page }) => {
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    await page.getByTestId("e04-review-in-preparation").click();
+    await page.waitForURL((url) => !url.search.includes("panel=opponent-detail"));
+    await expect(page.getByText("Nordstrand IL vs Lysaker FK")).toBeVisible();
+    await expect(page.getByRole("button", { name: /apply|accept/i })).toHaveCount(0);
+  });
+
+  test("the panel switch is keyboard-operable", async ({ page }) => {
+    await page.goto(`${E04}/history-known`);
+    await page.getByRole("link", { name: "Opponent detail" }).focus();
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/panel=opponent-detail/);
+    await expect(page.getByRole("link", { name: "Opponent detail" })).toHaveAttribute("aria-current", "page");
+  });
+
+  test("no horizontal overflow at mobile width on either panel", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const panel of ["", "?panel=opponent-detail"]) {
+      await page.goto(`${E04}/history-known${panel}`);
+      const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(scrollWidth, panel || "preparation").toBeLessThanOrEqual(innerWidth + 1);
+    }
+  });
+
+  test("no AI provider call or Server Action is made to render either panel", async ({ page }) => {
+    const serverActions: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.headers()["next-action"]) serverActions.push(req.url());
+    });
+    await page.goto(`${E04}/history-known`);
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    expect(serverActions).toEqual([]);
+  });
+
+  test("no console or hydration error is logged on either panel", async ({ page }) => {
+    // Same benign-message convention as `smoke.spec.ts`'s `KNOWN_BENIGN_CONSOLE_MESSAGES`
+    // (report-only CSP advisory, unrelated to this candidate).
+    const errors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error" && !msg.text().trim().startsWith("The Content Security Policy directive")) {
+        errors.push(msg.text());
+      }
+    });
+    await page.goto(`${E04}/history-known`);
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    expect(errors, `Unexpected console errors: ${errors.join("; ")}`).toEqual([]);
+  });
+});
+
+test.describe("E04 — opponent history unknown: honest absence, preparation continues", () => {
+  test("the opponent remains identifiable and preparation continues with no fabricated history", async ({ page }) => {
+    await page.goto(`${E04}/history-unknown`);
+    await expect(page.getByText("Nordstrand IL vs Brattholmen UIL")).toBeVisible();
+    await expect(page.getByText("What we know about this opponent")).toHaveCount(0);
+    await expect(page.getByTestId("e04-directional-empty-history-note")).toContainText("Directional — not yet in production");
+    await expect(page.getByText(/\d+\/\d+ complete/)).toBeVisible();
+  });
+
+  test("Opponent detail shows the real linked-opponent empty state, with no invented pattern or result", async ({ page }) => {
+    await page.goto(`${E04}/history-unknown?panel=opponent-detail`);
+    await expect(page.getByText("No previous encounters with this opponent.")).toBeVisible();
+    await expect(page.getByTestId("e04-recurring-patterns")).toHaveCount(0);
+    await expect(page.getByText(/Won|Lost|Drew/)).toHaveCount(0);
+  });
+
+  test("no horizontal overflow at mobile width on either panel", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const panel of ["", "?panel=opponent-detail"]) {
+      await page.goto(`${E04}/history-unknown${panel}`);
+      const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(scrollWidth, panel || "preparation").toBeLessThanOrEqual(innerWidth + 1);
+    }
+  });
+
+  test("no AI provider call or Server Action is made to render either panel", async ({ page }) => {
+    const serverActions: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.headers()["next-action"]) serverActions.push(req.url());
+    });
+    await page.goto(`${E04}/history-unknown`);
+    await page.goto(`${E04}/history-unknown?panel=opponent-detail`);
+    expect(serverActions).toEqual([]);
+  });
+});
