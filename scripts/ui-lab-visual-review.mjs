@@ -1247,6 +1247,15 @@ const scenarios = [
   { slug: "gate-e-w2-e02-upcoming", route: "gate-e/e02-event-day/upcoming", interactions: [selectE02ContinuityMatch] },
   { slug: "gate-e-w2-e02-mixed-progression", route: "gate-e/e02-event-day/mixed-progression", interactions: [selectE02ContinuityMatch] },
   { slug: "gate-e-w2-e02-completed", route: "gate-e/e02-event-day/completed", interactions: [selectE02ContinuityMatch] },
+  // Gate E W3 (register rows E03 "Season Review / Story-first season evidence" and E07 "Season
+  // review / Assistant Coach seasonal themes") — CANDIDATE, not approved. Reuses the real,
+  // unmodified buildSeasonReviewViewModel()/SeasonReviewOverview/SeasonReviewTeams/
+  // SeasonReviewDevelopment (E03) and TeamPatternsTab/presentPattern() (E07). See
+  // docs/ui-lab/gate-e-w3-candidates/SOURCE_RECONCILIATION.md and WAVE_SCOPE.md.
+  { slug: "gate-e-w3-e03-sparse", route: "gate-e/e03-season-review/sparse" },
+  { slug: "gate-e-w3-e03-rich", route: "gate-e/e03-season-review/rich" },
+  { slug: "gate-e-w3-e07-two-windows", route: "gate-e/e07-seasonal-themes/two-windows" },
+  { slug: "gate-e-w3-e07-insufficient", route: "gate-e/e07-seasonal-themes/insufficient" },
 ];
 // ADR-0161: on-demand, bounded scenario selection. No flags (the script's original contract) still
 // captures every registered scenario above, unchanged — this only narrows the loop below when
