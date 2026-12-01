@@ -667,3 +667,269 @@ test.describe("E02 — XR-S01: the same match keeps one identity across schedule
     });
   }
 });
+
+const E04 = "/dev/ui-lab/gate-e/e04-opponent-context";
+
+/**
+ * Gate E W4 (register E04, "Opponent Detail — Previous encounter context"). Required states:
+ * `history-known`, `history-unknown`. Both connect a Match Preparation panel and an Opponent
+ * Detail panel via a local `?panel=` query param — real navigation, so direct URL loads and
+ * browser Back are exercised with no client-side state to fake (`docs/ui-lab/gate-e-w4-
+ * candidates/SOURCE_RECONCILIATION.md`).
+ */
+test.describe("E04 — opponent history known: evidence actionable in Match Preparation", () => {
+  test("Match Preparation shows the real opponent memory with qualifiers, never a fabricated 0-0", async ({ page }) => {
+    await page.goto(`${E04}/history-known`);
+    await expect(page.getByRole("heading", { name: "Nordstrand IL vs Lysaker FK" })).toBeVisible();
+    await expect(page.getByText("What we know about this opponent")).toBeVisible();
+    await expect(page.getByText("Pressing described as a problem in 2 of 3 recorded meetings against this opponent.")).toBeVisible();
+    await expect(page.getByText(/Drew 0.0/)).toHaveCount(0);
+  });
+
+  test('clicking "Opponent detail" navigates locally and preserves the same opponent and upcoming match', async ({ page }) => {
+    await page.goto(`${E04}/history-known`);
+    await page.getByRole("link", { name: "Opponent detail" }).click();
+    await page.waitForURL(/panel=opponent-detail/);
+    await expect(page.getByRole("heading", { name: "Lysaker FK" })).toBeVisible();
+    await expect(page.getByText(/Preparing for the upcoming match on Saturday, 27 March 2027/)).toBeVisible();
+  });
+
+  test("a direct URL load of the Opponent detail panel restores it with no click required", async ({ page }) => {
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    await expect(page.getByRole("link", { name: "Opponent detail" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("e04-encounter-detail-list")).toBeVisible();
+  });
+
+  test("the cancelled and unrecorded-result encounters outside the 5-match compact-memory cap are actually visible, not only present in data", async ({ page }) => {
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    const older = page.getByTestId("e04-older-encounters");
+    await expect(older).toBeVisible();
+    await expect(page.getByTestId("e04-older-encounter-match-gate-e-w4-e04-2025-04")).toContainText("Cancelled");
+    await expect(page.getByTestId("e04-older-encounter-match-gate-e-w4-e04-2024-09")).toContainText("Result not recorded");
+  });
+
+  // E04-R1 remediation: `getByRole("link", { name: "Match preparation" })` without `exact: true`
+  // matches BOTH the TabRail tab and the "Review this evidence in Match Preparation" CTA
+  // (Playwright's default accessible-name match is substring, not exact) — a strict-mode
+  // violation in CI. Scoped to the TabRail nav (`ariaLabel="Opponent context view"`) so the
+  // locator can never match the CTA, which lives outside that `<nav>`; `exact: true` is kept too,
+  // belt-and-braces. The CTA itself is deliberately NOT removed or renamed — it is real,
+  // meaningful navigation (E04-R3's own audit), not a test-accommodating hack.
+  test("browser Back restores the previously selected panel, through the full known journey", async ({ page }) => {
+    const tabs = page.getByRole("navigation", { name: "Opponent context view" });
+
+    await page.goto(`${E04}/history-known`);
+    await expect(tabs.getByRole("link", { name: "Match preparation", exact: true })).toHaveAttribute("aria-current", "page");
+
+    await tabs.getByRole("link", { name: "Opponent detail", exact: true }).click();
+    await page.waitForURL(/panel=opponent-detail/);
+    await expect(tabs.getByRole("link", { name: "Opponent detail", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("heading", { name: "Lysaker FK" })).toBeVisible();
+
+    await tabs.getByRole("link", { name: "Match preparation", exact: true }).click();
+    await page.waitForURL((url) => !url.search.includes("panel=opponent-detail"));
+    await expect(tabs.getByRole("link", { name: "Match preparation", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("heading", { name: "Nordstrand IL vs Lysaker FK" })).toBeVisible();
+
+    await page.goBack();
+    await expect(page).toHaveURL(/panel=opponent-detail/);
+    await expect(tabs.getByRole("link", { name: "Opponent detail", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("e04-encounter-detail-list")).toBeVisible();
+    // Same upcoming match throughout the whole Back/forward journey.
+    await expect(page.getByText(/Preparing for the upcoming match on Saturday, 27 March 2027/)).toBeVisible();
+  });
+
+  // E04-R2 remediation: a native `<details>` keeps its content in the DOM while collapsed —
+  // hidden visually, not removed — so `not.toContainText()` was never a valid assertion for it.
+  // Verifies actual user-visible behaviour (`toBeHidden`/`toBeVisible`) instead, preserving the
+  // native disclosure (no new JavaScript state).
+  test("an individual encounter opens on demand to reveal its own recorded observation, collapsed by default", async ({ page }) => {
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    const row = page.getByTestId("e04-encounter-match-gate-e-w4-e04-2026-11");
+    const observation = row.getByText(/Same early high press again/);
+
+    await expect(row).not.toHaveAttribute("open", "");
+    await expect(observation).toBeHidden();
+
+    await row.locator("summary").click();
+    await expect(row).toHaveAttribute("open", "");
+    await expect(observation).toBeVisible();
+
+    await row.locator("summary").click();
+    await expect(row).not.toHaveAttribute("open", "");
+    await expect(observation).toBeHidden();
+  });
+
+  test("the disclosure is keyboard-operable: Enter on a focused summary opens and re-closes it", async ({ page }) => {
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    const row = page.getByTestId("e04-encounter-match-gate-e-w4-e04-2026-11");
+    const summary = row.locator("summary");
+    const observation = row.getByText(/Same early high press again/);
+
+    await summary.focus();
+    await page.keyboard.press("Enter");
+    await expect(row).toHaveAttribute("open", "");
+    await expect(observation).toBeVisible();
+
+    await page.keyboard.press("Enter");
+    await expect(row).not.toHaveAttribute("open", "");
+    await expect(observation).toBeHidden();
+  });
+
+  // E04-R3 remediation: the real `PreviousEncountersDisplay` component's row links point at real
+  // production routes (`/opponents/{id}`, `/matches/{id}`) with synthetic fixture ids that cannot
+  // resolve there. `LocalPreviousEncounters` redirects those same rows to a fixture-local
+  // `?open=<matchId>#e04-encounter-<matchId>` destination instead — verified here to actually
+  // land on, and expand, the correct encounter.
+  test("a recent-match link in the compact history summary opens the matching encounter directly", async ({ page }) => {
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    const link = page.getByTestId("e04-recent-match-link-match-gate-e-w4-e04-2026-11");
+    await expect(link).toHaveAttribute("href", /^\/dev\/ui-lab\/gate-e\/e04-opponent-context\/history-known\?panel=opponent-detail&open=match-gate-e-w4-e04-2026-11#e04-encounter-match-gate-e-w4-e04-2026-11$/);
+
+    await link.click();
+    await page.waitForURL(/open=match-gate-e-w4-e04-2026-11/);
+    const row = page.getByTestId("e04-encounter-match-gate-e-w4-e04-2026-11");
+    await expect(row).toHaveAttribute("open", "");
+    await expect(row.getByText(/Same early high press again/)).toBeVisible();
+  });
+
+  test("no visible link resolves to a synthetic production record (/opponents/* or /matches/*)", async ({ page }) => {
+    for (const path of ["", "?panel=opponent-detail"]) {
+      await page.goto(`${E04}/history-known${path}`);
+      const hrefs = await page.locator("a[href]").evaluateAll((els) => els.map((a) => a.getAttribute("href") ?? ""));
+      for (const href of hrefs) {
+        expect(href, href).not.toMatch(/^\/opponents\//);
+        expect(href, href).not.toMatch(/^\/matches\//);
+        // Every synthetic fixture id, when it does appear, must appear only as this UI Lab
+        // route's own local query/fragment value, never as a path segment pointing elsewhere.
+        if (/match-gate-e-w4-e04-/.test(href) || /opp-lysaker-fk/.test(href)) {
+          expect(href, href).toMatch(/^\/dev\/ui-lab\/gate-e\/e04-opponent-context\//);
+        }
+      }
+    }
+  });
+
+  test('"Review this evidence in Match Preparation" returns to Match Preparation with the same match, never a mutation control', async ({ page }) => {
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    await page.getByTestId("e04-review-in-preparation").click();
+    await page.waitForURL((url) => !url.search.includes("panel=opponent-detail"));
+    await expect(page.getByRole("heading", { name: "Nordstrand IL vs Lysaker FK" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /apply|accept/i })).toHaveCount(0);
+  });
+
+  test("the panel switch is keyboard-operable", async ({ page }) => {
+    await page.goto(`${E04}/history-known`);
+    await page.getByRole("link", { name: "Opponent detail" }).focus();
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/panel=opponent-detail/);
+    await expect(page.getByRole("link", { name: "Opponent detail" })).toHaveAttribute("aria-current", "page");
+  });
+
+  test("no horizontal overflow at mobile width on either panel", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const panel of ["", "?panel=opponent-detail"]) {
+      await page.goto(`${E04}/history-known${panel}`);
+      const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(scrollWidth, panel || "preparation").toBeLessThanOrEqual(innerWidth + 1);
+    }
+  });
+
+  test("no AI provider call or Server Action is made to render either panel", async ({ page }) => {
+    const serverActions: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.headers()["next-action"]) serverActions.push(req.url());
+    });
+    await page.goto(`${E04}/history-known`);
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    expect(serverActions).toEqual([]);
+  });
+
+  test("no console or hydration error is logged on either panel", async ({ page }) => {
+    // Known dev-server noise, confirmed by local reproduction to be `/api/csp-report`'s own
+    // failed beacon for the report-only CSP advisory — present on EVERY page in this app, not
+    // specific to this candidate. Same `isKnownDevServerNoise` convention already used by
+    // `scripts/ui-lab-visual-review.mjs` (`/upgrade-insecure-requests/i` and `/net::ERR_FAILED/`)
+    // and `smoke.spec.ts`'s `KNOWN_BENIGN_CONSOLE_MESSAGES`.
+    const errors: string[] = [];
+    page.on("console", (msg) => {
+      const text = msg.text().trim();
+      if (msg.type() === "error" && !/upgrade-insecure-requests/i.test(text) && !/net::ERR_FAILED/.test(text)) {
+        errors.push(text);
+      }
+    });
+    await page.goto(`${E04}/history-known`);
+    await page.goto(`${E04}/history-known?panel=opponent-detail`);
+    expect(errors, `Unexpected console errors: ${errors.join("; ")}`).toEqual([]);
+  });
+
+  // E04-R4 remediation: ADR-0157 §6 places opponent memory before ranked Match Insights/the
+  // current plan. Checks actual DOM order of identifiable section markers, not a visual text
+  // search, so a future reordering regression fails this test even if every section still
+  // renders somewhere on the page.
+  test("Match Preparation section order follows ADR-0157 §6: identity/readiness, then opponent memory, then the ranked-insights placeholder", async ({ page }) => {
+    await page.goto(`${E04}/history-known`);
+    const order = await page.locator('[data-testid^="e04-prep-"]').evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
+    expect(order).toEqual(["e04-prep-readiness", "e04-prep-opponent-memory", "e04-prep-insights-placeholder", "e04-prep-secondary-context"]);
+  });
+});
+
+test.describe("E04 — opponent history unknown: honest absence, preparation continues", () => {
+  test("the opponent remains identifiable and preparation continues with no fabricated history", async ({ page }) => {
+    await page.goto(`${E04}/history-unknown`);
+    await expect(page.getByRole("heading", { name: "Nordstrand IL vs Brattholmen UIL" })).toBeVisible();
+    await expect(page.getByText("What we know about this opponent")).toHaveCount(0);
+    await expect(page.getByTestId("e04-directional-empty-history-note")).toContainText("Directional — not yet in production");
+    await expect(page.getByText(/\d+\/\d+ complete/)).toBeVisible();
+  });
+
+  test("Opponent detail shows the real linked-opponent empty state, with no invented pattern or result", async ({ page }) => {
+    await page.goto(`${E04}/history-unknown?panel=opponent-detail`);
+    await expect(page.getByText("No previous encounters with this opponent.")).toBeVisible();
+    await expect(page.getByTestId("e04-recurring-patterns")).toHaveCount(0);
+    await expect(page.getByText(/Won|Lost|Drew/)).toHaveCount(0);
+  });
+
+  test("no horizontal overflow at mobile width on either panel", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const panel of ["", "?panel=opponent-detail"]) {
+      await page.goto(`${E04}/history-unknown${panel}`);
+      const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(scrollWidth, panel || "preparation").toBeLessThanOrEqual(innerWidth + 1);
+    }
+  });
+
+  test("no AI provider call or Server Action is made to render either panel", async ({ page }) => {
+    const serverActions: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.headers()["next-action"]) serverActions.push(req.url());
+    });
+    await page.goto(`${E04}/history-unknown`);
+    await page.goto(`${E04}/history-unknown?panel=opponent-detail`);
+    expect(serverActions).toEqual([]);
+  });
+
+  test("Match Preparation section order follows ADR-0157 §6, with the directional empty-history note in the opponent-memory position", async ({ page }) => {
+    await page.goto(`${E04}/history-unknown`);
+    const order = await page.locator('[data-testid^="e04-prep-"]').evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
+    expect(order).toEqual(["e04-prep-readiness", "e04-prep-opponent-memory", "e04-prep-insights-placeholder", "e04-prep-secondary-context"]);
+    const memorySection = page.getByTestId("e04-prep-opponent-memory");
+    await expect(memorySection.getByTestId("e04-directional-empty-history-note")).toBeVisible();
+  });
+
+  test("no visible link resolves to a synthetic production record (/opponents/* or /matches/*)", async ({ page }) => {
+    for (const path of ["", "?panel=opponent-detail"]) {
+      await page.goto(`${E04}/history-unknown${path}`);
+      const hrefs = await page.locator("a[href]").evaluateAll((els) => els.map((a) => a.getAttribute("href") ?? ""));
+      for (const href of hrefs) {
+        expect(href, href).not.toMatch(/^\/opponents\//);
+        expect(href, href).not.toMatch(/^\/matches\//);
+      }
+    }
+  });
+});

@@ -1256,6 +1256,16 @@ const scenarios = [
   { slug: "gate-e-w3-e03-rich", route: "gate-e/e03-season-review/rich" },
   { slug: "gate-e-w3-e07-two-windows", route: "gate-e/e07-seasonal-themes/two-windows" },
   { slug: "gate-e-w3-e07-insufficient", route: "gate-e/e07-seasonal-themes/insufficient" },
+  // Gate E W4 (register E04, "Opponent Detail — Previous encounter context") — CANDIDATE, not
+  // approved. Reuses the real, unmodified buildOpponentMemoryViewModel()/MatchOpponentMemory/
+  // MatchIdentityCard/PreviousEncountersDisplay. Each state is captured in both local panels
+  // (`?panel=opponent-detail` is a real navigation, not client state) so the owner can review the
+  // Match Preparation <-> Opponent Detail connection directly. See
+  // docs/ui-lab/gate-e-w4-candidates/SOURCE_RECONCILIATION.md and WAVE_SCOPE.md.
+  { slug: "gate-e-w4-e04-known-preparation", route: "gate-e/e04-opponent-context/history-known" },
+  { slug: "gate-e-w4-e04-known-opponent-detail", route: "gate-e/e04-opponent-context/history-known?panel=opponent-detail" },
+  { slug: "gate-e-w4-e04-unknown-preparation", route: "gate-e/e04-opponent-context/history-unknown" },
+  { slug: "gate-e-w4-e04-unknown-opponent-detail", route: "gate-e/e04-opponent-context/history-unknown?panel=opponent-detail" },
 ];
 // ADR-0161: on-demand, bounded scenario selection. No flags (the script's original contract) still
 // captures every registered scenario above, unchanged — this only narrows the loop below when
