@@ -4,13 +4,13 @@ import { ThemeProvider } from "@/lib/theme/theme-provider";
 import KnownPage from "../history-known/page";
 import UnknownPage from "../history-unknown/page";
 
-async function renderKnown(panel?: string) {
-  const element = await KnownPage({ searchParams: Promise.resolve({ panel }) });
+async function renderKnown(panel?: string, open?: string) {
+  const element = await KnownPage({ searchParams: Promise.resolve({ panel, open }) });
   return render(<ThemeProvider>{element}</ThemeProvider>);
 }
 
-async function renderUnknown(panel?: string) {
-  const element = await UnknownPage({ searchParams: Promise.resolve({ panel }) });
+async function renderUnknown(panel?: string, open?: string) {
+  const element = await UnknownPage({ searchParams: Promise.resolve({ panel, open }) });
   return render(<ThemeProvider>{element}</ThemeProvider>);
 }
 
@@ -96,6 +96,43 @@ describe("Gate E W4 — E04-KNOWN (opponent history known)", () => {
     await renderKnown("opponent-detail");
     expect(screen.getByText(/Preparing for the upcoming match on Saturday, 27 March 2027, 18:00/)).toBeInTheDocument();
   });
+
+  it("Match Preparation section order follows ADR-0157 §6: identity/readiness, then opponent memory, then the ranked-insights placeholder", async () => {
+    const { container } = await renderKnown();
+    const order = [...container.querySelectorAll('[data-testid^="e04-prep-"]')].map((el) => el.getAttribute("data-testid"));
+    expect(order).toEqual(["e04-prep-readiness", "e04-prep-opponent-memory", "e04-prep-insights-placeholder", "e04-prep-secondary-context"]);
+  });
+
+  it("the local history adapter renders the real fixture data, with every link kept inside the UI Lab fixture environment", async () => {
+    await renderKnown("opponent-detail");
+    const anchors = screen.getAllByRole("link") as HTMLAnchorElement[];
+    for (const a of anchors) {
+      const href = a.getAttribute("href") ?? "";
+      expect(href).not.toMatch(/^\/opponents\//);
+      expect(href).not.toMatch(/^\/matches\//);
+    }
+    const recentLink = screen.getByTestId("e04-recent-match-link-match-gate-e-w4-e04-2026-11");
+    expect(recentLink.getAttribute("href")).toBe(
+      "/dev/ui-lab/gate-e/e04-opponent-context/history-known?panel=opponent-detail&open=match-gate-e-w4-e04-2026-11#e04-encounter-match-gate-e-w4-e04-2026-11",
+    );
+    const viewHistoryLink = screen.getByRole("link", { name: "View encounter history" });
+    expect(viewHistoryLink.getAttribute("href")).toBe("/dev/ui-lab/gate-e/e04-opponent-context/history-known?panel=opponent-detail#e04-encounter-chronology");
+  });
+
+  it("?open=<matchId> pre-expands the correct encounter via real server-rendered state, not client JS", async () => {
+    await renderKnown("opponent-detail", "match-gate-e-w4-e04-2026-11");
+    const openRow = screen.getByTestId("e04-encounter-match-gate-e-w4-e04-2026-11");
+    expect(openRow).toHaveAttribute("open");
+    const closedRow = screen.getByTestId("e04-encounter-match-gate-e-w4-e04-2026-08");
+    expect(closedRow).not.toHaveAttribute("open");
+  });
+
+  it("an unrecognised ?open value matches no encounter — every disclosure stays collapsed", async () => {
+    await renderKnown("opponent-detail", "not-a-real-match-id");
+    for (const row of screen.getByTestId("e04-encounter-detail-list").querySelectorAll("details")) {
+      expect(row).not.toHaveAttribute("open");
+    }
+  });
 });
 
 describe("Gate E W4 — E04-UNKNOWN (opponent history unknown)", () => {
@@ -135,5 +172,22 @@ describe("Gate E W4 — E04-UNKNOWN (opponent history unknown)", () => {
   it("the review-in-preparation CTA is still offered from Opponent detail even with no evidence yet", async () => {
     await renderUnknown("opponent-detail");
     expect(screen.getByTestId("e04-review-in-preparation")).toBeInTheDocument();
+  });
+
+  it("Match Preparation section order follows ADR-0157 §6, with the directional empty-history note in the opponent-memory position", async () => {
+    const { container } = await renderUnknown();
+    const order = [...container.querySelectorAll('[data-testid^="e04-prep-"]')].map((el) => el.getAttribute("data-testid"));
+    expect(order).toEqual(["e04-prep-readiness", "e04-prep-opponent-memory", "e04-prep-insights-placeholder", "e04-prep-secondary-context"]);
+    const memorySection = screen.getByTestId("e04-prep-opponent-memory");
+    expect(within(memorySection).getByTestId("e04-directional-empty-history-note")).toBeInTheDocument();
+  });
+
+  it("no visible link resolves to a synthetic production record", async () => {
+    await renderUnknown("opponent-detail");
+    for (const a of screen.getAllByRole("link") as HTMLAnchorElement[]) {
+      const href = a.getAttribute("href") ?? "";
+      expect(href).not.toMatch(/^\/opponents\//);
+      expect(href).not.toMatch(/^\/matches\//);
+    }
   });
 });

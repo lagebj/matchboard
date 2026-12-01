@@ -42,10 +42,13 @@ variant over a third official candidate.
 
 - **Reused unmodified (production):** `buildOpponentMemoryViewModel()`
   (`opponent-memory-view-model.ts`), `MatchOpponentMemory`, `MatchIdentityCard`,
-  `MatchPreparationWidget`, `buildMatchPresentation()`, `PreviousEncountersDisplay`,
-  `computeMatchOutcome()`, `TouchlinePageHeader`, `TabRail` (`pill` variant — the exact pattern the
-  design system already reserves for "major mode switches (e.g., Match detail's Squad/After
-  match/Opponent context)"), `Surface`, `SectionHeader`, `TouchlineButton`, `AppearanceControl`.
+  `MatchPreparationWidget`, `buildMatchPresentation()`, `computeMatchOutcome()`,
+  `TouchlinePageHeader`, `TabRail` (`pill` variant — the exact pattern the design system already
+  reserves for "major mode switches (e.g., Match detail's Squad/After match/Opponent context)"),
+  `Surface`, `SectionHeader`, `TouchlineButton`, `AppearanceControl`. `PreviousEncountersDisplay`
+  is reused as a markup/logic reference, not rendered directly — see "New, UI-Lab-only,
+  directional" below (E04-R3 remediation: its own real `/opponents/{id}`/`/matches/{id}` links
+  cannot resolve this candidate's synthetic fixture ids).
 - **Read but not called directly (server-only; fixture instead builds the typed output literal,
   independently re-verified):** `buildOpponentContext()` (`opponent-context.ts`),
   `getOpponentHistory()` (`opponent-history.ts`) — both are `"server-only"`/DB-bound and cannot run
@@ -53,10 +56,13 @@ variant over a third official candidate.
 - **New, UI-Lab-only, directional:** `DirectionalEmptyHistoryNote` (explicit "no evidence yet"
   explainer for Match Preparation — mission brief §8's "Important existing behaviour" exception),
   `EncounterDetailList` (per-encounter `<details>` disclosure for Opponent Detail — "detail on
-  demand"), the "Recurring tactical evidence" section inside `OpponentDetailView` (reuses the real
-  compact `OpponentMemoryViewModel.patterns` output, adds no new classification), the "Review this
-  evidence in Match Preparation" CTA, and the `?panel=` local navigation itself
-  (`e04-candidate-page.tsx`/`resolveE04Panel()`).
+  demand"), `LocalPreviousEncounters` (E04-R3 remediation: the real `PreviousEncountersDisplay`'s
+  own markup/summary/W-D-L, with its two links redirected to a fixture-local `?open=<matchId>
+  #e04-encounter-<matchId>` destination), the "Recurring tactical evidence" section inside
+  `OpponentDetailView` (reuses the real compact `OpponentMemoryViewModel.patterns` output, adds no
+  new classification), the "Review this evidence in Match Preparation" CTA, and the `?panel=`/
+  `?open=` local navigation itself (`e04-candidate-page.tsx`'s `resolveE04Panel()`/
+  `resolveE04OpenMatchId()`).
 - **Not reused:** `OpponentTacticalTendencySection`, `OpponentCombinationEvidenceSection`,
   `OpponentCombinationSituationalSummary`, `SportingLevelSection` — production's real Opponent
   Detail page renders these, but they belong to a different evidence system

@@ -14,6 +14,16 @@ export function resolveE04Panel(searchParams: { panel?: string | string[] } | un
   return raw === "opponent-detail" ? "opponent-detail" : "preparation";
 }
 
+/** `?open=<matchId>` — E04-R3 remediation. A real, bookmarkable "selected encounter" URL state:
+ * `LocalPreviousEncounters`' row links set it so the destination `<details>` in
+ * `EncounterDetailList` is already expanded on arrival, never merely scrolled-to-but-collapsed.
+ * An unrecognised or missing value simply matches no encounter — `EncounterDetailList` only ever
+ * opens a row whose own `matchId` equals this value, so no validation is needed here. */
+export function resolveE04OpenMatchId(searchParams: { open?: string | string[] } | undefined): string | undefined {
+  const raw = Array.isArray(searchParams?.open) ? searchParams?.open[0] : searchParams?.open;
+  return raw || undefined;
+}
+
 /** Shared page frame for every E04 child candidate (mirrors `E02CandidatePage`/
  * `E03CandidatePage`'s UI-Lab-only chrome convention: back link + appearance control + scenario
  * label at a narrow reading width, product surface below using the real shell's own content

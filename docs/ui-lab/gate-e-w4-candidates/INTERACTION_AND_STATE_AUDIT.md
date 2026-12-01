@@ -37,9 +37,10 @@ the contract prefers).
 | Direct URL load | `GET /history-known?panel=opponent-detail` renders the Opponent Detail panel with no click | `pages.test.tsx`, `e2e` |
 | Browser Back | Switching panels pushes a real history entry; Back restores the prior panel | `e2e` |
 | Mobile navigation | Same `TabRail` component, no separate mobile-only control; verified at 390×844 for horizontal overflow | `e2e` |
-| Evidence detail opening | Native `<details>`/`<summary>` per encounter, collapsed by default, opens on click or Enter/Space (native semantics, no custom JS) | `pages.test.tsx`, `e2e` |
+| Evidence detail opening | Native `<details>`/`<summary>` per encounter, collapsed by default, opens on click or Enter (native semantics, no custom JS) | `pages.test.tsx`, `e2e` |
+| Fixture-local encounter navigation (E04-R3) | A recent-match row link carries `?open=<matchId>#e04-encounter-<matchId>`, resolved server-side (`resolveE04OpenMatchId()`) so the destination `<details>` is already expanded on arrival, not merely scrolled to while collapsed | `pages.test.tsx`, `e2e` |
 | Return to the selected match | Both panels render the same `fixture.upcomingMatch`/`fixture.opponentDisplayName`; no second match identity ever appears | `pages.test.tsx`, `e2e`, `fixture-integrity.test.ts` |
-| Keyboard operability | Tab/Enter activates the panel-switch link | `e2e` ("the panel switch is keyboard-operable") |
+| Keyboard operability | Tab/Enter activates the panel-switch link and the per-encounter disclosure (opens and re-closes) | `e2e` ("the panel switch is keyboard-operable", "the disclosure is keyboard-operable") |
 
 ## No dead controls / no unauthorized Server Action calls
 
@@ -49,6 +50,20 @@ destination — no `onClick` handler that does nothing, no button styled as a li
 `next-action` POST requests across both panels of both states. `pages.test.tsx` asserts no
 apply/accept/update-plan/update-lineup control exists anywhere.
 
+## Navigation audit (E04-R3) — every anchor checked
+
+Every rendered `<a href>` across both panels of both candidates was enumerated
+(`page.locator("a[href]").evaluateAll(...)` in `e2e`, `screen.getAllByRole("link")` in
+`pages.test.tsx`) and asserted to never start with `/opponents/` or `/matches/` — the two real
+production route prefixes a synthetic fixture id cannot resolve. Covered: the Match Preparation
+and Opponent Detail `TabRail` tabs; `MatchOpponentMemory`'s "View full opponent context" link; the
+`LocalPreviousEncounters` adapter's "View encounter history" and per-row recent-match links (the
+two the real `PreviousEncountersDisplay` would have pointed at `/opponents/*`/`/matches/*`); the
+"Review this evidence in Match Preparation" CTA; the `EncounterDetailList`'s native `<details>`
+(no links, so trivially compliant); and the UI Lab chrome's own `← E04` breadcrumb and
+`AppearanceControl`. None required replacing with `href="#"` or a non-interactive placeholder —
+every control already had, or was given, a real, checkable, fixture-local destination.
+
 ## Known limitation: production does not yet have this exact return link
 
 As recorded in `CURRENT_STATE_AUDIT.md` (BLK-E04-05) and `EVIDENCE_PROVENANCE.md`: production's
@@ -56,4 +71,5 @@ real Opponent Detail page has no link back to a specific in-progress match prepa
 candidate's "Review this evidence in Match Preparation" CTA is a directional demonstration of what
 that interaction could look like once a real match id is available to the real Opponent Detail
 page — not evidence that the interaction already exists in production. No production route or
-component was changed to make this demonstration possible.
+component was changed to make this demonstration possible. Tracked as GitHub issue
+[#860](https://github.com/lagebj/matchboard/issues/860) (`BLOCKERS.md`).

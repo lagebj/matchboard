@@ -2,9 +2,9 @@ import { TabRail } from "@/components/ui/tab-rail";
 import { Surface } from "@/components/ui/surface";
 import { SectionHeader } from "@/components/ui/section-header";
 import { TouchlineButton, TouchlinePageHeader } from "@/components/touchline";
-import { PreviousEncountersDisplay } from "@/components/opponents/previous-encounters-display";
 import { buildOpponentMemoryViewModel } from "@/lib/matches/match-insights/opponent-memory-view-model";
 import { EncounterDetailList } from "./encounter-detail-list";
+import { LocalPreviousEncounters } from "./local-previous-encounters";
 import { formatOsloDateTime, formatDateInDisplayTimezone } from "./e04-date-format";
 import type { E04Fixture } from "./e04-fixture-types";
 import type { E04Panel } from "./e04-candidate-page";
@@ -12,9 +12,13 @@ import type { E04Panel } from "./e04-candidate-page";
 /**
  * Opponent Detail composition (mission brief §10 order: identity → compact historical summary →
  * most relevant substantiated observations → previous encounter chronology → detail on demand →
- * contextual return to Match Preparation). `PreviousEncountersDisplay` is the real, unmodified
- * production component (`src/components/opponents/previous-encounters-display.tsx`), fed the
- * same `OpponentHistoryData` shape `getOpponentHistory()` returns. The recurring-evidence section
+ * contextual return to Match Preparation). `LocalPreviousEncounters` (`./local-previous-
+ * encounters.tsx`) renders the same `OpponentHistoryData` shape `getOpponentHistory()` returns —
+ * identical markup/summary/W-D-L/score-orientation to the real, unmodified
+ * `PreviousEncountersDisplay` (`src/components/opponents/previous-encounters-display.tsx`), with
+ * only its two outbound links redirected to fixture-local destinations (E04-R3: that production
+ * component's real `/opponents/{id}`/`/matches/{id}` links are meaningless for a synthetic
+ * fixture id — see `local-previous-encounters.tsx`'s own doc comment). The recurring-evidence section
  * reuses the SAME `OpponentMemoryViewModel.patterns` Match Preparation's compact memory already
  * computed — not a second pattern-presentation implementation — so the two surfaces can never
  * disagree about which patterns qualify (BLK-E04-02 in BLOCKERS.md discloses the one real
@@ -34,7 +38,7 @@ function olderEncounterLabel(m: { isCancelled: boolean; result: "won" | "drawn" 
   return `${verb} ${ourGoals}–${theirGoals}`;
 }
 
-export function OpponentDetailView({ fixture, basePath }: { fixture: E04Fixture; basePath: string }) {
+export function OpponentDetailView({ fixture, basePath, openMatchId }: { fixture: E04Fixture; basePath: string; openMatchId?: string }) {
   const opponentMemory = buildOpponentMemoryViewModel(fixture.opponentContext);
   const { previousEncounters, opponentPatterns } = fixture.opponentContext;
   const cappedMatchIds = new Set(previousEncounters.map((e) => e.matchId));
@@ -62,12 +66,7 @@ export function OpponentDetailView({ fixture, basePath }: { fixture: E04Fixture;
       />
 
       {fixture.opponentHistory ? (
-        <PreviousEncountersDisplay
-          history={fixture.opponentHistory}
-          concernCount={0}
-          latestConcernDate={null}
-          opponentTeamId={fixture.opponentTeamId ?? ""}
-        />
+        <LocalPreviousEncounters history={fixture.opponentHistory} concernCount={0} latestConcernDate={null} basePath={basePath} />
       ) : null}
 
       {opponentMemory.hasHistory ? (
@@ -94,13 +93,13 @@ export function OpponentDetailView({ fixture, basePath }: { fixture: E04Fixture;
       ) : null}
 
       {previousEncounters.length > 0 ? (
-        <Surface padding="md">
+        <Surface padding="md" id="e04-encounter-chronology">
           <SectionHeader
             title="Previous encounter chronology"
             description={`Observations recorded for ${previousEncounters.filter((e) => e.trustedObservation !== null).length} of ${previousEncounters.length} recorded meetings with this opponent.`}
           />
           <div className="mt-3">
-            <EncounterDetailList encounters={previousEncounters} />
+            <EncounterDetailList encounters={previousEncounters} openMatchId={openMatchId} />
           </div>
         </Surface>
       ) : null}

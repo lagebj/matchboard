@@ -20,13 +20,24 @@ function summariseGoals(goalsFor: number, goalsAgainst: number): string {
  * tags, and concern tags — never a second table duplicating `PreviousEncountersDisplay`'s own
  * W/D/L summary above it. An encounter with no recorded observation says so plainly rather than
  * hiding the disclosure control (coverage must be visibly sparse, not silently absent).
+ *
+ * `openMatchId` (E04-R3 remediation): when set, that one encounter's `<details>` renders with
+ * the native `open` attribute already present server-side — a real, bookmarkable, browser-Back-
+ * friendly "selected encounter" URL state (`?open=<matchId>`), not new client-side JavaScript
+ * disclosure state. `id={`e04-encounter-${matchId}`}` makes each row a real same-page fragment
+ * target for `LocalPreviousEncounters`'s row links.
  */
-export function EncounterDetailList({ encounters }: { encounters: PreviousEncounterSummary[] }) {
+export function EncounterDetailList({ encounters, openMatchId }: { encounters: PreviousEncounterSummary[]; openMatchId?: string }) {
   return (
     <ul className="flex flex-col gap-2" data-testid="e04-encounter-detail-list">
       {encounters.map((e) => (
         <li key={e.matchId}>
-          <details className="group rounded-[var(--tl-c-radius-object)] border border-[var(--border-soft)] bg-[var(--tl-c-surface)] px-4 py-2.5" data-testid={`e04-encounter-${e.matchId}`}>
+          <details
+            id={`e04-encounter-${e.matchId}`}
+            open={e.matchId === openMatchId ? true : undefined}
+            className="group rounded-[var(--tl-c-radius-object)] border border-[var(--border-soft)] bg-[var(--tl-c-surface)] px-4 py-2.5"
+            data-testid={`e04-encounter-${e.matchId}`}
+          >
             <summary className="flex cursor-pointer list-none items-baseline justify-between gap-3 text-[13px] text-[var(--foreground)]">
               <span className="font-medium">{summariseGoals(e.goalsFor, e.goalsAgainst)}</span>
               <span className="text-[12px] text-[var(--text-muted)]">{formatDateInDisplayTimezone(e.occurredAt)}</span>

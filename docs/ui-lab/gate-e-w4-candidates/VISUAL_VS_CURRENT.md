@@ -15,7 +15,7 @@
 1. **The connection itself.** Today, a coach can go from Match Preparation to Opponent Detail (an
    existing `?tab=opponent-context` link), but cannot get back to the specific match they were
    preparing from Opponent Detail — that page only links to each historical match's own detail
-   page (`CURRENT_STATE_AUDIT.md` BLK-E04-05). This candidate's "Review this evidence in Match
+   page (`CURRENT_STATE_AUDIT.md` BLK-E04-05; tracked as GitHub issue #860). This candidate's "Review this evidence in Match
    Preparation" CTA closes that loop directionally, preserving the exact same upcoming-match
    identity throughout.
 2. **Evidence-coverage disclosure.** Production never states how many of the recorded encounters
@@ -24,7 +24,7 @@
    can calibrate confidence without guessing from a flat list.
 3. **One shared pattern narrative instead of two unrelated ones.** Production's real Opponent
    Detail page renders `OpponentTacticalTendencySection`, a different evidence system from the
-   compact memory's `OpponentPattern[]` (BLK-E04-02). This candidate deliberately reuses the exact
+   compact memory's `OpponentPattern[]` (BLK-E04-02; tracked as `docs/arr/0055-opponent-tactical-evidence-has-two-unreconciled-presentation-systems.md`). This candidate deliberately reuses the exact
    same `OpponentMemoryViewModel.patterns` output on both of its own panels, so a coach reading
    Opponent Detail sees the identical recurring-pattern evidence Match Preparation already showed
    them — never a second, possibly-contradictory narrative. This is the candidate's own directional
@@ -46,7 +46,7 @@
   Section`/`SportingLevelSection` — those remain real, more detailed evidence systems with real
   database-backed sporting-level and combination analysis this candidate's own fixtures do not
   attempt to reproduce or supersede. A real convergence decision between the two tactical-evidence
-  systems (BLK-E04-02) is a separate, future architectural decision, not this wave's to make.
+  systems (BLK-E04-02; ARR-0055) is a separate, future architectural decision, not this wave's to make.
 - It does not fix the `?? 0` fallback (BLK-E04-01) — the known-history fixture simply avoids
   triggering it, as instructed.
 

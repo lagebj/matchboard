@@ -63,22 +63,36 @@ export function MatchPreparationView({ fixture, basePath }: { fixture: E04Fixtur
         <MatchIdentityCard presentation={presentation} ownKitColor="#1d4e89" />
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2">
+      {/* Position 1: match identity and preparation readiness, together. */}
+      <div data-testid="e04-prep-readiness">
         <MatchPreparationWidget input={preparationInput} />
+      </div>
+
+      {/* Position 2: opponent memory (ADR-0157 §6 — opponent memory precedes ranked Match
+          Insights and the current plan; E04-R4 remediation — a prior revision of this candidate
+          placed the position-3 placeholder here instead, ahead of opponent memory). */}
+      <div data-testid="e04-prep-opponent-memory">
+        <MatchOpponentMemory opponentMemory={opponentMemory} opponentTabHref={`${basePath}?panel=opponent-detail`} />
+        {!opponentMemory.hasHistory ? <DirectionalEmptyHistoryNote /> : null}
+      </div>
+
+      {/* Position 3: ranked Match Insights / current plan — explicitly directional; the real
+          components self-fetch from a live match via Server Actions in production and are
+          intentionally not static-fixtured here (same documented exclusion as the Atlas
+          Follow-up Match Preparation fixture). */}
+      <div data-testid="e04-prep-insights-placeholder">
         <Surface padding="md">
           <SectionHeader title="Ranked insights and current plan" description="Rendered by the live surface only." />
           <p className="mt-2 text-[13px] text-[var(--text-muted)]">
             Match Insights and the pitch/lineup self-fetch from the live match in production — see the real match page. This
-            candidate covers the deterministic preparation hierarchy around them.
+            candidate covers the deterministic preparation hierarchy around them; neither self-fetching component is run
+            against this candidate's synthetic fixture data.
           </p>
         </Surface>
       </div>
 
-      <MatchOpponentMemory opponentMemory={opponentMemory} opponentTabHref={`${basePath}?panel=opponent-detail`} />
-
-      {!opponentMemory.hasHistory ? <DirectionalEmptyHistoryNote /> : null}
-
-      <Surface padding="md" className="flex flex-col gap-2">
+      {/* Position 4: secondary preparation context. */}
+      <Surface padding="md" className="flex flex-col gap-2" data-testid="e04-prep-secondary-context">
         <SectionHeader
           title="Opponent context"
           description={

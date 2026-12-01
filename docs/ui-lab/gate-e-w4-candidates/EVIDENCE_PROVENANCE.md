@@ -5,7 +5,9 @@ Distinguishes, per the mission brief §9, what kind of evidence each displayed e
 ## Objective match facts
 
 - Encounter date, home/away orientation, cancellation status: raw fixture facts
-  (`E04RawEncounter`), presented unchanged (`PreviousEncountersDisplay`, `EncounterDetailList`).
+  (`E04RawEncounter`), presented unchanged (`LocalPreviousEncounters` — the real
+  `PreviousEncountersDisplay`'s own markup with only its two links redirected locally, E04-R3 —
+  and `EncounterDetailList`).
 - Result (W/D/L, goals): derived once by `computeMatchOutcome()` (real, pure, exported production
   function) from raw home/away-literal goals — never re-derived a second way, never guessed from a
   team-relative description.

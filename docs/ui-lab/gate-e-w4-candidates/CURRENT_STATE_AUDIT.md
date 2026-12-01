@@ -156,9 +156,11 @@ in this session — not inferred from a prior wave's memory.
 
 Each is recorded in `BLOCKERS.md` with its exact disposition (none are fixed in this UI-Lab-only
 design PR, per the mission brief's explicit instruction not to correct production functionality
-here); BLK-E04-01, BLK-E04-02 and BLK-E04-05 are candidates for a future ARR given they represent
-genuine, verified structural mismatches rather than simple bugs — see
-`docs/agents/issue-and-arr-workflow.md`'s decision guide, applied in this PR's final report rather
-than filed as a separate artifact, since the mission brief scopes this session to the design PR
-only and explicit ARR filing is a distinct deliverable the owner can request after reviewing this
-PR's disclosure.
+here). Per `docs/agents/issue-and-arr-workflow.md`'s three-way test: BLK-E04-01 and BLK-E04-03
+(same function, no competing source of truth) are filed together as GitHub issue
+[#859](https://github.com/lagebj/matchboard/issues/859); BLK-E04-05 (a missing capability, not a
+competing truth) is GitHub issue [#860](https://github.com/lagebj/matchboard/issues/860);
+BLK-E04-02 and BLK-E04-04 (each a genuine two-competing-source mismatch) are
+`docs/arr/0055-opponent-tactical-evidence-has-two-unreconciled-presentation-systems.md` and
+`docs/arr/0056-opponent-score-has-two-unreconciled-sources.md` respectively. None of the four were
+already tracked by an existing issue or ARR (checked before filing).

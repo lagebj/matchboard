@@ -126,3 +126,98 @@ green after the fix, not merely asserted fixed). The two MINOR findings are eith
 (manifest, `CHANGED_FILES.md`) or disclosed with a stated reason for not fixing (the weak-but-
 harmless fixture-level opponent-identity assertion). No unresolved BLOCKING or MAJOR finding
 remains.
+
+---
+
+## Remediation review (round 2) — CI failure + further external review
+
+After the above round was committed and PR #858 opened, Technical CI and Security both passed,
+but GitHub's own `UI Lab acceptance (Playwright, no capture)` job failed 2 of 76 Gate E tests —
+confirmed directly from the real CI run (`gh run view --log-failed`, run `46514455135`), not from
+a bug report alone. A further external review, working from that CI failure plus direct code
+reading, found two more issues. All four were fixed; this section records what was actually wrong
+and how each was verified fixed.
+
+### E04-R1 (BLOCKING, fixed) — Playwright locator ambiguity
+
+`page.getByRole("link", { name: "Match preparation" })` (no `exact: true`) does substring
+matching in Playwright (unlike Testing Library's exact-by-default), so it matched BOTH the
+`TabRail` tab and the "Review this evidence in Match Preparation" CTA — a strict-mode violation,
+reproduced verbatim from the real CI log. Fixed by scoping the locator to the `TabRail`'s own
+`<nav aria-label="Opponent context view">` plus `exact: true`. The CTA itself was not renamed or
+removed. Re-verified: the test passes against a real local dev server (see below) and in the
+remediation-round independent review's own direct trace of the rendered DOM.
+
+### E04-R2 (BLOCKING, fixed) — invalid collapsed-`<details>` assertion
+
+A test asserted `not.toContainText()` against a collapsed native `<details>` — invalid, since
+collapsed `<details>` content stays in the DOM, hidden only visually (confirmed by the exact CI
+failure: `Received string: "Won 3–1...Same early high press again..."` even while collapsed).
+Fixed to assert `toBeHidden()`/`toBeVisible()` instead. `encounter-detail-list.tsx`'s native
+`<details>` implementation itself was not changed.
+
+### E04-R3 (MAJOR, fixed) — synthetic fixture links escaping to real production routes
+
+The real, unmodified `PreviousEncountersDisplay` renders real `/opponents/{id}`/`/matches/{id}`
+links — meaningless for this candidate's synthetic fixture ids. Fixed with a new, narrow adapter,
+`shared/local-previous-encounters.tsx`, rendering identical markup/summary/W-D-L (zero new
+business logic — every number is `OpponentHistoryData`'s own already-computed output) with its
+two links redirected to a fixture-local `?open=<matchId>#e04-encounter-<matchId>` destination that
+actually expands the matching `<details>` server-side (`resolveE04OpenMatchId()`), not merely
+scrolls to a still-collapsed one. `PreviousEncountersDisplay` itself was not changed.
+
+### E04-R4 (MAJOR, fixed) — Match Preparation hierarchy
+
+`MatchPreparationView` placed its "Ranked insights and current plan" placeholder before
+`MatchOpponentMemory`, contradicting ADR-0157 §6. Fixed by reordering (identity/readiness →
+opponent memory → ranked-insights placeholder → secondary context); a DOM-order test
+(`data-testid^="e04-prep-"` markers) now proves this directly.
+
+### Fresh-context independent review of this round
+
+A second independent reviewer, with no prior context of either remediation round, verified all
+four fixes by direct code trace (not by trusting this document) and by **actually running** the
+relevant tests — not reasoning through them:
+
+- `fixture-integrity.test.ts`: 19/19 pass (re-run personally).
+- `pages.test.tsx`: 21/21 pass (re-run personally).
+- `eslint` on every changed file: clean.
+- A real local `next dev` server plus a real local Playwright run (the previously-disclosed
+  devcontainer limitation turned out to affect interactive agent-browser hydration, not
+  Playwright's own automation): **21/21 E04 tests pass**; the whole `ui-lab-gate-e` Playwright
+  project (82 tests): 81 passed, 1 failed — confirmed to be the exact same pre-existing,
+  unrelated, local-only E02 failure this document's `BLOCKERS.md` already discloses (a Next.js
+  version-staleness banner link injected into an untouched test's DOM by this outdated local dev
+  server), not a regression.
+- `git diff ead124de7 --stat` on the full working tree: confirmed confined to
+  `src/app/dev/ui-lab/gate-e/e04-opponent-context/**`, `e2e/ui-lab-gate-e.spec.ts`,
+  `scripts/ui-lab-visual-review.mjs`, `docs/ui-lab/gate-e-w4-candidates/**`, `docs/arr/0055`/
+  `0056`, and the standard version-bump files. No production file touched.
+- `docs/arr/0055`/`0056` read in full: well-formed (every required section present). GitHub
+  issues [#859](https://github.com/lagebj/matchboard/issues/859) and
+  [#860](https://github.com/lagebj/matchboard/issues/860) confirmed to exist, OPEN, with content
+  matching the docs' own description.
+- Diffed the test files against the pre-remediation commit line by line: every removed assertion
+  is paired with a strictly equal-or-stronger replacement; no test deleted outright; the new
+  `net::ERR_FAILED` console-error exemption matches the pre-existing, already-verified
+  `isKnownDevServerNoise` convention in `scripts/ui-lab-visual-review.mjs`, not a fabricated
+  excuse. No `href="#"` anywhere.
+
+**MINOR (fixed):** `local-previous-encounters.tsx`'s two links used a plain `<a>` instead of
+`next/link`'s `<Link>` (which the real `PreviousEncountersDisplay` uses) — functionally
+equivalent (both Playwright and RTL confirmed correct navigation and disclosure-opening either
+way), but inconsistent with the component it mirrors. Fixed: both links now use `<Link>`;
+re-verified 21/21 E04 Playwright tests and 21/21 `pages.test.tsx` still pass unchanged.
+
+No BLOCKING or MAJOR finding from this review round. "Unverified / could not check" from this
+reviewer: `npm run validate`, a full `npm run build`, and the full (non-E04-scoped) `vitest run`
+suites were not re-run by the reviewer itself (only the E04-scoped subset was in its remit); the
+implementer separately re-ran the full suites (see `BLOCKERS.md` "Local validation result (round
+2, post-remediation)").
+
+## Disposition after remediation round 2: READY_FOR_OWNER_ACCEPTANCE
+
+All four E04-R1–R4 fixes are verified real and correct by independent fresh-context review, with
+actual test execution (not reasoning alone) matching this document's own claims exactly. The one
+MINOR finding from this round is fixed and re-verified. No unresolved BLOCKING or MAJOR finding
+remains from either review round.
