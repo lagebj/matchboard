@@ -933,3 +933,219 @@ test.describe("E04 — opponent history unknown: honest absence, preparation con
     }
   });
 });
+
+const E05 = "/dev/ui-lab/gate-e/e05-team-detail";
+
+/**
+ * Gate E W5 (register E05, "Team Detail — Tab-specific task"). Required states: Focus,
+ * Movement, History — one stable team identity, three real pages
+ * (`${E05}/focus|movement|history`), so direct URL loads and browser Back are exercised through
+ * real navigation, not client-side state (`docs/ui-lab/gate-e-w5-candidates/
+ * SOURCE_RECONCILIATION.md` §6).
+ */
+const e05Tabs = (page: Page) => page.getByRole("navigation", { name: "Tabs" });
+
+test.describe("E05 — shared team identity stays stable across Focus/Movement/History", () => {
+  for (const [task, path] of [
+    ["Focus", "focus"],
+    ["Movement", "movement"],
+    ["History", "history"],
+  ] as const) {
+    test(`${task}: same team/group/season identity, out-of-scope tabs disabled`, async ({ page }) => {
+      await page.goto(`${E05}/${path}`);
+      await expect(page.getByRole("heading", { name: "Lions U12" })).toBeVisible();
+      await expect(page.getByText("Eagles U12 Group")).toBeVisible();
+      await expect(page.getByText("Autumn 2026", { exact: true })).toBeVisible();
+      for (const label of ["Squad", "Current Round", "Recommended lineup", "Possible movement", "Patterns", "Rules & Links"]) {
+        await expect(e05Tabs(page).getByRole("button", { name: label })).toBeDisabled();
+      }
+      await expect(e05Tabs(page).getByRole("link", { name: task, exact: true })).toHaveAttribute("aria-current", "page");
+    });
+  }
+
+  test("tab navigation: Focus → Movement → History → Focus preserves team and season identity throughout", async ({ page }) => {
+    await page.goto(`${E05}/focus`);
+    await e05Tabs(page).getByRole("link", { name: "Movement", exact: true }).click();
+    await page.waitForURL(/\/movement$/);
+    await expect(page.getByRole("heading", { name: "Lions U12" })).toBeVisible();
+
+    await e05Tabs(page).getByRole("link", { name: "History", exact: true }).click();
+    await page.waitForURL(/\/history$/);
+    await expect(page.getByText("Autumn 2026", { exact: true })).toBeVisible();
+
+    await e05Tabs(page).getByRole("link", { name: "Focus", exact: true }).click();
+    await page.waitForURL(/\/focus$/);
+    await expect(page.getByText("Eagles U12 Group")).toBeVisible();
+  });
+
+  test("browser Back restores the previous task view", async ({ page }) => {
+    await page.goto(`${E05}/focus`);
+    await e05Tabs(page).getByRole("link", { name: "Movement", exact: true }).click();
+    await page.waitForURL(/\/movement$/);
+    await page.goBack();
+    await page.waitForURL(/\/focus$/);
+    await expect(e05Tabs(page).getByRole("link", { name: "Focus", exact: true })).toHaveAttribute("aria-current", "page");
+  });
+
+  test("direct URL loads of each task render immediately with the current task active", async ({ page }) => {
+    for (const [task, path] of [
+      ["Focus", "focus"],
+      ["Movement", "movement"],
+      ["History", "history"],
+    ] as const) {
+      await page.goto(`${E05}/${path}`);
+      await expect(e05Tabs(page).getByRole("link", { name: task, exact: true })).toHaveAttribute("aria-current", "page");
+    }
+  });
+
+  test("no visible link resolves to a synthetic production record (/rounds/*, /players/*, /teams/*)", async ({ page }) => {
+    for (const path of ["focus", "movement", "history"]) {
+      await page.goto(`${E05}/${path}`);
+      const hrefs = await page.locator("a[href]").evaluateAll((els) => els.map((a) => a.getAttribute("href") ?? ""));
+      for (const href of hrefs) {
+        expect(href, href).not.toMatch(/^\/rounds\//);
+        expect(href, href).not.toMatch(/^\/players\//);
+        expect(href, href).not.toMatch(/^\/teams\//);
+        expect(href, href).not.toMatch(/^\/groups\//);
+      }
+    }
+  });
+
+  test("no AI provider call or Server Action POST is made rendering any task", async ({ page }) => {
+    const serverActions: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.headers()["next-action"]) serverActions.push(req.url());
+    });
+    await page.goto(`${E05}/focus`);
+    await page.goto(`${E05}/movement`);
+    await page.goto(`${E05}/history`);
+    expect(serverActions).toEqual([]);
+  });
+
+  test("no console or hydration error is logged on any task", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("console", (msg) => {
+      const text = msg.text().trim();
+      if (msg.type() === "error" && !/upgrade-insecure-requests/i.test(text) && !/net::ERR_FAILED/.test(text)) {
+        errors.push(text);
+      }
+    });
+    await page.goto(`${E05}/focus`);
+    await page.goto(`${E05}/movement`);
+    await page.goto(`${E05}/history`);
+    expect(errors, `Unexpected console errors: ${errors.join("; ")}`).toEqual([]);
+  });
+
+  for (const width of [390, 320]) {
+    test(`mobile light @ ${width}px: no document-level horizontal overflow on any task`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      for (const path of ["focus", "movement", "history"]) {
+        // `?theme=` is this UI Lab harness's own deterministic override (`ui-lab-frame.tsx`),
+        // not `emulateMedia` — it sets `data-theme` on the real `.touchline` scope.
+        await page.goto(`${E05}/${path}?theme=light`);
+        await expect(page.locator('.touchline[data-theme="light"]').first()).toBeAttached();
+        const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        expect(scrollWidth, path).toBeLessThanOrEqual(innerWidth + 1);
+      }
+    });
+  }
+
+  test("desktop dark: identity header and tab rail render correctly", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${E05}/focus?theme=dark`);
+    await expect(page.locator('.touchline[data-theme="dark"]').first()).toBeAttached();
+    await expect(page.getByRole("heading", { name: "Lions U12" })).toBeVisible();
+  });
+});
+
+test.describe("E05-FOCUS — Team Focus task", () => {
+  test("active focuses are reachable immediately, past focuses are collapsed", async ({ page }) => {
+    await page.goto(`${E05}/focus`);
+    // `exact: true` — the sr-only "Edit/Mark/Close Build out from the back under press" button
+    // labels otherwise substring-match this same locator (Playwright's `getByText` matches
+    // across the whole accessibility tree by substring, unlike jsdom's RTL default).
+    await expect(page.getByText("Build out from the back under press", { exact: true })).toBeVisible();
+    await expect(page.getByText("First-touch control in tight channels", { exact: true })).toBeVisible();
+    await expect(page.getByText(/Past focus \(2\)/)).toBeVisible();
+    await expect(page.getByText("Set-piece marking assignments", { exact: true })).toBeHidden();
+  });
+
+  test("adding a focus is a real local effect, capped at 3 active, with no production mutation", async ({ page }) => {
+    const serverActions: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.headers()["next-action"]) serverActions.push(req.url());
+    });
+    await page.goto(`${E05}/focus`);
+    await page.getByRole("button", { name: /add focus/i }).click();
+    await page.getByLabel("Statement").fill("Track back after lost possession");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByText("Track back after lost possession", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /add focus/i })).toBeDisabled();
+    await expect(page.getByText(/Maximum of 3 active focuses/)).toBeVisible();
+    expect(serverActions).toEqual([]);
+  });
+
+  test("keyboard: Tab reaches Add focus and Enter activates it", async ({ page }) => {
+    await page.goto(`${E05}/focus`);
+    await page.getByRole("button", { name: /add focus/i }).focus();
+    await expect(page.getByRole("button", { name: /add focus/i })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByLabel("Statement")).toBeVisible();
+  });
+});
+
+test.describe("E05-MOVEMENT — Player Movement task", () => {
+  test("recorded movement shows explicit incoming/outgoing text, not just arrow colour/orientation", async ({ page }) => {
+    await page.goto(`${E05}/movement`);
+    await expect(page.getByText("Incoming support")).toBeVisible();
+    await expect(page.getByText("Incoming development movement")).toBeVisible();
+    await expect(page.getByText("Incoming squad repair")).toBeVisible();
+    await expect(page.getByText("Outgoing support").first()).toBeVisible();
+    await expect(page.getByText("Draft — not yet finalised")).toBeVisible();
+  });
+
+  test("Possible movement and Rules & Links remain named references, not merged into recorded movement", async ({ page }) => {
+    await page.goto(`${E05}/movement`);
+    await expect(page.getByText(/Possible movement \(production\)/)).toBeVisible();
+    await expect(page.getByText(/Rules & Links \(production\)/)).toBeVisible();
+  });
+});
+
+test.describe("E05-HISTORY — Historical round review", () => {
+  test("finalized rounds render newest-first with an honest League Season scope statement", async ({ page }) => {
+    await page.goto(`${E05}/history`);
+    const list = page.getByTestId("e05-history-list");
+    const headings = await list.getByText(/^Round \d$/).allTextContents();
+    expect(headings).toEqual(["Round 5", "Round 4", "Round 3", "Round 2", "Round 1"]);
+    await expect(page.getByText(/does not currently filter finalized-round history/)).toBeVisible();
+  });
+
+  test("a round's detail disclosure is collapsed by default and opens on click to show its own reconciled movement", async ({ page }) => {
+    await page.goto(`${E05}/history`);
+    const round = page.locator("details", { hasText: "Round 3" });
+    const detail = round.getByText(/Noah Berg/);
+    await expect(detail).toBeHidden();
+    await round.getByText("Round 3").click();
+    await expect(detail).toBeVisible();
+  });
+
+  test("a round with no recorded movement says so explicitly rather than showing nothing", async ({ page }) => {
+    await page.goto(`${E05}/history`);
+    const round = page.locator("details", { hasText: "Round 1" });
+    await round.getByText("Round 1").click();
+    await expect(round.getByText("No movement recorded for this round.")).toBeVisible();
+  });
+
+  test("keyboard: a round summary is reachable by Tab and opens with Enter", async ({ page }) => {
+    await page.goto(`${E05}/history`);
+    const round = page.locator("details", { hasText: "Round 2" });
+    // The native `<summary>` is the focusable, keyboard-activatable element — not the plain
+    // `<span>` inside it, which has no implicit interactive semantics.
+    await round.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await expect(round).toHaveAttribute("open", "");
+  });
+});

@@ -1266,6 +1266,14 @@ const scenarios = [
   { slug: "gate-e-w4-e04-known-opponent-detail", route: "gate-e/e04-opponent-context/history-known?panel=opponent-detail" },
   { slug: "gate-e-w4-e04-unknown-preparation", route: "gate-e/e04-opponent-context/history-unknown" },
   { slug: "gate-e-w4-e04-unknown-opponent-detail", route: "gate-e/e04-opponent-context/history-unknown?panel=opponent-detail" },
+  // Gate E W5 (register E05, "Team Detail — Tab-specific task") — CANDIDATE, not approved. One
+  // shared fixture (one team, group, League Season, reconciled round sequence) across three real
+  // pages (Focus/Movement/History), each demonstrating a reduced, task-specific header instead of
+  // production's repeated 7-card metric strip + full Season Patterns grid above every tab. See
+  // docs/ui-lab/gate-e-w5-candidates/SOURCE_RECONCILIATION.md and WAVE_SCOPE.md.
+  { slug: "gate-e-w5-e05-focus", route: "gate-e/e05-team-detail/focus" },
+  { slug: "gate-e-w5-e05-movement", route: "gate-e/e05-team-detail/movement" },
+  { slug: "gate-e-w5-e05-history", route: "gate-e/e05-team-detail/history" },
 ];
 // ADR-0161: on-demand, bounded scenario selection. No flags (the script's original contract) still
 // captures every registered scenario above, unchanged — this only narrows the loop below when
