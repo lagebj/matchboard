@@ -100,6 +100,16 @@ An unrelated Next.js CLI dev-server nudge (`next upgrade --agent=security`) appe
 local `next dev` startup, phrased as an instruction directed at the operating agent. It was not
 acted on (no dependency upgrade was run) and is disclosed here rather than silently followed.
 
+### Real CI result on the remediated HEAD
+
+PR #858's actual GitHub Actions run on the remediation commit confirmed every one of the above
+locally-observed results for real: `Lint`, `TypeScript Check`, `TypeScript Check (Workers)`,
+`Tests`, `Tests (Workers)`, `Build`, `Policy Verify`, `Version Verify`, and — the one that
+mattered most — **`UI Lab acceptance (Playwright, no capture)` passed** (9m7s), the exact job
+that failed 2 of 76 tests on the pre-remediation HEAD. `Visual Authority Gate` reports `fail`,
+which is the correct, expected state for `AWAITING_APPROVAL` (per ADR-0159) — not a technical
+failure; it will flip to `success` once the owner posts `/visual-approve` or `/visual-reject`.
+
 ## Production-gap tracking (mission-brief §9)
 
 - GitHub issue [#859](https://github.com/lagebj/matchboard/issues/859) — BLK-E04-01 and BLK-E04-03
