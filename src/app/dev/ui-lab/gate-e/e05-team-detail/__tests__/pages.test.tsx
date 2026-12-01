@@ -46,7 +46,21 @@ describe("Gate E W5 — E05 shared identity stays stable across Focus/Movement/H
     it(`${label} shows the collapsed season patterns row, not a repeated 3-card grid`, () => {
       renderPage(Page);
       expect(screen.getByText("Season patterns")).toBeInTheDocument();
-      expect(screen.getByText("Strong starts")).toBeInTheDocument();
+      // E05-R1 remediation: the genuinely-derived pattern (built via the real
+      // buildTacticalThemePatterns(), not hand-classified) is ESTABLISHED, not EMERGING.
+      expect(screen.getByText("Pressing")).toBeInTheDocument();
+      expect(screen.getByText("Established pattern")).toBeInTheDocument();
+    });
+
+    // E05-R4 remediation: the collapsed row previously had no way to inspect evidence at all.
+    it(`${label} can expand the Season Patterns chip to reveal its evidence sentence, collapsed by default`, async () => {
+      const user = userEvent.setup();
+      renderPage(Page);
+      const evidenceSentence = screen.getByText(/Recorded as working in 6 matches this season/);
+      expect(evidenceSentence).not.toBeVisible();
+      await user.click(screen.getByText("Pressing"));
+      expect(evidenceSentence).toBeVisible();
+      expect(screen.getByText(/Trajectory: Stronger recently/)).toBeVisible();
     });
   }
 

@@ -55,6 +55,72 @@ convention follows:
 
 See `REVIEW_RECORD.md` for the independent review that ran after these fixes.
 
+## Remediation round 2 (2026-12-01) — evidence-integrity and lifecycle defects
+
+A separate external review of the merged PR #863 state found four further defects, none of
+which were caught by the first independent review (`REVIEW_RECORD.md`'s first round verified
+documentation/scope/admin-coverage, not evidence provenance). All four are fixed in this same
+branch/PR — see `REVIEW_RECORD.md`'s "Remediation round 2" section for the fresh-context
+verification that ran after these fixes.
+
+- **E05-R1 (BLOCKING, fixed)**: `e05-pattern-fixture.ts` hand-authored two `TeamSeasonPattern`
+  records with manually assigned `evidenceStrength`/`trajectory`/`sample`/`sourceRefs` that did
+  not actually agree with the canonical classifier (`classifyThemeConfidence()`: <2 distinct
+  matches INSUFFICIENT, 2-3 EMERGING, >=4 ESTABLISHED — the fixture's tactical pattern claimed
+  `EMERGING` from 4 matches, which the real rule classifies as `ESTABLISHED`) and used round
+  identifiers instead of the real `qualitative-evidence:{id}` convention. Fixed by building 6
+  real `TeamThemeObservation` rows across 8 matches and running them through the real,
+  unmodified `buildTacticalThemePatterns()` — confirmed `qualitative-patterns.ts`/`trajectory.ts`
+  have no `"server-only"` dependency, so the real builder runs directly in page-reachable code,
+  not only in a node-only test. The resulting pattern is genuinely `ESTABLISHED`/`STRENGTHENING`
+  — stronger evidence than the original hand-assigned `EMERGING`, not weaker; the classifier was
+  never altered to preserve the original narrative. The second (match-rhythm) pattern is
+  dropped rather than reconstructed, per the remediation brief's own escape hatch ("one
+  genuinely supported pattern is better than two manufactured evidence claims") — correctly
+  avoiding cross-contamination with other match-rhythm candidate slots this wave did not
+  otherwise need to touch was judged disproportionate to E05's composition objective.
+- **E05-R2 (MAJOR, fixed)**: `e05-focus-panel.tsx`'s `handleReopen()` had no active-focus cap
+  check at all — reopening both past focuses in the fixture (2 active + 2 past) could produce 4
+  active focuses, exceeding `MAX_ACTIVE_PER_TEAM=3`. Fixed to enforce the cap on both creation
+  and reopening, mirroring production's own `reopenTeamFocus()`
+  (`src/lib/coaching/team-focus.ts:212-218`, confirmed it really does enforce the cap and throws
+  on rejection): the Reopen button is disabled and an explanatory message shown once at cap, and
+  a rejected reopen is a true no-op (verified by snapshotting the rejected focus's rendered row
+  before/after). `new Date()`/`Date.now()` calls for lifecycle timestamps were also replaced with
+  a deterministic fixture-local clock seeded from the fixture's own reference time.
+- **E05-R3 (MAJOR, fixed)**: `historyRounds[].coreCount` were bare literals with no supporting
+  fixture record. Fixed by adding `roundCoreSelections` (real per-round CORE player selection
+  records) and `computeCoreCount()` (`e05-core-selection.ts`), mirroring production's own
+  `coreCount` query exactly (`teams/[teamId]/page.tsx:376-383`). Verified by an independent
+  recompute in `e05-fixture-integrity.test.ts` using plain Set logic, never calling
+  `computeCoreCount()` itself (non-circular).
+- **E05-R4 (MAJOR, fixed)**: the collapsed Season Patterns chip (`e05-season-patterns-row.tsx`)
+  showed only title+confidence, with no way to inspect the evidence behind it and no working
+  path to the (disabled) Patterns tab. Fixed by making each chip its own native
+  `<details>`/`<summary>` disclosure, collapsed by default, keyboard-operable, revealing
+  `presentPattern()`'s own evidence sentence/sample line/trajectory — no new evidence
+  interpretation, no raw internal `sourceRefs` id dump (not meaningful to a coach).
+
+### Updated local validation result (round 2)
+
+- `npm run lint` — clean.
+- `NODE_OPTIONS=--max-old-space-size=6144 npx tsc --noEmit -p tsconfig.json` — zero errors.
+- `npm run validate -- --fast` — all 13 steps pass.
+- `npx vitest run src/app/dev/ui-lab/gate-e/e05-team-detail/` (node config): **33/33 pass**
+  (up from 18 — new `e05-core-selection.test.ts` plus expanded fixture-integrity coverage for
+  R1/R3).
+- `npx vitest run --config vitest.config.components.ts src/app/dev/ui-lab/gate-e/e05-team-detail/`:
+  **36/36 pass** (up from 28 — new reopen-cap, determinism, and pattern-disclosure tests).
+- `npx vitest run`, full repo (node config): **6964/6964 tests pass (642 files)** — no
+  regression.
+- `npx vitest run --config vitest.config.components.ts`, full repo: **1368/1368 tests pass (213
+  files)** — no regression.
+- `npx playwright test --project=ui-lab-gate-e -g "E05"` against a real local dev server:
+  **25/25 pass** (up from 21 — new reopen-cap and pattern-disclosure Playwright coverage).
+- Full `ui-lab-gate-e` Playwright project (107 tests): **106/107 pass** — the one failure is the
+  same pre-existing, local-only Next.js version-staleness artifact disclosed above, untouched by
+  this branch.
+
 ## An unrelated Next.js CLI dev-server nudge appeared during local `next dev` startup
 
 Phrased as an instruction directed at the operating agent (asking it to run

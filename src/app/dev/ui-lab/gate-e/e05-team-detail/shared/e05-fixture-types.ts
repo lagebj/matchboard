@@ -61,6 +61,19 @@ export type E05HistoryRound = {
   developmentReceivedCount: number;
 };
 
+/** A minimal fixture-only "selection" record — mirrors the fields production's own `coreCount`
+ * query actually reads (`db.selection.findMany({ select: { playerId, role, player: {
+ * coreTeamId } } })`, `teams/[teamId]/page.tsx:364-369`). E05-R3 remediation: gives
+ * `E05HistoryRound.coreCount` real, independently verifiable source records instead of a bare
+ * literal. `playerCoreTeamId` mirrors `player.coreTeamId` — the player's own home/core team,
+ * compared against the selected team to match production's exact filter. */
+export type E05RoundCoreSelection = {
+  playerId: string;
+  matchRoundId: string;
+  role: "CORE";
+  playerCoreTeamId: string;
+};
+
 export type E05Fixture = {
   identity: FixtureIdentity;
   team: { teamId: string; teamName: string; groupSlug: string; groupName: string };

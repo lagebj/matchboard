@@ -54,11 +54,18 @@ as an enabled control with no real destination.
   verified by both component tests (`__tests__/e05-focus-panel.test.tsx`) and Playwright
   (adding a focus, hitting the 3-active cap). No `fetch`/Server Action is ever called — asserted
   directly by spying on `globalThis.fetch` in the component test and on `next-action` request
-  headers in Playwright.
+  headers in Playwright. The 3-active cap is enforced on **both** creation and reopening
+  (E05-R2 remediation) — a rejected reopen is a true no-op: no mutation, no timestamp change,
+  verified by snapshotting the rejected focus's rendered row before and after.
 - **History round disclosure** — a real native `<details>`/`<summary>` toggle, keyboard-operable
   (Enter on the focused `<summary>`), verified by `toBeVisible()`/`toBeHidden()` (not DOM
   presence — brief §17's own explicit warning, and the exact mistake this wave's first test draft
   made before being corrected; see `REVIEW_RECORD.md`).
+- **Season Patterns evidence disclosure** (E05-R4 remediation) — each pattern chip is its own
+  native `<details>`/`<summary>`, collapsed by default, keyboard-operable, revealing
+  `presentPattern()`'s own evidence sentence/sample line/trajectory label — no new evidence
+  interpretation, no raw internal `sourceRefs` id dump (not meaningful to a coach). Shared
+  identically across Focus/Movement/History (same fixture, same component).
 
 ## Not implemented, not faked
 

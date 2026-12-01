@@ -22,7 +22,9 @@ AI provider call or Server Action POST on any task; no console/hydration error.
   close, reopen) are demonstrated as real, reversible local React state — never a call to
   `createTeamFocusAction`/`updateTeamFocusAction`/`completeTeamFocusAction`/
   `closeTeamFocusAction`/`reopenTeamFocusAction`. The cap (`MAX_ACTIVE_PER_TEAM = 3`) is enforced
-  identically to the real server-side constraint.
+  on both creation and reopening — identically to the real server-side constraint
+  (`reopenTeamFocus()`, `team-focus.ts:212-218`) — a gap in reopening found and fixed during
+  remediation (E05-R2, see `BLOCKERS.md`).
 - **MOVEMENT** — same team. Fixture: outgoing support (Round 2, Lions → Wolves U13, with
   rationale), incoming support (Round 3, Panthers U12 → Lions, with rationale), incoming
   development movement (Round 4, Hawks U11 → Lions), incoming squad repair/backfill (Round 5,

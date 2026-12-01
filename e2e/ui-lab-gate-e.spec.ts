@@ -1059,6 +1059,29 @@ test.describe("E05 — shared team identity stays stable across Focus/Movement/H
     await expect(page.locator('.touchline[data-theme="dark"]').first()).toBeAttached();
     await expect(page.getByRole("heading", { name: "Lions U12" })).toBeVisible();
   });
+
+  // E05-R4 remediation: the collapsed Season Patterns chip previously had no way to inspect its
+  // own evidence. Verified identically on all three tasks (brief: "Focus, Movement, and History
+  // retain the same shared Season Patterns representation").
+  for (const [task, path] of [
+    ["Focus", "focus"],
+    ["Movement", "movement"],
+    ["History", "history"],
+  ] as const) {
+    test(`${task}: the Season Patterns chip expands on click/Enter to reveal its evidence, collapsed by default`, async ({ page }) => {
+      await page.goto(`${E05}/${path}`);
+      const disclosure = page.getByTestId("e05-pattern-disclosure-theme:pressing:working");
+      const summary = disclosure.locator("summary");
+      const evidence = page.getByText(/Recorded as working in 6 matches this season/);
+      await expect(evidence).toBeHidden();
+      await summary.click();
+      await expect(evidence).toBeVisible();
+      // Keyboard: collapsing again via Enter on the focused native <summary>.
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      await expect(evidence).toBeHidden();
+    });
+  }
 });
 
 test.describe("E05-FOCUS — Team Focus task", () => {
@@ -1094,6 +1117,26 @@ test.describe("E05-FOCUS — Team Focus task", () => {
     await expect(page.getByRole("button", { name: /add focus/i })).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page.getByLabel("Statement")).toBeVisible();
+  });
+
+  // E05-R2 remediation: reopening a past focus previously had no active-focus cap check at all —
+  // reopening both past focuses in the fixture (2 active + 2 past) produced 4 active focuses.
+  test("reopening a past focus respects the 3-active cap — a second reopen is rejected, not just the Add button", async ({ page }) => {
+    const serverActions: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.headers()["next-action"]) serverActions.push(req.url());
+    });
+    await page.goto(`${E05}/focus`);
+    await page.getByText(/Past focus/).click();
+    const reopenButtons = page.getByTitle("Reopen");
+    // 2 active -> reopening one past focus reaches exactly 3.
+    await reopenButtons.first().click();
+    await expect(page.getByRole("button", { name: /add focus/i })).toBeDisabled();
+    // The remaining past focus's own Reopen button is now disabled too — reopening is blocked
+    // everywhere, not only at creation.
+    await expect(reopenButtons.first()).toBeDisabled();
+    await expect(page.getByText(/Reopening is unavailable — already at the maximum of 3/)).toBeVisible();
+    expect(serverActions).toEqual([]);
   });
 });
 

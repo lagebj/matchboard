@@ -11,7 +11,7 @@ Measured against the actual production composition documented in `CURRENT_STATE_
 | Action button row | 1, six equal-weight buttons (Auto-select teams, Squad settings, Previous team, Next team, Back to group, All teams) | 1, three plain reference badges (Back to group, Squad settings, Auto-select teams) — Previous/Next team omitted entirely (would contradict this wave's own "stable team identity" requirement if wired to anything real) |
 | Persistent metric strip | 1, seven cards (Record, Round, Status, Core, Sent, Received, Signals — conditional) | 0 — none of these seven is task-specific to Focus, Movement, or History (`CURRENT_STATE_AUDIT.md` §D.3) |
 | League Season selector | 1 (interactive `TeamPeriodSelector`) | 0 interactive control — season is shown as plain text in the identity line (this fixture has exactly one season; brief does not require season-switching to be demonstrated) |
-| Season Patterns | 1, full 3-card grid, identical on every tab | 1, collapsed single-row chip list, identical on every task — **directional**, not a change to production (see `SOURCE_RECONCILIATION.md` §5) |
+| Season Patterns | 1, full 3-card grid, identical on every tab | 1, collapsed single-row chip list, each chip individually expandable for its own evidence (E05-R4), identical on every task — **directional**, not a change to production (see `SOURCE_RECONCILIATION.md` §5) |
 | **Total repeated regions before task content** | **5** | **2** (identity region, collapsed patterns row) |
 
 ## Repeated/duplicate controls

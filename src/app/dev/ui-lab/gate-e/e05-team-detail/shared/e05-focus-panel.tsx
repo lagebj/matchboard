@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Surface } from "@/components/ui/surface";
 import { TouchlineButton } from "@/components/touchline";
 import { SectionHeader } from "@/components/ui/section-header";
@@ -36,6 +36,10 @@ function nextLocalId(): string {
   return `focus-local-${localIdCounter}`;
 }
 
+function countActive(rows: E05TeamFocusRow[]): number {
+  return rows.filter((f) => f.status === "ACTIVE").length;
+}
+
 /**
  * Fixture-safe presentation of Team Focus (mission brief §8). Active focuses first, past
  * focuses behind a disclosure, same visual grammar as production `TeamFocusPanel` — but every
@@ -43,8 +47,15 @@ function nextLocalId(): string {
  * Server Action (brief §8 "Do not call real Team Focus Server Actions... Do not claim
  * fixture-local state changes persist"). The banner below says so explicitly and the component
  * tests assert no network/action call ever fires.
+ *
+ * The `MAX_ACTIVE_PER_TEAM` cap is enforced for every transition that could increase the active
+ * count — create AND reopen (E05-R2 remediation) — mirroring production's own
+ * `reopenTeamFocus()` (`src/lib/coaching/team-focus.ts:212-218`), which counts active focuses
+ * and throws rather than reopening once the count is already at the cap. Both checks read the
+ * latest state via the `setFocuses` updater function, not a captured `activeFocuses` value, so a
+ * rejected transition is a true no-op (no `completedAt`/`closedAt` reset) rather than a race.
  */
-export function E05FocusPanel({ initialFocuses }: { initialFocuses: E05TeamFocusRow[] }) {
+export function E05FocusPanel({ initialFocuses, referenceTime }: { initialFocuses: E05TeamFocusRow[]; referenceTime: string }) {
   const [focuses, setFocuses] = useState<E05TeamFocusRow[]>(initialFocuses);
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -53,25 +64,39 @@ export function E05FocusPanel({ initialFocuses }: { initialFocuses: E05TeamFocus
   const [editStatement, setEditStatement] = useState("");
   const [editContext, setEditContext] = useState("");
 
+  // Deterministic fixture-local clock (E05-R2 remediation) — every lifecycle action advances a
+  // fixed number of minutes from the fixture's own declared reference time, never `Date.now()`,
+  // so repeated runs (and screenshots) produce identical timestamps rather than ones based on
+  // real execution time. Not a production clock abstraction — local to this one component.
+  const tickRef = useRef(0);
+  const nextTimestamp = () => {
+    tickRef.current += 1;
+    return new Date(new Date(referenceTime).getTime() + tickRef.current * 60_000).toISOString();
+  };
+
   const activeFocuses = focuses.filter((f) => f.status === "ACTIVE");
   const pastFocuses = focuses.filter((f) => f.status !== "ACTIVE");
   const atCap = activeFocuses.length >= MAX_ACTIVE_PER_TEAM;
 
   const handleCreate = () => {
-    if (!newStatement.trim() || atCap) return;
-    setFocuses((prev) => [
-      ...prev,
-      {
-        id: nextLocalId(),
-        statement: newStatement.trim(),
-        context: newContext.trim() || null,
-        status: "ACTIVE",
-        startedAt: new Date().toISOString(),
-        completedAt: null,
-        closedAt: null,
-        linkedIntentId: null,
-      },
-    ]);
+    const statement = newStatement.trim();
+    if (!statement) return;
+    setFocuses((prev) => {
+      if (countActive(prev) >= MAX_ACTIVE_PER_TEAM) return prev;
+      return [
+        ...prev,
+        {
+          id: nextLocalId(),
+          statement,
+          context: newContext.trim() || null,
+          status: "ACTIVE",
+          startedAt: nextTimestamp(),
+          completedAt: null,
+          closedAt: null,
+          linkedIntentId: null,
+        },
+      ];
+    });
     setAdding(false);
     setNewStatement("");
     setNewContext("");
@@ -85,14 +110,23 @@ export function E05FocusPanel({ initialFocuses }: { initialFocuses: E05TeamFocus
     setEditingId(null);
   };
 
-  const handleComplete = (focusId: string) =>
-    setFocuses((prev) => prev.map((f) => (f.id === focusId ? { ...f, status: "COMPLETED", completedAt: new Date().toISOString() } : f)));
+  const handleComplete = (focusId: string) => {
+    const completedAt = nextTimestamp();
+    setFocuses((prev) => prev.map((f) => (f.id === focusId ? { ...f, status: "COMPLETED", completedAt } : f)));
+  };
 
-  const handleClose = (focusId: string) =>
-    setFocuses((prev) => prev.map((f) => (f.id === focusId ? { ...f, status: "CLOSED", closedAt: new Date().toISOString() } : f)));
+  const handleClose = (focusId: string) => {
+    const closedAt = nextTimestamp();
+    setFocuses((prev) => prev.map((f) => (f.id === focusId ? { ...f, status: "CLOSED", closedAt } : f)));
+  };
 
+  /** Rejects the reopen outright (no mutation, no timestamp advanced) once the team is already
+   * at the active cap — the exact gap E05-R2 found: this previously had no cap check at all. */
   const handleReopen = (focusId: string) =>
-    setFocuses((prev) => prev.map((f) => (f.id === focusId ? { ...f, status: "ACTIVE", completedAt: null, closedAt: null } : f)));
+    setFocuses((prev) => {
+      if (countActive(prev) >= MAX_ACTIVE_PER_TEAM) return prev;
+      return prev.map((f) => (f.id === focusId ? { ...f, status: "ACTIVE", completedAt: null, closedAt: null } : f));
+    });
 
   return (
     <div className="space-y-4" data-testid="e05-focus-panel">
@@ -253,6 +287,12 @@ export function E05FocusPanel({ initialFocuses }: { initialFocuses: E05TeamFocus
           <summary className="cursor-pointer text-sm font-medium text-[var(--text-muted)] hover:text-[var(--foreground)]">
             Past focus ({pastFocuses.length})
           </summary>
+          {atCap && (
+            <p className="mt-2 text-xs text-[var(--text-muted)]">
+              Reopening is unavailable — already at the maximum of {MAX_ACTIVE_PER_TEAM} active focuses. Complete or close an active focus
+              first.
+            </p>
+          )}
           <div className="mt-2 space-y-2">
             {pastFocuses.map((focus) => (
               <Surface key={focus.id} variant="subtle" padding="sm">
@@ -268,7 +308,7 @@ export function E05FocusPanel({ initialFocuses }: { initialFocuses: E05TeamFocus
                       {focus.closedAt ? ` — closed ${formatDate(focus.closedAt)}` : ""}
                     </p>
                   </div>
-                  <TouchlineButton size="sm" variant="ghost" onClick={() => handleReopen(focus.id)} title="Reopen">
+                  <TouchlineButton size="sm" variant="ghost" onClick={() => handleReopen(focus.id)} disabled={atCap} title="Reopen">
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="sr-only">Reopen {focus.statement}</span>
                   </TouchlineButton>

@@ -2,7 +2,7 @@
   "programmeRevision": "0.169.23",
   "baseCommitSha": "3267e723d426e1532ea64efc65b71115632f5054",
   "authority": "UI_LAB_DESIGN_REFERENCE_ONLY — dev-only, production-disabled candidate presentation under src/app/dev/ui-lab/gate-e/e05-team-detail/. Not a production implementation, not an authorization, not a security proof. Scope and authority sources: docs/ui-lab/gate-e-w5-candidates/SOURCE_RECONCILIATION.md.",
-  "note": "Gate E W5 — E05 (Team Detail / Tab-specific task, register row E05, 'Less repeated header/cards, preserve admin features'). Three child candidates (focus, movement, history) share one fixture family (one team, one group, one selected League Season, one reconciled sequence of rounds) and real routes (/dev/ui-lab/gate-e/e05-team-detail/focus|movement|history) — a real Next.js page per task, not client-side state, so direct URL loads and browser Back work through real navigation. Each page replaces production's unconditional seven-card metric strip, six equal-weight action buttons, duplicated group link, and full 3-card Season Patterns grid with a stable, compact identity region (team/group/season), a collapsed single-row Season Patterns summary (directional layout only — same PatternViewModel[], same presentPattern(), see SOURCE_RECONCILIATION.md §5 for the ADR-0156 §7 disclosure), and a 9-tab rail where only Focus/Movement/History are enabled real routes and the other six are rendered disabled (no href, no onClick) rather than removed or faked. FOCUS demonstrates Team Focus lifecycle management (add/edit/complete/close/reopen) as real, local-only React state, capped at the real MAX_ACTIVE_PER_TEAM=3 constraint, explicitly labelled 'not saved' — no Server Action is ever imported or called, verified by both a fetch-spy component test and a next-action-header Playwright check. MOVEMENT closes production's one real presentation gap (MovementEntry has no direction field) with deriveMovementDirection()/movementDirectionRoleLabel(), rendering explicit 'Incoming support'/'Outgoing support'/etc. text labels alongside MovementArrow (used with compact={false} instead of production's compact, restoring its own already-existing role-label capability rather than inventing one); Possible movement and Rules & Links remain named, non-interactive references, never merged into recorded movement. HISTORY renders five finalized rounds newest-first, each reconciled 1:1 with the Movement fixture (one deliberately zero-movement round), with a local per-round <details> disclosure in place of production's real /rounds/{id} links (which cannot resolve synthetic fixture ids), and an honest disclosure that production's own finalizedRounds query is not scoped to the selected League Season (filed as GitHub issue #862 — a genuine, previously-untracked production gap found during this wave's audit, not fixed here). No production route, shared component, Server Action, or domain service was changed. All three candidates are CANDIDATE, pending owner review — none approved, none merged, none self-approved. E06/E08 remain deferred. See REVIEW_RECORD.md for the one independent-review round (one BLOCKING finding — this manifest and REVIEW_RECORD.md themselves had not yet been written when other documents in this wave cited them — fixed by writing both for real; one MINOR finding, fixed) and BLOCKERS.md for the full validation/test results and the one disclosed production gap.",
+  "note": "Gate E W5 — E05 (Team Detail / Tab-specific task, register row E05, 'Less repeated header/cards, preserve admin features'). Three child candidates (focus, movement, history) share one fixture family (one team, one group, one selected League Season, one reconciled sequence of rounds) and real routes (/dev/ui-lab/gate-e/e05-team-detail/focus|movement|history) — a real Next.js page per task, not client-side state, so direct URL loads and browser Back work through real navigation. Each page replaces production's unconditional seven-card metric strip, six equal-weight action buttons, duplicated group link, and full 3-card Season Patterns grid with a stable, compact identity region (team/group/season), a collapsed single-row Season Patterns summary (directional layout only — same presentPattern(), see SOURCE_RECONCILIATION.md §5 for the ADR-0156 §7 disclosure; each chip is individually expandable for its own evidence, remediated per E05-R4 below), and a 9-tab rail where only Focus/Movement/History are enabled real routes and the other six are rendered disabled (no href, no onClick) rather than removed or faked. The one presented Season Pattern (PRESSING_WORKING) is built by the real, unmodified buildTacticalThemePatterns() from 6 real TeamThemeObservation rows across 8 matches — genuinely ESTABLISHED confidence and STRENGTHENING trajectory, remediated per E05-R1 below (not hand-classified). FOCUS demonstrates Team Focus lifecycle management (add/edit/complete/close/reopen) as real, local-only React state, capped at the real MAX_ACTIVE_PER_TEAM=3 constraint on both creation and reopening (E05-R2 below), explicitly labelled 'not saved' — no Server Action is ever imported or called, verified by both a fetch-spy component test and a next-action-header Playwright check; lifecycle timestamps use a deterministic fixture-local clock, never Date.now(). MOVEMENT closes production's one real presentation gap (MovementEntry has no direction field) with deriveMovementDirection()/movementDirectionRoleLabel(), rendering explicit 'Incoming support'/'Outgoing support'/etc. text labels alongside MovementArrow (used with compact={false} instead of production's compact, restoring its own already-existing role-label capability rather than inventing one); Possible movement and Rules & Links remain named, non-interactive references, never merged into recorded movement. HISTORY renders five finalized rounds newest-first, each reconciled 1:1 with the Movement fixture (one deliberately zero-movement round), with coreCount genuinely derived from real per-round CORE player-selection records (E05-R3 below, not a bare literal), a local per-round <details> disclosure in place of production's real /rounds/{id} links (which cannot resolve synthetic fixture ids), and an honest disclosure that production's own finalizedRounds query is not scoped to the selected League Season (filed as GitHub issue #862 — a genuine, previously-untracked production gap found during this wave's audit, not fixed here). No production route, shared component, Server Action, or domain service was changed; the Team Season Profile builder functions (buildTacticalThemePatterns, classifyThemeConfidence, classifyThemeTrajectory) are called, never modified. All three candidates are CANDIDATE, pending owner review — none approved, none merged, none self-approved. E06/E08 remain deferred. Remediation round 1 found one BLOCKING finding (this manifest and REVIEW_RECORD.md had not yet been written when other documents cited them — fixed by writing both for real) and one MINOR finding (admin-matrix row granularity), both fixed. Remediation round 2 found and fixed four further defects — E05-R1 (BLOCKING: hand-classified Season Pattern evidence did not match the canonical classifier), E05-R2 (MAJOR: Focus reopening had no active-focus cap check), E05-R3 (MAJOR: History coreCount had no supporting selection records), E05-R4 (MAJOR: collapsed Season Patterns chip had no evidence-inspection path). See REVIEW_RECORD.md for both rounds' full findings and BLOCKERS.md for the full validation/test results and the one disclosed production gap (issue #862).",
   "candidates": [
     {
       "scenarioId": "GATE-E-W5-E05-FOCUS",
@@ -12,6 +12,8 @@
       "componentOwners": [
         "src/lib/coaching/team-focus.ts",
         "src/lib/team-season-profile/presentation.ts",
+        "src/lib/team-season-profile/qualitative-patterns.ts",
+        "src/lib/team-season-profile/trajectory.ts",
         "src/components/ui/team-shield.tsx",
         "src/components/touchline/shell/touchline-page-header.tsx",
         "src/components/ui/tab-rail.tsx",
@@ -28,7 +30,9 @@
       ],
       "lifecycle": "production",
       "assistantCoachState": "NOT_APPLICABLE",
-      "requirementRefs": ["E05"],
+      "requirementRefs": [
+        "E05"
+      ],
       "experienceContractRef": "docs/ui-lab/gate-e-w5-candidates/SCENARIO_REGISTER.md row GATE-E-W5-E05-FOCUS",
       "dataContractRef": "docs/ui-lab/gate-e-w5-candidates/DATA_TRUTH_AND_FIXTURES.md",
       "baselineAssetRef": "NO_BASELINE_CAPABILITY for a rendered comparison — production Team Detail requires authentication and real organisation data; current behaviour is described from code in CURRENT_STATE_AUDIT.md and VISUAL_VS_CURRENT.md.",
@@ -46,6 +50,8 @@
         "src/components/ui/movement-arrow.tsx",
         "src/components/ui/status-pill.tsx",
         "src/lib/team-season-profile/presentation.ts",
+        "src/lib/team-season-profile/qualitative-patterns.ts",
+        "src/lib/team-season-profile/trajectory.ts",
         "src/components/ui/team-shield.tsx",
         "src/components/touchline/shell/touchline-page-header.tsx",
         "src/components/ui/tab-rail.tsx",
@@ -62,7 +68,9 @@
       ],
       "lifecycle": "production",
       "assistantCoachState": "NOT_APPLICABLE",
-      "requirementRefs": ["E05"],
+      "requirementRefs": [
+        "E05"
+      ],
       "experienceContractRef": "docs/ui-lab/gate-e-w5-candidates/SCENARIO_REGISTER.md row GATE-E-W5-E05-MOVEMENT",
       "dataContractRef": "docs/ui-lab/gate-e-w5-candidates/DATA_TRUTH_AND_FIXTURES.md",
       "baselineAssetRef": "NO_BASELINE_CAPABILITY for a rendered comparison — see CURRENT_STATE_AUDIT.md and VISUAL_VS_CURRENT.md.",
@@ -80,12 +88,15 @@
       "componentOwners": [
         "src/components/ui/status-pill.tsx",
         "src/lib/team-season-profile/presentation.ts",
+        "src/lib/team-season-profile/qualitative-patterns.ts",
+        "src/lib/team-season-profile/trajectory.ts",
         "src/components/ui/team-shield.tsx",
         "src/components/touchline/shell/touchline-page-header.tsx",
         "src/components/ui/tab-rail.tsx",
         "src/components/ui/surface.tsx",
         "src/app/dev/ui-lab/gate-e/e05-team-detail/shared/e05-fixture-types.ts",
         "src/app/dev/ui-lab/gate-e/e05-team-detail/shared/e05-fixture-data.ts",
+        "src/app/dev/ui-lab/gate-e/e05-team-detail/shared/e05-core-selection.ts",
         "src/app/dev/ui-lab/gate-e/e05-team-detail/shared/e05-pattern-fixture.ts",
         "src/app/dev/ui-lab/gate-e/e05-team-detail/shared/e05-movement-direction.ts",
         "src/app/dev/ui-lab/gate-e/e05-team-detail/shared/e05-identity-header.tsx",
@@ -96,7 +107,9 @@
       ],
       "lifecycle": "production",
       "assistantCoachState": "NOT_APPLICABLE",
-      "requirementRefs": ["E05"],
+      "requirementRefs": [
+        "E05"
+      ],
       "experienceContractRef": "docs/ui-lab/gate-e-w5-candidates/SCENARIO_REGISTER.md row GATE-E-W5-E05-HISTORY",
       "dataContractRef": "docs/ui-lab/gate-e-w5-candidates/DATA_TRUTH_AND_FIXTURES.md",
       "baselineAssetRef": "NO_BASELINE_CAPABILITY for a rendered comparison — see CURRENT_STATE_AUDIT.md and VISUAL_VS_CURRENT.md.",

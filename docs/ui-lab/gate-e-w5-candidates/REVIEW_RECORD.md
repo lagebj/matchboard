@@ -70,3 +70,60 @@ implementation's substance (fixtures, components, admin-capability coverage, ADR
 filed issue) found nothing else to fix.
 
 **READY_FOR_OWNER_ACCEPTANCE** once CI is green on the opened PR.
+
+## Remediation round 2 (fresh context, 2026-12-01) — evidence-integrity and lifecycle defects
+
+After PR #863 was merged-adjacent and open, a separate external review found four further
+defects the first independent review above did not check for (it verified documentation/scope/
+admin-coverage, not evidence provenance or lifecycle-cap correctness): **E05-R1** (hand-classified
+Season Pattern evidence that did not match the canonical classifier — BLOCKING), **E05-R2**
+(Focus reopening had no active-focus cap check — MAJOR), **E05-R3** (History `coreCount` had no
+supporting selection records — MAJOR), **E05-R4** (the collapsed Season Patterns chip had no way
+to inspect its own evidence — MAJOR). All four were fixed in this branch (see `BLOCKERS.md`
+"Remediation round 2" for the root cause and fix of each), then independently re-verified by a
+second fresh-context reviewer with no access to the fix session's reasoning.
+
+### Independently re-verified by hand, not trusted from code comments
+
+- **R1**: redid the confidence/trajectory arithmetic directly against the real
+  `classifyThemeConfidence()` (`qualitative-patterns.ts:24-28`), `classifyThemeTrajectory()`
+  (`trajectory.ts:20-47`), and `isMaterialRateDifference()` (`rate-comparison.ts:24-34`) —
+  6 distinct working matches → `ESTABLISHED` (`>=4`); earlier rate 0.5 vs. recent rate 1.0, both
+  windows clear the material-difference gate → `STRENGTHENING`. `sourceRefs` genuinely use the
+  real `qualitative-evidence:{id}` convention. The match-rhythm pattern is confirmed dropped, not
+  reconstructed — exactly one pattern now produced.
+- **R2**: `handleReopen()`'s cap check reads the `setFocuses` functional updater's `prev`
+  argument, not a captured closure value — confirmed race-safe for two rapid clicks (React's
+  functional-setState queue applies them sequentially, so the second click's check sees the
+  first click's result). Confirmed byte-identical cap semantics to production's real
+  `reopenTeamFocus()` (`team-focus.ts:212-218`). A rejected reopen returns `prev` unchanged —
+  confirmed no `completedAt`/`closedAt` mutation occurs.
+- **R3**: read production's real `coreCount` query directly (`teams/[teamId]/page.tsx:376-383`)
+  and confirmed `computeCoreCount()`'s filter logic (round + `role === "CORE"` +
+  `playerCoreTeamId === teamId`, deduped by `Set`) is equivalent. Round 2 and Round 3 each drop a
+  *different* player — confirmed genuine variation, not a restated literal.
+- **R4**: confirmed each chip is a real `<details>` with no `open` attribute (collapsed by
+  default), rendering only real `PatternViewModel` fields (`evidenceSentence`/
+  `secondarySentence`/`sampleLine`/`trajectoryLabel`) — grepped for `sourceRefs` in the render
+  path and found none outside a comment.
+- Test commands run directly by the reviewer (not trusted from this session's own claims):
+  `vitest run src/app/dev/ui-lab/gate-e/e05-team-detail/` → 3 files, 33 tests pass;
+  `--config vitest.config.components.ts` (same scope) → 2 files, 36 tests pass; `eslint` on the
+  touched files → clean; `tsc --noEmit` → no errors in touched files.
+- Playwright additions (read, not executed by the reviewer — already verified against a real
+  local dev server in this same session, see `BLOCKERS.md`): correct visibility-based assertions
+  for the `<details>` disclosure, no ambiguous locators, a real `next-action` header check for the
+  reopen-cap test.
+
+### MINOR — found and fixed
+
+`DATA_TRUTH_AND_FIXTURES.md` cited `MAX_ACTIVE_PER_TEAM` at `team-focus.ts:42`; the real line is
+45 (pre-existing citation, not introduced by this remediation pass). **Fixed.**
+
+### No BLOCKING or MAJOR findings remain
+
+Scope reconfirmed clean: no edits outside `src/app/dev/ui-lab/gate-e/e05-team-detail/**`,
+`e2e/ui-lab-gate-e.spec.ts`, and this documentation set — `src/components/**`,
+`src/lib/team-season-profile/**`, and `src/lib/coaching/team-focus.ts` remain read-only.
+
+**READY_FOR_OWNER_ACCEPTANCE.**

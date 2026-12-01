@@ -16,7 +16,7 @@ export default function E05FocusPage() {
       <div className="flex min-w-0 flex-col gap-6">
         <E05IdentityHeader fixture={e05Fixture} activeTask="focus" />
         <Surface variant="default" padding="lg">
-          <E05FocusPanel initialFocuses={focuses} />
+          <E05FocusPanel initialFocuses={focuses} referenceTime={e05Fixture.identity.fixedDateTimeUtc} />
         </Surface>
       </div>
     </E05PageShell>

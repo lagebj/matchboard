@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { FixtureIdentity } from "@/app/dev/ui-lab/gate-a/shared/fixture-identity";
-import type { E05Fixture, E05HistoryRound, E05MovementEntry, E05TeamFocusRow } from "./e05-fixture-types";
+import type { E05Fixture, E05HistoryRound, E05MovementEntry, E05RoundCoreSelection, E05TeamFocusRow } from "./e05-fixture-types";
 import { e05SummaryPatterns } from "./e05-pattern-fixture";
+import { computeCoreCount } from "./e05-core-selection";
 
 /**
  * Gate E W5 (E05) — the one shared fixture family for all three candidates
@@ -153,16 +154,41 @@ export const movements: E05MovementEntry[] = [
 export const emptyMovements: E05MovementEntry[] = [];
 
 /**
+ * Round-level CORE selection records (E05-R3 remediation) — the real source evidence for each
+ * `E05HistoryRound.coreCount` below, mirroring production's own `coreCount` query exactly
+ * (`teams/[teamId]/page.tsx:376-383`: distinct `playerId` where `role === "CORE"` and the
+ * player's own `coreTeamId` is the selected team). 14 distinct Lions U12 core players; each
+ * round records which of them were selected CORE that round — Round 2 is missing one (13),
+ * Round 3 a different one (13, demonstrating the count isn't just "always drop the same
+ * player"), Round 5 missing two (12). `computeCoreCount()` (`e05-core-selection.ts`) derives the
+ * displayed count from these records — never a bare literal with no supporting evidence.
+ */
+const CORE_PLAYER_IDS = Array.from({ length: 14 }, (_, i) => `player-w5-core-${String(i + 1).padStart(2, "0")}`);
+
+function coreSelectionsForRound(matchRoundId: string, playerIds: string[]): E05RoundCoreSelection[] {
+  return playerIds.map((playerId) => ({ playerId, matchRoundId, role: "CORE" as const, playerCoreTeamId: team.teamId }));
+}
+
+export const roundCoreSelections: E05RoundCoreSelection[] = [
+  ...coreSelectionsForRound("round-w5-1", CORE_PLAYER_IDS), // all 14
+  ...coreSelectionsForRound("round-w5-2", CORE_PLAYER_IDS.slice(0, 13)), // 13 — core-14 unavailable
+  ...coreSelectionsForRound("round-w5-3", CORE_PLAYER_IDS.slice(1, 14)), // 13 — core-01 unavailable (a different player than Round 2)
+  ...coreSelectionsForRound("round-w5-4", CORE_PLAYER_IDS), // all 14
+  ...coreSelectionsForRound("round-w5-5", CORE_PLAYER_IDS.slice(0, 12)), // 12 — core-13 and core-14 unavailable
+];
+
+/**
  * Five finalized rounds, chronologically ordered, each reconciled 1:1 with a `movements` entry
  * above except Round 1 (deliberately zero movement — brief §10 "one round without recorded
  * movement"). Round 6 (the draft movement) is intentionally absent here: it is not finalized.
+ * `coreCount` is derived from `roundCoreSelections` above, never a hardcoded literal.
  */
 export const historyRounds: E05HistoryRound[] = [
   {
     matchRoundId: "round-w5-1",
     roundLabel: "Round 1",
     playedAt: "2026-08-25T00:00:00.000Z",
-    coreCount: 14,
+    coreCount: computeCoreCount(roundCoreSelections, "round-w5-1", team.teamId),
     supportSentCount: 0,
     supportReceivedCount: 0,
     squadRepairReceivedCount: 0,
@@ -172,7 +198,7 @@ export const historyRounds: E05HistoryRound[] = [
     matchRoundId: "round-w5-2",
     roundLabel: "Round 2",
     playedAt: "2026-09-22T00:00:00.000Z",
-    coreCount: 13,
+    coreCount: computeCoreCount(roundCoreSelections, "round-w5-2", team.teamId),
     supportSentCount: 1,
     supportReceivedCount: 0,
     squadRepairReceivedCount: 0,
@@ -182,7 +208,7 @@ export const historyRounds: E05HistoryRound[] = [
     matchRoundId: "round-w5-3",
     roundLabel: "Round 3",
     playedAt: "2026-10-06T00:00:00.000Z",
-    coreCount: 13,
+    coreCount: computeCoreCount(roundCoreSelections, "round-w5-3", team.teamId),
     supportSentCount: 0,
     supportReceivedCount: 1,
     squadRepairReceivedCount: 0,
@@ -192,7 +218,7 @@ export const historyRounds: E05HistoryRound[] = [
     matchRoundId: "round-w5-4",
     roundLabel: "Round 4",
     playedAt: "2026-10-20T00:00:00.000Z",
-    coreCount: 14,
+    coreCount: computeCoreCount(roundCoreSelections, "round-w5-4", team.teamId),
     supportSentCount: 0,
     supportReceivedCount: 0,
     squadRepairReceivedCount: 0,
@@ -202,7 +228,7 @@ export const historyRounds: E05HistoryRound[] = [
     matchRoundId: "round-w5-5",
     roundLabel: "Round 5",
     playedAt: "2026-11-03T00:00:00.000Z",
-    coreCount: 12,
+    coreCount: computeCoreCount(roundCoreSelections, "round-w5-5", team.teamId),
     supportSentCount: 0,
     supportReceivedCount: 0,
     squadRepairReceivedCount: 1,
@@ -213,7 +239,7 @@ export const historyRounds: E05HistoryRound[] = [
 /** Zero-history variant for the empty-state test (brief §10 "Empty state"). */
 export const emptyHistoryRounds: E05HistoryRound[] = [];
 
-const rawRecordsForHash = { now, team, season, focuses, movements, historyRounds };
+const rawRecordsForHash = { now, team, season, focuses, movements, roundCoreSelections, historyRounds };
 
 export const identity: FixtureIdentity = {
   scenarioId: "GATE-E-W5-E05",

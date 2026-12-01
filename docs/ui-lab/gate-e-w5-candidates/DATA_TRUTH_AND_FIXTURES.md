@@ -5,9 +5,12 @@
 Single shared fixture family at `src/app/dev/ui-lab/gate-e/e05-team-detail/shared/
 e05-fixture-data.ts`. `sourceClass: "SYNTHETIC_LABELED"`, `fixedDateTimeUtc:
 "2026-11-15T08:00:00.000Z"` (09:00 Europe/Oslo), `locale: "en-GB"`. `fixtureSha256` is a real
-`sha256` of `{ now, team, season, focuses, movements, historyRounds }`, independently recomputed
-(not trusted from the literal) by `__tests__/e05-fixture-integrity.test.ts`. No `Date.now()`
-anywhere in the fixture or the rendering path.
+`sha256` of `{ now, team, season, focuses, movements, roundCoreSelections, historyRounds }`,
+independently recomputed (not trusted from the literal) by
+`__tests__/e05-fixture-integrity.test.ts`. No `Date.now()` anywhere in the fixture or the
+rendering path — including `E05FocusPanel`'s own lifecycle timestamps, which advance a
+deterministic fixture-local clock seeded from `identity.fixedDateTimeUtc` (E05-R2 remediation;
+see "Focus lifecycle fixture" below).
 
 ## Data contracts reused, not reinvented
 
@@ -20,24 +23,54 @@ anywhere in the fixture or the rendering path.
 - `E05HistoryRound` mirrors production's `HistoryRound` (`team-detail.tsx:71-79`) field-for-field,
   plus one fixture-only addition, `playedAt` (production orders by `createdAt desc`, not a stored
   match date — this fixture needed a real chronological field to assert "chronologically ordered
-  dates" honestly, per brief §10).
-- Season-pattern presentation reuses the real `presentPattern()`
-  (`@/lib/team-season-profile/presentation`) applied to two hand-built but schema-accurate
-  `TeamSeasonPattern` records. `rankPatterns()`/`selectTopPatternKeys()`
-  (`@/lib/team-season-profile/build-profile`) are **not called from any page-reachable module** —
-  that module transitively imports `@/lib/ai/fingerprints`, which does `import "server-only"`.
-  `server-only` throws unconditionally outside Next's own `react-server` module-resolution
-  condition (confirmed: it throws under jsdom **and** under plain Node — it is not a
-  jsdom-specific check), so no module reachable from a client-rendered page can import it.
-  `e05-pattern-fixture.ts` therefore pre-orders its two patterns to match what
-  `rankPatterns()`/`selectTopPatternKeys(..., 3, true)` would produce — and
-  `__tests__/e05-fixture-integrity.test.ts` imports those two real functions directly (safe in a
-  plain node-environment test file, with the repository's own established
-  `vi.mock("server-only", () => ({}))` convention — see
-  `src/lib/team-season-profile/__tests__/build-profile.test.ts`) and asserts the fixture's order
-  is identical to their real output. This is the same "independently re-verified rather than
-  trusted from the literal" idiom E02–E04 already used for their own server-only-adjacent domain
-  functions.
+  dates" honestly, per brief §10). `coreCount` is **derived**, not a literal — see "History
+  coreCount provenance" below (E05-R3 remediation).
+- **Season-pattern presentation (E05-R1 remediation).** An earlier version of this fixture
+  hand-authored two `TeamSeasonPattern` records with manually assigned `evidenceStrength`/
+  `trajectory`/`sample`/`sourceRefs` — values that did not actually agree with the canonical
+  classifier (`classifyThemeConfidence()`: <2 distinct matches INSUFFICIENT, 2-3 EMERGING, >=4
+  ESTABLISHED, `qualitative-patterns.ts:20-28`) and used round identifiers instead of the real
+  `qualitative-evidence:{id}` convention. This fixture now builds 6 real `TeamThemeObservation`
+  rows across 8 distinct matches (`e05-pattern-fixture.ts`) and runs them through the real,
+  unmodified `buildTacticalThemePatterns()` — unlike `build-profile.ts`,
+  `qualitative-patterns.ts`/`trajectory.ts` have **no** `"server-only"` import in their chain, so
+  the real builder runs directly here, in page-reachable code, not only in a node-only test:
+  - 2 of the earlier 4 matches and all 4 of the recent (last-4) matches carry a PRESSING/WORKING
+    observation → 6 distinct matches total → `classifyThemeConfidence(6)` = **ESTABLISHED**
+    (genuinely stronger evidence than the previous hand-assigned `EMERGING` — the classifier was
+    never altered to preserve the original narrative).
+  - Earlier-window rate 2/4 = 0.5, recent-window rate 4/4 = 1.0; both clear
+    `isMaterialRateDifference()`'s gate (both windows' events ≥2, absolute diff ≥0.5, relative
+    diff ≥0.5) → `classifyThemeTrajectory()` = **STRENGTHENING**.
+  - `presentPattern()` is still the only thing that turns the result into coach-readable text —
+    never a hand-authored `PatternViewModel` literal.
+
+  The match-rhythm pattern the previous version also hand-authored is **dropped**, not
+  reconstructed from `buildMatchRhythmPatterns()`. That builder is independently confirmed
+  tractable (its own test file has a reusable `standardPhaseWindows()`/`sample()` helper pair),
+  but correctly avoiding incidental cross-contamination with the other match-rhythm candidate
+  slots this wave did not otherwise need to touch (opening/restart/closing windows, first-goal
+  direction) was judged disproportionate to E05's actual composition objective — per the
+  remediation brief's own instruction: "one genuinely supported pattern is better than two
+  manufactured evidence claims." `rankPatterns()`/`selectTopPatternKeys()`
+  (`@/lib/team-season-profile/build-profile`) remain unused from page-reachable code for the same
+  `"server-only"` reason as before (that module transitively imports `@/lib/ai/fingerprints`) —
+  `__tests__/e05-fixture-integrity.test.ts` still imports those two real functions directly in a
+  plain node-environment test (the repository's established `vi.mock("server-only", () => ({}))`
+  convention) and asserts the fixture's single-pattern order is identical to their real output.
+
+## History coreCount provenance (E05-R3 remediation)
+
+Previously, `coreCount` was a bare literal per round with no supporting fixture record.
+`roundCoreSelections` (`e05-fixture-data.ts`) now records which of 14 distinct Lions U12 core
+players were selected `CORE` in each round, and `computeCoreCount()`
+(`e05-core-selection.ts`) derives the displayed count from those records by mirroring production's
+own query exactly (`teams/[teamId]/page.tsx:376-383`: distinct `playerId` where `role === "CORE"`
+and `player.coreTeamId` is the selected team). Round 2 is missing one player (13), Round 3 a
+*different* player (13), Round 5 missing two (12) — demonstrating the count genuinely varies by
+round rather than being copied. `__tests__/e05-fixture-integrity.test.ts` independently
+recomputes every round's count from the raw selection records using its own plain Set logic
+(never calling `computeCoreCount()` itself) to avoid a circular check.
 
 ## Reconciliation table (Movement ↔ History)
 
@@ -68,8 +101,14 @@ show that same event as outgoing").
 
 Two active, one completed, one closed — matching brief §8's exact minimum fixture, with distinct
 dates and three different context lengths (including the required no-context case). The 3-active
-cap (`MAX_ACTIVE_PER_TEAM`, `src/lib/coaching/team-focus.ts:42`) is respected and separately
-exercised by `E05FocusPanel`'s own "Add focus" cap test.
+cap (`MAX_ACTIVE_PER_TEAM`, `src/lib/coaching/team-focus.ts:45`) is enforced on **both** creation
+and reopening (E05-R2 remediation — `handleReopen()` previously had no cap check at all,
+mirroring production's own `reopenTeamFocus()` cap enforcement at
+`team-focus.ts:212-218`), exercised by dedicated "Add focus" and "reopening respects the
+active-focus cap" tests. Every lifecycle timestamp (`startedAt`/`completedAt`/`closedAt` set by
+a local action) advances a deterministic fixture-local clock seeded from the fixture's own
+`identity.fixedDateTimeUtc`, never `new Date()`/`Date.now()` — repeated runs and screenshots
+produce identical timestamps.
 
 ## Empty-state variants (component/unit tests only, not separate routes)
 

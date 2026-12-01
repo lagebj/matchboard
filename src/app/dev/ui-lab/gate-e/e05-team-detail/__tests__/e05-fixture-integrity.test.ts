@@ -6,9 +6,9 @@ import { createHash } from "node:crypto";
 // unless resolved via Next's `react-server` export condition, which plain vitest never sets.
 vi.mock("server-only", () => ({}));
 
-import { e05Fixture, now, team, season, focuses, movements, historyRounds } from "../shared/e05-fixture-data";
+import { e05Fixture, now, team, season, focuses, movements, roundCoreSelections, historyRounds } from "../shared/e05-fixture-data";
 import { deriveMovementDirection } from "../shared/e05-movement-direction";
-import { e05RawPatterns } from "../shared/e05-pattern-fixture";
+import { e05RawPatterns, e05ThemeObservations, e05RecentMatchIds, e05TotalSeasonMatches } from "../shared/e05-pattern-fixture";
 import { rankPatterns, selectTopPatternKeys } from "@/lib/team-season-profile/build-profile";
 
 /**
@@ -19,7 +19,7 @@ import { rankPatterns, selectTopPatternKeys } from "@/lib/team-season-profile/bu
  */
 describe("E05 fixture identity", () => {
   it("fixtureSha256 matches an independent recompute of the same raw records", () => {
-    const rawRecordsForHash = { now, team, season, focuses, movements, historyRounds };
+    const rawRecordsForHash = { now, team, season, focuses, movements, roundCoreSelections, historyRounds };
     const recomputed = createHash("sha256").update(JSON.stringify(rawRecordsForHash)).digest("hex");
     expect(e05Fixture.identity.fixtureSha256).toBe(recomputed);
   });
@@ -117,6 +117,45 @@ describe("E05 history fixture reconciles with the movement fixture", () => {
   });
 });
 
+/**
+ * E05-R3 remediation: `coreCount` previously had no supporting fixture record at all. This
+ * independently recomputes it from `roundCoreSelections` using plain array/Set logic — never
+ * calling `computeCoreCount()` itself — so the test cannot be circular (comparing a value
+ * against the exact function that produced it).
+ */
+describe("E05 history coreCount is traceable to real selection records (E05-R3)", () => {
+  it("every round's displayed coreCount matches an independent recompute from roundCoreSelections", () => {
+    for (const round of historyRounds) {
+      const distinctCorePlayers = new Set(
+        roundCoreSelections
+          .filter((s) => s.matchRoundId === round.matchRoundId && s.role === "CORE" && s.playerCoreTeamId === team.teamId)
+          .map((s) => s.playerId),
+      );
+      expect(round.coreCount).toBe(distinctCorePlayers.size);
+    }
+  });
+
+  it("every selection belongs to the selected team and role CORE — no support/development/backfill counted as core", () => {
+    for (const selection of roundCoreSelections) {
+      expect(selection.role).toBe("CORE");
+      expect(selection.playerCoreTeamId).toBe(team.teamId);
+    }
+  });
+
+  it("has no duplicate player recorded twice within the same round (distinct counting is real, not coincidental)", () => {
+    const byRound = new Map<string, string[]>();
+    for (const s of roundCoreSelections) byRound.set(s.matchRoundId, [...(byRound.get(s.matchRoundId) ?? []), s.playerId]);
+    for (const [, playerIds] of byRound) {
+      expect(new Set(playerIds).size).toBe(playerIds.length);
+    }
+  });
+
+  it("core availability varies by round (not the same 14 every time), demonstrating the count is derived, not copied", () => {
+    const coreCounts = historyRounds.map((r) => r.coreCount);
+    expect(new Set(coreCounts).size).toBeGreaterThan(1);
+  });
+});
+
 describe("E05 season pattern fixture", () => {
   it("has at most 3 patterns and at least one ESTABLISHED or EMERGING", () => {
     expect(e05Fixture.summaryPatterns.length).toBeLessThanOrEqual(3);
@@ -127,5 +166,53 @@ describe("E05 season pattern fixture", () => {
   it("the fixture's pre-ordered patterns match the real rankPatterns()/selectTopPatternKeys() output exactly (ADR-0156 §6) — not duplicated ranking logic, just not importable into jsdom pages (see e05-pattern-fixture.ts)", () => {
     const canonicalKeyOrder = selectTopPatternKeys(rankPatterns(e05RawPatterns), 3, true);
     expect(e05Fixture.summaryPatterns.map((p) => p.key)).toEqual(canonicalKeyOrder);
+  });
+});
+
+/**
+ * E05-R1 remediation. Independently re-verifies (plain arithmetic against the raw
+ * `e05ThemeObservations`, never calling `classifyThemeConfidence()`/`classifyThemeTrajectory()`
+ * themselves — that would be circular) that the one pattern this fixture presents is genuinely
+ * produced by the real canonical builder, not hand-classified.
+ */
+describe("E05 season pattern evidence is genuinely derived, not hand-classified (E05-R1)", () => {
+  it("is produced by the real buildTacticalThemePatterns(), with exactly one qualifying phase", () => {
+    expect(e05RawPatterns).toHaveLength(1);
+    expect(e05RawPatterns[0].family).toBe("TACTICAL_THEME");
+    expect(e05RawPatterns[0].subtype).toBe("PRESSING_WORKING");
+  });
+
+  it("ESTABLISHED confidence is supported by >=4 distinct matches with a PRESSING/WORKING observation (independently recomputed)", () => {
+    const distinctWorkingMatches = new Set(
+      e05ThemeObservations.filter((o) => o.phase === "PRESSING" && o.polarity === "WORKING").map((o) => o.matchId),
+    );
+    expect(distinctWorkingMatches.size).toBeGreaterThanOrEqual(4);
+    expect(e05RawPatterns[0].evidenceStrength).toBe("ESTABLISHED");
+  });
+
+  it("STRENGTHENING trajectory is supported by a real earlier-vs-recent rate increase (2/4 matches -> 4/4 matches)", () => {
+    const earlierWithTheme = e05ThemeObservations.filter((o) => !e05RecentMatchIds.has(o.matchId));
+    const recentWithTheme = e05ThemeObservations.filter((o) => e05RecentMatchIds.has(o.matchId));
+    expect(new Set(earlierWithTheme.map((o) => o.matchId)).size).toBe(2);
+    expect(new Set(recentWithTheme.map((o) => o.matchId)).size).toBe(4);
+    expect(e05RawPatterns[0].trajectory).toBe("STRENGTHENING");
+  });
+
+  it("totalSeasonMatches accounts for matches with no observation at all ('silent' matches), not only observed ones", () => {
+    const observedMatchIds = new Set(e05ThemeObservations.map((o) => o.matchId));
+    expect(observedMatchIds.size).toBeLessThan(e05TotalSeasonMatches);
+  });
+
+  it("sourceRefs follow the real qualitative-evidence:{observationId} convention and every ref resolves to a real observation", () => {
+    const observationIds = new Set(e05ThemeObservations.map((o) => o.id));
+    for (const ref of e05RawPatterns[0].sourceRefs) {
+      expect(ref).toMatch(/^qualitative-evidence:/);
+      const id = ref.replace("qualitative-evidence:", "");
+      expect(observationIds.has(id)).toBe(true);
+    }
+  });
+
+  it("presentPattern()'s evidence sentence is not stronger than the underlying sample (6 matches, not fabricated)", () => {
+    expect(e05Fixture.summaryPatterns[0].evidenceSentence).toContain("6 matches");
   });
 });
