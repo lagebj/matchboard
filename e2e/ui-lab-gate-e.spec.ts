@@ -1321,6 +1321,38 @@ test.describe("E06-RULES-VALID — valid configuration workflow", () => {
     await expect(page.getByText(/already exists/)).toBeVisible();
     await expect(page.getByLabel("From team (source)")).toHaveValue("team-w6-wolves");
   });
+
+  // PR #866 remediation — E06-R1: an empty/malformed field is a required-field error, never
+  // silently coerced to a valid-looking 0 that Save could commit.
+  test("clearing a required numeric field blocks Save with a clear required-field message, never a silent 0", async ({ page }) => {
+    await page.goto(`${E06}/rules-valid`);
+    const spacing = page.getByLabel("Min days between matches");
+    await spacing.fill("");
+    await expect(page.getByText("This field is required.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  // PR #866 remediation — E06-R2.C: a save confirmation must not outlive the draft it described.
+  test("editing a field after a successful save clears the stale save confirmation", async ({ page }) => {
+    await page.goto(`${E06}/rules-valid`);
+    const spacing = page.getByLabel("Min days between matches");
+    await spacing.fill("4");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByText(/Updated in this preview only/)).toBeVisible();
+    await spacing.fill("5");
+    await expect(page.getByText(/Updated in this preview only/)).toBeHidden();
+  });
+
+  // PR #866 remediation — E06-R4: an invalid field is accessibly linked to its error message.
+  test("an invalid numeric field exposes aria-invalid with a resolvable aria-describedby", async ({ page }) => {
+    await page.goto(`${E06}/rules-valid`);
+    const spacing = page.getByLabel("Min days between matches");
+    await spacing.fill("-1");
+    await expect(spacing).toHaveAttribute("aria-invalid", "true");
+    const describedBy = await spacing.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    await expect(page.locator(`#${describedBy}`)).toContainText(/must not be negative/);
+  });
 });
 
 test.describe("E06-RULES-EDGE — validation and edge states", () => {
@@ -1371,6 +1403,55 @@ test.describe("E06-RULES-EDGE — validation and edge states", () => {
     await page.getByRole("button", { name: "Validate (local only)" }).click();
     await expect(page.getByText(/Valid against/)).toBeVisible();
     expect(apiCalls).toEqual([]);
+  });
+
+  // PR #866 remediation — E06-R2.B: a stale "would be accepted" must not survive an unvalidated
+  // change to the path it described.
+  test("scenario C: changing the destination without re-validating clears a previously accepted result", async ({ page }) => {
+    await page.goto(`${E06}/rules-edge`);
+    await page.getByText("C · Invalid rotation path").click();
+    await page.getByLabel("To team (target)").selectOption({ label: "Lindvoll U12 Wolves" });
+    await page.getByRole("button", { name: "Validate this path" }).click();
+    await expect(page.getByText(/Would be accepted/)).toBeVisible();
+    await page.getByLabel("To team (target)").selectOption({ label: "Lindvoll U14 Hawks" });
+    await expect(page.getByText(/Would be accepted/)).toBeHidden();
+  });
+
+  // PR #866 remediation — E06-R2.A: a stale import-validation success/error must not survive an
+  // edit to the pasted JSON it described.
+  test("scenario E: editing the pasted JSON after a successful validation clears the stale success", async ({ page }) => {
+    await page.goto(`${E06}/rules-edge`);
+    await page.getByText("E · Import validation").click();
+    await expect(page.getByText(/Not yet validated/)).toBeVisible();
+    await page.getByRole("button", { name: "Load flat (importable) shape" }).click();
+    await page.getByRole("button", { name: "Validate (local only)" }).click();
+    await expect(page.getByText(/Valid against/)).toBeVisible();
+    await page.getByLabel("Pasted rule configuration JSON").press("End");
+    await page.getByLabel("Pasted rule configuration JSON").type("x");
+    await expect(page.getByText(/Valid against/)).toBeHidden();
+    await expect(page.getByText(/Not yet validated/)).toBeVisible();
+  });
+
+  // PR #866 remediation — E06-R3: the synthetic export uses the fixed fixture clock, not
+  // `new Date()`.
+  test("scenario E: the real export shape's exportedAt is the fixed fixture reference time", async ({ page }) => {
+    await page.goto(`${E06}/rules-edge`);
+    await page.getByText("E · Import validation").click();
+    const exportedAt = await page.evaluate(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
+      return textarea ? JSON.parse(textarea.value).exportedAt : null;
+    });
+    expect(exportedAt).toBe("2026-11-30T08:00:00.000Z");
+  });
+
+  // PR #866 remediation — E06-R4: the invalid numeric fields are accessibly linked to their errors.
+  test("scenario A: an invalid field exposes aria-invalid with a resolvable aria-describedby", async ({ page }) => {
+    await page.goto(`${E06}/rules-edge`);
+    const spacing = page.getByLabel("Min days between matches");
+    await expect(spacing).toHaveAttribute("aria-invalid", "true");
+    const describedBy = await spacing.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    await expect(page.locator(`#${describedBy}`)).toContainText(/must not be negative/);
   });
 });
 

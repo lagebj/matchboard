@@ -120,3 +120,156 @@ was never implemented).
 
 **READY_FOR_OWNER_ACCEPTANCE**, pending the standard owner review steps in the PR description
 (CI, Visual Authority Gate comment, `/visual-review deploy`).
+
+---
+
+## PR #866 remediation review (second independent pass, reviewed HEAD `04ca78e47`)
+
+A second independent source review, prompted by an external review of the merged PR body,
+inspected source, fixtures, and tests directly against the four reported findings and the scope
+boundaries, not trusting the prior review's own "no unresolved findings" conclusion.
+
+### E06-R1 — raw numeric input parsing
+
+- Can an empty field be committed as zero? **No, fixed.** `parseWholeNumberInput("")` returns
+  `{ valid: false, error: "This field is required." }`; `canSave`/scenario validity now require
+  `rawValid` (both fields syntactically valid) before canonical validation even runs, so an empty
+  field can never reach `validateRuleConfig()` as `0`.
+- Can malformed input silently become a valid value? **No, fixed.** `Number(text) || 0` (lossy)
+  replaced by a strict `^-?\d+$` syntax check; fractional, whitespace-only, non-numeric, and
+  `Number.MAX_SAFE_INTEGER`-exceeding input are all rejected with a distinct raw-input error.
+- Are negative integers handled by canonical validation? **Yes** — `parseWholeNumberInput("-1")`
+  returns `{ valid: true, value: -1 }` (a syntactically valid whole number); only
+  `validateRuleConfig()` rejects it (`rules_min_days_negative`), preserving the required
+  distinction between "malformed" and "domain-invalid" (verified directly:
+  `e06-numeric-input.test.ts`'s "parses negative whole numbers correctly" test).
+- Are fractional values handled explicitly? **Yes** — `"1.5"`/`"-2.1"` rejected by the regex, not
+  by `Number.isInteger` on an already-coerced float (which would have accepted `1.5` silently
+  rounded, a different bug the chosen regex approach avoids entirely).
+- Does Save eligibility match the visible form? **Yes** — `canSave = rawValid &&
+  validation.errors.length === 0 && dirty`; a malformed field blocks Save regardless of what
+  number it might coerce to, and the disabled button's cause is always visible as a field-level
+  message (never only a disabled control with no explanation).
+- Does Cancel restore the correct values? **Yes**, unchanged from the original implementation's
+  already-correct behaviour — verified again post-fix (`"cancel after an invalid edit..."` test).
+
+**Finding during this review, fixed in this pass (not in scope of the four reported findings,
+but a direct correctness consequence of fixing E06-R1 naively):** the first remediation draft
+gated canonical domain validation on *both* fields being syntactically valid at once
+(`draftRules: E06RuleConfig | null = rawValid ? {...} : null`), falling back to
+`{ errors: [], warnings: [] }` whenever either field was malformed. Since
+`validateRuleConfig()` checks `minDaysBetweenAnyMatches` and `warningThreshold` independently,
+this meant a real domain error on a *syntactically valid* field (e.g. `warningThreshold = -2`)
+was silently hidden the moment the *other* field (`minDaysBetweenAnyMatches`) became malformed —
+reintroducing exactly the "a disabled Save with no precise explanation" failure mode E06-R1 was
+meant to eliminate, just for a different input combination. **Fixed** in the same pass: domain
+validation now always runs against an `effectiveRules` object that substitutes each malformed
+field's *last-known-good* value (the last-saved value in RULES-VALID, the scenario's `initial`
+value in RULES-EDGE) purely so the other field's own domain check still executes; the malformed
+field's own displayed status still comes solely from its raw parse error, never from the
+substitute. Covered by a new test in both `e06-rules-valid-view.test.tsx` and
+`e06-rules-edge-view.test.tsx`: "a domain error on a syntactically-valid field is still shown
+even while the other field is malformed."
+
+### E06-R2 — stale feedback invalidation
+
+- Can stale success remain visible after a draft changes? **No, fixed** — RULES-EDGE scenario E's
+  `updateText()` clears `result`/`parseError` on every textarea edit and every "Load …" button;
+  verified by three new transition tests (success→broken JSON, success→different success,
+  unvalidated→validated).
+- Can stale errors remain visible after correction? **No, fixed** — same `updateText()` path
+  covers the parse-error case; RULES-EDGE scenario C's `handleFromChange`/`handleToChange`/
+  `handleRoleChange` each clear `error`/`created` before a fresh Validate click.
+- Does import validation always match the submitted JSON? **Yes** — no code path sets `result`
+  without the matching `text` having just been validated via `handleValidate()`, and every path
+  that changes `text` without validating clears `result` first.
+- Does path validation always match the current path? **Yes**, same reasoning for scenario C.
+- Are previous local-save results clearly distinguished from current unsaved drafts? **Yes** —
+  RULES-VALID's `savedBanner && !dirty` gate was already correct pre-remediation (any edit makes
+  `dirty` true again, hiding the banner); `pathError`/`pathCreated` are now cleared by
+  `updatePathDraft()` on every field-level edit to the rotation-path draft, not only on
+  resubmission.
+
+### E06-R3 — deterministic synthetic export timestamp
+
+- Is synthetic export JSON deterministic? **Yes** — verified with `vi.useFakeTimers()` across two
+  separate renders with the system clock advanced 14 days between them; `exportedAt` is identical
+  both times.
+- Does the timestamp match the fixed fixture reference time? **Yes** —
+  `fixture.identity.fixedDateTimeUtc` (`"2026-11-30T08:00:00.000Z"`), not a derived value.
+- Is the canonical export envelope preserved? **Yes** — `{ ...exportRuleConfig(fixture.rules),
+  exportedAt: ... }` only overrides the one field; `version` and the nested `rules` object still
+  come from the real, unmodified function (verified: "retains the real canonical envelope
+  structure" test).
+- Does issue #865 remain correctly represented? **Yes** — the fixture-time-stamped envelope is
+  still rejected by `validateImportedRuleConfig()` at the root (verified in both
+  `e06-fixture-data.test.ts` and the component test), and `BLOCKERS.md`'s BLK-E06-01 entry is
+  unmodified.
+
+### E06-R4 — accessible error relationships
+
+- Are errors correctly associated with fields? **Yes** — `aria-describedby` added alongside every
+  rendered message, removed alongside it when the message clears, verified by resolving the
+  referenced element by id (not merely asserting the attribute exists).
+- Are IDs unique? **Yes** — every id is `useId()`-generated per component instance; no hard-coded
+  id strings.
+- Does `aria-invalid` match current validation state? **Yes** — always an explicit `"true"`/
+  `"false"` string (via the boolean prop), never simply omitted.
+- Are obsolete relationships removed? **Yes** — `aria-describedby` is computed from the same
+  `status.kind !== "none"` / `hasFeedback` condition that gates the message's own rendering, so
+  the two can never fall out of sync.
+- **Finding during this review, fixed in this pass:** the RULES-VALID rotation-path form's three
+  team/role selects were wired inconsistently — the two team selects had `aria-invalid`/
+  `aria-describedby` pointing at `pathError`, but the Role select did not, despite the duplicate-
+  path error (`"A {role} path from X to Y already exists"`) depending on the selected role just
+  as much as on the two teams. The RULES-EDGE equivalent (`InvalidPathScenario`) had already
+  wired all three consistently. **Fixed** by adding the same `aria-invalid`/`aria-describedby`
+  pair to the Role select in `e06-rules-valid-view.tsx`.
+- Are keyboard and mobile interactions intact? **Yes** — no interaction handler was removed; only
+  additive `aria-*` attributes and state-clearing logic were added. Re-verified by the full
+  Playwright Gate E suite at 390px (mobile) and 1440px (desktop).
+
+### Scope review
+
+- Every change within authorised E06 scope? **Yes** — `git status --short` shows only
+  `shared/e06-numeric-input.ts` (new), the two affected views, their four test files, the E2E
+  spec, and the listed docs; no file under `src/app/(app)/`, `src/lib/rules/`, `src/lib/groups/`,
+  or `prisma/` touched.
+- Production validators unchanged? **Yes** — `src/lib/rules/validate-rules.ts` has zero diff.
+- Production actions untouched? **Yes**.
+- All four candidates preserved? **Yes** — SETTINGS and GROUP-ACCESS have zero diff; RULES-VALID
+  and RULES-EDGE kept their existing composition, routes, and scenario set.
+- Does E05 remain discoverable? **Yes** — `src/app/dev/ui-lab/gate-e/page.tsx` untouched by this
+  remediation.
+- No unrelated architectural changes introduced? **Yes**.
+
+### Test results (this remediation round)
+
+- `e06-numeric-input.test.ts` (new): 16/16 passed.
+- `e06-fixture-data.test.ts`: 15/15 passed (12 original + 3 new E06-R3 tests).
+- `e06-rules-valid-view.test.tsx` (component config): 16/16 passed (6 original + 10 new).
+- `e06-rules-edge-view.test.tsx` (component config): 20/20 passed (6 original + 14 new).
+- Full E06 suite: 31 node tests + 49 component tests = 80/80 passed.
+- Full repo: `vitest run` 644 files / 6995 tests passed; `vitest run --config
+  vitest.config.components.ts` 217 files / 1417 tests passed — no regression anywhere outside
+  E06.
+- `npx playwright test --project=ui-lab-gate-e -g E06` against a real local `next dev` server:
+  32/32 passed (25 original + 7 new). Full `--project=ui-lab-gate-e` (141 tests): 140 passed, one
+  pre-existing unrelated E02 failure (Next.js dev-mode "version staleness" devtools link
+  appearing in that test's link-collection sweep — reproduces identically in isolation,
+  dev-mode-only, not caused by this branch, already disclosed in the original PR body).
+- `npm run lint`, `typecheck`, `typecheck:workers`, `docs:check`, `terminology:check`,
+  `architecture:check`, `prisma:check-fields`, `security:check-sql`,
+  `security:check-supply-chain`, `legacy-visual:check`, `deadcode:check`, `policy:verify`:
+  all passed (policy:verify's Wasm rebuild-hash drift is the standard arm64-sandbox advisory,
+  verification still PASSED). `npm run build` was not re-run in this sandbox (known pre-existing
+  OOM here, unrelated to this change — see `project_build_oom_sandbox` precedent); CI's amd64
+  runner is unaffected.
+
+## Updated disposition
+
+**READY_FOR_OWNER_ACCEPTANCE.** All four reported findings (E06-R1–R4) are fixed, plus two
+findings this remediation review caught in its own first draft before they shipped (the
+cross-field domain-validation suppression, and the Role-select accessibility inconsistency).
+Still pending the standard owner review steps (CI, Visual Authority Gate comment, `/visual-review
+deploy`).

@@ -14,11 +14,32 @@ All four codes come from the real, unmodified `validateRuleConfig()` — none in
 blocked only by `errors.length > 0`; warnings never block Save, and are rendered in a visually
 distinct (amber) style from errors (red).
 
-**Edit mechanics**: the two numeric fields are edited as raw text internally (not a number
-state updated via `Number.parseInt(...) || 0`) specifically so a user can type a leading `-` for a
-negative value without the input fighting back to `0` mid-keystroke — covered by
-`e06-rules-edge-view.test.tsx`'s "scenario A" test, which types the literal sequence and checks
-the resulting value, not just the final state.
+**Edit mechanics (corrected — PR #866 remediation, E06-R1):** the two numeric fields are edited
+as raw text internally so a user can type a leading `-` for a negative value without the input
+fighting back mid-keystroke. The initial implementation coerced that text to a number with
+`Number(text)` and fell back to `0` on `NaN` — which meant `Number("")` and `Number("   ")` both
+silently became the valid-looking value `0`, so an emptied or malformed field could reach Save
+uncaught. The corrected contract, in `shared/e06-numeric-input.ts`:
+
+1. **Raw-input syntax check** (`parseWholeNumberInput()`) — "is this text a whole number at
+   all": empty/whitespace-only → a `This field is required.` error; anything that isn't
+   `^-?\d+$` (fractional, non-numeric, exponential) → an `Enter a whole number…` error;
+   outside `Number.isSafeInteger` range → an `Enter a smaller whole number.` error. A
+   syntactically valid **negative** integer (e.g. `-1`) passes this check — rejecting negative
+   values is canonical validation's job, not the parser's.
+2. **Canonical domain validation** (`validateRuleConfig()`, unmodified) — only runs once the raw
+   input is syntactically valid, and decides whether that number violates an established rule
+   (e.g. `rules_min_days_negative`).
+3. **`fieldStatus()`** combines the two per field: a raw parse failure always wins (canonical
+   validation never even runs against malformed input); otherwise every matching canonical
+   error/warning for that field is shown (not just the first, in case two apply at once).
+
+Save is permitted only when every required raw input is valid, canonical validation has zero
+errors, **and** the draft differs from the last locally saved configuration — never when a raw
+input is malformed, regardless of what number it might have coerced to. Covered by
+`__tests__/e06-numeric-input.test.ts` (parser-level, independent expectations) and the "E06-R1"
+describe blocks in `e06-rules-valid-view.test.tsx`/`e06-rules-edge-view.test.tsx`
+(component-level, real browser-typeable transitions only).
 
 ## Rotation path create form (RULES-VALID) / validate form (RULES-EDGE scenario C)
 
@@ -67,3 +88,49 @@ create a second `GroupAccess` row for the same membership/group pair).
 - An invalid Save is blocked (`disabled`); nothing changes; the per-field error remains visible.
 - Cancel restores the exact previously-saved local values, discarding the pending edit.
 - A failed rotation-path/import validation never clears the user's entered values.
+
+## Feedback invalidation on edit (corrected — PR #866 remediation, E06-R2)
+
+The initial implementation stored a validation/save/creation result independently of the draft
+that produced it, so an edit after the fact could leave a stale success or failure describing
+values the user had already changed. Every result-bearing scenario now clears its own result the
+moment the relevant input changes, before the user clicks Validate/Save/Create again:
+
+- **RULES-VALID** — editing either numeric field after a successful Save hides the "Updated in
+  this preview only" banner (it's keyed on `savedBanner && !dirty`, and any edit makes `dirty`
+  true again). Changing any rotation-path draft field (`updatePathDraft()`) clears both
+  `pathError` and `pathCreated` immediately — a stale "already exists" or "Added in this preview
+  only" can never describe the field values currently in the form.
+- **RULES-EDGE scenario C** (`InvalidPathScenario`) — `handleFromChange`/`handleToChange`/
+  `handleRoleChange` each clear `error`/`created` before the user clicks "Validate this path"
+  again; a prior "Would be accepted" never survives an unvalidated change to the path it
+  described.
+- **RULES-EDGE scenario E** (`ImportValidationScenario`) — `updateText()` clears `result`/
+  `parseError` on every textarea edit *and* on every "Load …" button, including before the first
+  Validate click (the muted "Not yet validated for the current text." hint covers that state, so
+  the user is never left with no explanation at all).
+
+Covered by the "E06-R2" describe blocks in both component test files and by new Playwright tests
+(`e2e/ui-lab-gate-e.spec.ts`) exercising the same transitions against the real running app.
+
+## Accessible field-error relationships (corrected — PR #866 remediation, E06-R4)
+
+Every numeric field, and every select/textarea whose error isn't attributable to one specific
+field, now carries `aria-invalid` (`true` for an error, `false` otherwise — never merely absent)
+and, whenever a message is shown, an `aria-describedby` pointing at a real, co-rendered element
+id (`useId()`-generated, cleared along with the message once it no longer applies). Multiple
+simultaneous issues on one field (e.g. two canonical warnings) are rendered together under the
+same id rather than only the first being shown. Covered by the "E06-R4" describe blocks and by
+new Playwright `aria-invalid`/`aria-describedby` assertions resolving the referenced element by
+id, not just checking the attribute's presence.
+
+## Deterministic synthetic export timestamp (corrected — PR #866 remediation, E06-R3)
+
+`exportRuleConfig()` (real, unmodified, `src/lib/rules/validate-rules.ts`) stamps `exportedAt`
+with `new Date().toISOString()`. RULES-EDGE scenario E's "real export shape" now overrides that
+one field with `fixture.identity.fixedDateTimeUtc` (`2026-11-30T08:00:00.000Z`) after calling the
+real function, keeping every other field — `version`, the nested `rules` object — exactly as the
+canonical export produces it. Verified by a fake-timers component test (two renders, system clock
+advanced between them, identical `exportedAt` both times) and by `e06-fixture-data.test.ts`
+confirming the fixture-time-stamped envelope is still rejected by `validateImportedRuleConfig()`
+at the root — issue #865 remains represented honestly, unaffected by this fix.

@@ -44,3 +44,29 @@ No contradiction between the official E06 register row, the accepted ADRs, and c
 production source required escalation beyond BLK-E06-01. No design-affecting or
 architecture-affecting decision was required — this wave extends existing UI Lab conventions and
 reuses existing canonical validators unchanged, so no new ADR was needed.
+
+## PR #866 remediation (E06-R1 through E06-R4) — not blockers, candidate-local defects, fixed in-PR
+
+An independent source review of the first implementation (reviewed HEAD `04ca78e47`) found four
+candidate-local integrity issues — none a production defect, none requiring escalation:
+
+- **E06-R1**: raw numeric input (`Number(text) || 0`) could silently coerce an empty or malformed
+  field to the valid-looking value `0`, letting Save commit a value the user never actually
+  typed. Fixed with a dedicated raw-syntax parser (`shared/e06-numeric-input.ts`), kept strictly
+  separate from canonical domain validation.
+- **E06-R2**: validation/save/creation feedback could outlive the draft it described (a stale
+  "accepted"/"already exists"/"valid" surviving an unvalidated edit). Fixed by clearing the
+  stored result on every relevant input change across RULES-VALID and all of RULES-EDGE's
+  result-bearing scenarios.
+- **E06-R3**: the synthetic rules export used `exportRuleConfig()`'s real `new Date().toISOString()`
+  for `exportedAt`, making the candidate's rendered JSON nondeterministic despite the fixture's
+  otherwise-fixed reference time. Fixed by overriding only that field with
+  `fixture.identity.fixedDateTimeUtc` after calling the real, unmodified export function.
+- **E06-R4**: field-level errors lacked a consistent `aria-describedby` relationship to their
+  inputs. Fixed with `useId()`-generated ids added and removed alongside each message.
+
+All four are documented in detail in `FORM_VALIDATION_MATRIX.md` and
+`INTERACTION_AND_STATE_AUDIT.md`, with new regression tests in
+`__tests__/e06-numeric-input.test.ts`, the "E06-R1"/"E06-R2"/"E06-R3"/"E06-R4" describe blocks in
+both component test files, and new Playwright assertions in `e2e/ui-lab-gate-e.spec.ts`.
+BLK-E06-01 (issue #865) is unaffected and remains open — this remediation did not touch it.

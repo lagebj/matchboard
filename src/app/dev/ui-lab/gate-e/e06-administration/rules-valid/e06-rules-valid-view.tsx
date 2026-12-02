@@ -1,10 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { ArrowRight, Plus } from "lucide-react";
 import { Surface } from "@/components/ui/surface";
 import { SectionHeader } from "@/components/ui/section-header";
 import { validateRuleConfig } from "@/lib/rules/validate-rules";
+import { fieldStatus, parseWholeNumberInput } from "../shared/e06-numeric-input";
 import { E06_ROTATION_PATH_ROLES } from "../shared/e06-fixture-types";
 import type { E06Fixture, E06RotationPath, E06RotationPathRole, E06RuleConfig } from "../shared/e06-fixture-types";
 
@@ -48,15 +49,11 @@ function toOptionalInt(value: string): number | null {
  * `GATE-E-W6-E06-RULES-VALID` — "What rules are active, and how can I change them safely?"
  * (brief §9). Reuses the real, unmodified `validateRuleConfig()` for canonical warnings/errors;
  * Save/Cancel only ever touch local React state, never `saveRulesAction()`/`createRotationPathAction()`.
+ *
+ * Raw-input syntax ("is this text a whole number at all") is checked by `parseWholeNumberInput()`
+ * and kept strictly separate from canonical domain validation (PR #866 remediation, E06-R1) — an
+ * empty or malformed field must never silently become `0` and reach Save.
  */
-/** `Number()` can't be called on every keystroke of a negative value ("-" alone is `NaN`) without
- *  either rejecting the keystroke or falling back to a value that fights the user's own typing —
- *  so the two numeric fields are edited as text and only coerced to a number for validation. */
-function toDraftNumber(text: string): number {
-  const parsed = Number(text);
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
 export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
   const [savedRules, setSavedRules] = useState<E06RuleConfig>(fixture.rules);
   const [minDaysText, setMinDaysText] = useState(String(fixture.rules.minDaysBetweenAnyMatches));
@@ -67,17 +64,35 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
   const [pathError, setPathError] = useState<string | null>(null);
   const [pathCreated, setPathCreated] = useState(false);
   const [localPathCounter, setLocalPathCounter] = useState(0);
+  const minDaysMessageId = useId();
+  const warningMessageId = useId();
+  const pathErrorId = useId();
 
-  const draftRules: E06RuleConfig = useMemo(
-    () => ({ ...savedRules, minDaysBetweenAnyMatches: toDraftNumber(minDaysText), warningThreshold: toDraftNumber(warningText) }),
-    [savedRules, minDaysText, warningText],
-  );
-  const dirty = draftRules.minDaysBetweenAnyMatches !== savedRules.minDaysBetweenAnyMatches || draftRules.warningThreshold !== savedRules.warningThreshold;
+  const minDaysParsed = useMemo(() => parseWholeNumberInput(minDaysText), [minDaysText]);
+  const warningParsed = useMemo(() => parseWholeNumberInput(warningText), [warningText]);
+  const rawValid = minDaysParsed.valid && warningParsed.valid;
+  /**
+   * Domain validation runs per field independently of raw-input validity on the *other*
+   * field — `validateRuleConfig()` has no cross-field dependency between these two values, so a
+   * malformed `minDaysText` must never suppress a real domain error on an otherwise-valid
+   * `warningText` (and vice versa). Where a field's raw input is invalid, its last-saved value is
+   * substituted here purely so the *other* field's domain check still runs; the invalid field's
+   * own status always comes from its raw parse error, never from this substitute value.
+   */
+  const effectiveRules: E06RuleConfig = {
+    ...savedRules,
+    minDaysBetweenAnyMatches: minDaysParsed.valid ? minDaysParsed.value : savedRules.minDaysBetweenAnyMatches,
+    warningThreshold: warningParsed.valid ? warningParsed.value : savedRules.warningThreshold,
+  };
+  const dirty = minDaysText.trim() !== String(savedRules.minDaysBetweenAnyMatches) || warningText.trim() !== String(savedRules.warningThreshold);
   const validation = useMemo(
-    () => validateRuleConfig(draftRules, { existingPathCount: paths.length }),
-    [draftRules, paths.length],
+    () => validateRuleConfig(effectiveRules, { existingPathCount: paths.length }),
+    [effectiveRules, paths.length],
   );
-  const canSave = validation.errors.length === 0;
+  const minDaysStatus = fieldStatus(minDaysParsed, "minDaysBetweenAnyMatches", validation);
+  const warningStatus = fieldStatus(warningParsed, "warningThreshold", validation);
+  const canSave = rawValid && validation.errors.length === 0 && dirty;
+  const draftRules: E06RuleConfig = effectiveRules;
 
   function handleSave() {
     if (!canSave) return;
@@ -89,6 +104,15 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
     setMinDaysText(String(savedRules.minDaysBetweenAnyMatches));
     setWarningText(String(savedRules.warningThreshold));
     setSavedBanner(false);
+  }
+
+  /** Any edit to the path draft invalidates a previous Validate/Create result — a stale
+   *  "already exists" or "must be different" must never describe a draft the user has since
+   *  changed (PR #866 remediation, E06-R2). */
+  function updatePathDraft(patch: Partial<PathDraft>) {
+    setPathDraft((p) => ({ ...p, ...patch }));
+    setPathError(null);
+    setPathCreated(false);
   }
 
   function handleCreatePath(event: React.FormEvent) {
@@ -140,24 +164,6 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
           description="Minimum spacing and the warning threshold for finalisation review."
         />
 
-        {validation.errors.length > 0 && (
-          <div className="mt-3 flex flex-col gap-1.5" role="alert">
-            {validation.errors.map((err) => (
-              <p key={err.code} data-field={err.field} className="rounded-md border border-[var(--danger)]/35 bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--danger)]">
-                <span className="font-medium">{err.field}:</span> {err.message}
-              </p>
-            ))}
-          </div>
-        )}
-        {validation.warnings.length > 0 && (
-          <div className="mt-2 flex flex-col gap-1.5">
-            {validation.warnings.map((warn) => (
-              <p key={warn.code} data-field={warn.field} className="rounded-md border border-[var(--warning)]/35 bg-[var(--warning-subtle)] px-3 py-2 text-xs text-[var(--warning)]">
-                <span className="font-medium">Warning · {warn.field}:</span> {warn.message}
-              </p>
-            ))}
-          </div>
-        )}
         {savedBanner && !dirty && (
           <p className="mt-2 rounded-md border border-[var(--accent)]/35 bg-[var(--accent-subtle)] px-3 py-2 text-xs text-[var(--foreground)]">
             Updated in this preview only. No production configuration was changed.
@@ -165,33 +171,73 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
         )}
 
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 rounded-lg border border-[var(--border-soft)] bg-[var(--surface-muted)]/30 p-3 text-sm font-medium text-[var(--foreground)]">
-            Min days between matches
-            <input
-              type="number"
-              value={minDaysText}
-              aria-invalid={validation.errors.some((e) => e.field === "minDaysBetweenAnyMatches")}
-              onChange={(e) => setMinDaysText(e.target.value)}
-              className="h-9 rounded-md border border-[var(--border-soft)] bg-[var(--surface-raised)] px-2 text-sm font-normal text-[var(--foreground)]"
-            />
-          </label>
-          <label className="flex flex-col gap-1 rounded-lg border border-[var(--border-soft)] bg-[var(--surface-muted)]/30 p-3 text-sm font-medium text-[var(--foreground)]">
-            Warning threshold
-            <input
-              type="number"
-              value={warningText}
-              aria-invalid={validation.errors.some((e) => e.field === "warningThreshold")}
-              onChange={(e) => setWarningText(e.target.value)}
-              className="h-9 rounded-md border border-[var(--border-soft)] bg-[var(--surface-raised)] px-2 text-sm font-normal text-[var(--foreground)]"
-            />
-          </label>
+          <div className="flex flex-col gap-1">
+            <label className="flex flex-col gap-1 rounded-lg border border-[var(--border-soft)] bg-[var(--surface-muted)]/30 p-3 text-sm font-medium text-[var(--foreground)]">
+              Min days between matches
+              <input
+                type="number"
+                value={minDaysText}
+                aria-invalid={minDaysStatus.kind === "error"}
+                aria-describedby={minDaysStatus.kind !== "none" ? minDaysMessageId : undefined}
+                onChange={(e) => setMinDaysText(e.target.value)}
+                className="h-9 rounded-md border border-[var(--border-soft)] bg-[var(--surface-raised)] px-2 text-sm font-normal text-[var(--foreground)]"
+              />
+            </label>
+            {minDaysStatus.kind !== "none" && (
+              <div id={minDaysMessageId} role={minDaysStatus.kind === "error" ? "alert" : undefined} className="flex flex-col gap-1">
+                {minDaysStatus.messages.map((message) => (
+                  <p
+                    key={message}
+                    className={
+                      minDaysStatus.kind === "error"
+                        ? "rounded-md border border-[var(--danger)]/35 bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--danger)]"
+                        : "rounded-md border border-[var(--warning)]/35 bg-[var(--warning-subtle)] px-3 py-2 text-xs text-[var(--warning)]"
+                    }
+                  >
+                    {minDaysStatus.kind === "warning" && <span className="font-medium">Warning: </span>}
+                    {message}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="flex flex-col gap-1">
+            <label className="flex flex-col gap-1 rounded-lg border border-[var(--border-soft)] bg-[var(--surface-muted)]/30 p-3 text-sm font-medium text-[var(--foreground)]">
+              Warning threshold
+              <input
+                type="number"
+                value={warningText}
+                aria-invalid={warningStatus.kind === "error"}
+                aria-describedby={warningStatus.kind !== "none" ? warningMessageId : undefined}
+                onChange={(e) => setWarningText(e.target.value)}
+                className="h-9 rounded-md border border-[var(--border-soft)] bg-[var(--surface-raised)] px-2 text-sm font-normal text-[var(--foreground)]"
+              />
+            </label>
+            {warningStatus.kind !== "none" && (
+              <div id={warningMessageId} role={warningStatus.kind === "error" ? "alert" : undefined} className="flex flex-col gap-1">
+                {warningStatus.messages.map((message) => (
+                  <p
+                    key={message}
+                    className={
+                      warningStatus.kind === "error"
+                        ? "rounded-md border border-[var(--danger)]/35 bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--danger)]"
+                        : "rounded-md border border-[var(--warning)]/35 bg-[var(--warning-subtle)] px-3 py-2 text-xs text-[var(--warning)]"
+                    }
+                  >
+                    {warningStatus.kind === "warning" && <span className="font-medium">Warning: </span>}
+                    {message}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="mt-4 flex gap-2">
           <button
             type="button"
             onClick={handleSave}
-            disabled={!canSave || !dirty}
+            disabled={!canSave}
             className="rounded-md bg-[var(--tl-c-accent)] px-4 py-2 text-xs font-medium text-[var(--tl-c-accent-on-fill)] hover:brightness-105 disabled:opacity-50"
           >
             Save
@@ -231,7 +277,7 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
         <form onSubmit={handleCreatePath} className="mt-4 flex flex-col gap-3 rounded-lg border border-dashed border-[var(--border-soft)] p-3">
           <p className="text-xs font-semibold text-[var(--foreground)]">Add rotation path</p>
           {pathError && (
-            <p role="alert" className="rounded-md border border-[var(--danger)]/35 bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--danger)]">{pathError}</p>
+            <p id={pathErrorId} role="alert" className="rounded-md border border-[var(--danger)]/35 bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--danger)]">{pathError}</p>
           )}
           {pathCreated && (
             <p className="rounded-md border border-[var(--accent)]/35 bg-[var(--accent-subtle)] px-3 py-2 text-xs text-[var(--foreground)]">
@@ -243,7 +289,9 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
               From team (source)
               <select
                 value={pathDraft.fromTeamId}
-                onChange={(e) => setPathDraft((p) => ({ ...p, fromTeamId: e.target.value }))}
+                aria-invalid={pathError ? true : undefined}
+                aria-describedby={pathError ? pathErrorId : undefined}
+                onChange={(e) => updatePathDraft({ fromTeamId: e.target.value })}
                 className="h-9 rounded-md border border-[var(--border-soft)] bg-[var(--surface-raised)] px-2 text-xs font-normal"
               >
                 <option value="">Select source team</option>
@@ -256,7 +304,9 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
               To team (target)
               <select
                 value={pathDraft.toTeamId}
-                onChange={(e) => setPathDraft((p) => ({ ...p, toTeamId: e.target.value }))}
+                aria-invalid={pathError ? true : undefined}
+                aria-describedby={pathError ? pathErrorId : undefined}
+                onChange={(e) => updatePathDraft({ toTeamId: e.target.value })}
                 className="h-9 rounded-md border border-[var(--border-soft)] bg-[var(--surface-raised)] px-2 text-xs font-normal"
               >
                 <option value="">Select target team</option>
@@ -269,7 +319,9 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
               Role
               <select
                 value={pathDraft.role}
-                onChange={(e) => setPathDraft((p) => ({ ...p, role: e.target.value as E06RotationPathRole }))}
+                aria-invalid={pathError ? true : undefined}
+                aria-describedby={pathError ? pathErrorId : undefined}
+                onChange={(e) => updatePathDraft({ role: e.target.value as E06RotationPathRole })}
                 className="h-9 rounded-md border border-[var(--border-soft)] bg-[var(--surface-raised)] px-2 text-xs font-normal"
               >
                 {E06_ROTATION_PATH_ROLES.map((r) => (
@@ -283,7 +335,7 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
                 type="text"
                 value={pathDraft.purpose}
                 placeholder="Why this path exists"
-                onChange={(e) => setPathDraft((p) => ({ ...p, purpose: e.target.value }))}
+                onChange={(e) => updatePathDraft({ purpose: e.target.value })}
                 className="h-9 rounded-md border border-[var(--border-soft)] bg-[var(--surface-raised)] px-2 text-xs font-normal"
               />
             </label>
@@ -303,7 +355,7 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
                     type="number"
                     min={0}
                     value={pathDraft[key]}
-                    onChange={(e) => setPathDraft((p) => ({ ...p, [key]: e.target.value }))}
+                    onChange={(e) => updatePathDraft({ [key]: e.target.value })}
                     className="h-9 rounded-md border border-[var(--border-soft)] bg-[var(--surface-raised)] px-2 font-normal"
                   />
                 </label>
@@ -314,7 +366,7 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
                   type="number"
                   min={0}
                   value={pathDraft.cooldownRounds}
-                  onChange={(e) => setPathDraft((p) => ({ ...p, cooldownRounds: e.target.value }))}
+                  onChange={(e) => updatePathDraft({ cooldownRounds: e.target.value })}
                   className="h-9 rounded-md border border-[var(--border-soft)] bg-[var(--surface-raised)] px-2 font-normal"
                 />
               </label>

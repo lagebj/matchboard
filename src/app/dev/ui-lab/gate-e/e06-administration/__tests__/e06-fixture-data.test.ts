@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { validateImportedRuleConfig, validateRuleConfig } from "@/lib/rules/validate-rules";
+import { exportRuleConfig, validateImportedRuleConfig, validateRuleConfig } from "@/lib/rules/validate-rules";
 import {
   buildE06Fixture,
   emptyRotationPaths,
@@ -119,5 +119,35 @@ describe("Gate E W6 (E06) — fixture integrity", () => {
     expect(fixture.identity.sourceClass).toBe("SYNTHETIC_LABELED");
     expect(fixture.identity.fixtureId).toBe("gate-e-w6-e06-administration");
     expect(fixture.identity.fixtureSha256).toBe(fixtureSha256);
+  });
+
+  describe("PR #866 remediation — E06-R3: deterministic synthetic export timestamp", () => {
+    it("the fixture's fixed reference time, used by the RULES-EDGE import-validation candidate in place of exportRuleConfig()'s Date.now()-derived exportedAt, is a stable ISO string", () => {
+      const fixture = buildE06Fixture("GATE-E-W6-E06-RULES-EDGE");
+      expect(fixture.identity.fixedDateTimeUtc).toBe(now.toISOString());
+      expect(fixture.identity.fixedDateTimeUtc).toBe("2026-11-30T08:00:00.000Z");
+    });
+
+    it("overriding exportRuleConfig()'s exportedAt with the fixed fixture time preserves every other canonical envelope field", () => {
+      const fixture = buildE06Fixture("GATE-E-W6-E06-RULES-EDGE");
+      const exported = { ...exportRuleConfig(fixture.rules), exportedAt: fixture.identity.fixedDateTimeUtc };
+      expect(exported.exportedAt).toBe(fixture.identity.fixedDateTimeUtc);
+      expect(exported.version).toBe(fixture.rules.version);
+      expect(exported.rules).toEqual({
+        id: fixture.rules.id,
+        name: fixture.rules.name,
+        minDaysBetweenAnyMatches: fixture.rules.minDaysBetweenAnyMatches,
+        version: fixture.rules.version,
+        warningThreshold: fixture.rules.warningThreshold,
+      });
+    });
+
+    it("the fixture-time-stamped envelope is still rejected by validateImportedRuleConfig() at the root — issue #865 remains represented honestly", () => {
+      const fixture = buildE06Fixture("GATE-E-W6-E06-RULES-EDGE");
+      const exported = { ...exportRuleConfig(fixture.rules), exportedAt: fixture.identity.fixedDateTimeUtc };
+      const result = validateImportedRuleConfig(exported);
+      expect(result.errors.length).toBeGreaterThan(0);
+      expect(result.errors.map((e) => e.field)).toContain("name");
+    });
   });
 });
