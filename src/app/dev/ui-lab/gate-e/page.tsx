@@ -10,7 +10,9 @@ import { AppearanceControl } from "@/components/touchline";
  * Wave 2: E02 (Events — event-day progression and identity). Wave 3: E03 + E07 (Season Review
  * story evidence and seasonal themes). Wave 4: E04 (Opponent Detail — previous encounter
  * context). Wave 5: E05 (Team Detail — tab-specific task). Wave 6: E06 (Settings and rules
- * administration). E08 remains deferred; see `docs/ui-lab/gate-e-w6-candidates/WAVE_SCOPE.md`.
+ * administration). Wave 7: E08 (Structured squad proposal and exact-slot validation, XR-P02) —
+ * the final outstanding scenario in the official Gate E register; see
+ * `docs/ui-lab/gate-e-w7-candidates/WAVE_SCOPE.md`.
  *
  * E05 was previously missing from this list despite PR #863 merging it — a real discoverability
  * regression (Gate E W6 brief §18), not a design choice. Fixed here, with a Playwright regression
@@ -25,6 +27,7 @@ const SCENARIOS = [
   { href: "/dev/ui-lab/gate-e/e04-opponent-context", id: "E04", title: "Opponent detail — previous encounter context" },
   { href: "/dev/ui-lab/gate-e/e05-team-detail", id: "E05", title: "Team detail — tab-specific task" },
   { href: "/dev/ui-lab/gate-e/e06-administration", id: "E06", title: "Settings and rules administration" },
+  { href: "/dev/ui-lab/gate-e/e08-squad-proposal", id: "E08", title: "Structured squad proposal and exact-slot validation" },
 ];
 
 export default function GateEIndexPage() {
@@ -37,8 +40,9 @@ export default function GateEIndexPage() {
       <p className="mt-1 text-[13px] text-[var(--text-muted)]">
         Wave 1: E01 (League). Wave 2: E02 (Events). Wave 3: E03 + E07 (Season Review). Wave 4: E04
         (Opponent Detail). Wave 5: E05 (Team Detail). Wave 6: E06 (Settings and rules
-        administration). See docs/ui-lab/gate-e-w1-candidates/ through
-        docs/ui-lab/gate-e-w6-candidates/ for the review records. E08 remains deferred.
+        administration). Wave 7: E08 (Structured squad proposal). See docs/ui-lab/gate-e-w1-candidates/
+        through docs/ui-lab/gate-e-w7-candidates/ for the review records. Every official Gate E
+        register row now has a directional UI Lab candidate.
       </p>
 
       <div className="mt-6">

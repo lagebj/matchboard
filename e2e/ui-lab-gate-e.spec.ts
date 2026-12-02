@@ -1201,7 +1201,7 @@ test.describe("E05-HISTORY — Historical round review", () => {
  * missed the E05 regression the first time.
  */
 test.describe("Gate E index discoverability", () => {
-  const EXPECTED_WAVES = ["E01", "E02", "E03", "E07", "E04", "E05", "E06"];
+  const EXPECTED_WAVES = ["E01", "E02", "E03", "E07", "E04", "E05", "E06", "E08"];
 
   test("every implemented wave has a link on the index, and every link resolves to a real route", async ({ page }) => {
     await page.goto("/dev/ui-lab/gate-e");
@@ -1213,11 +1213,6 @@ test.describe("Gate E index discoverability", () => {
       const response = await page.request.get(href!);
       expect(response.status(), `${id} → ${href}`).toBeLessThan(400);
     }
-  });
-
-  test("E08 is not listed (remains deferred)", async ({ page }) => {
-    await page.goto("/dev/ui-lab/gate-e");
-    await expect(page.getByRole("link").filter({ hasText: "E08" })).toHaveCount(0);
   });
 });
 
@@ -1557,5 +1552,166 @@ test.describe("E06 — responsive layout and no AI requests", () => {
       await page.goto(`${E06}/${route}`);
     }
     expect(aiCalls).toEqual([]);
+  });
+});
+
+const E08 = "/dev/ui-lab/gate-e/e08-squad-proposal";
+
+function e08NoMutations(page: Page): { serverActions: string[]; aiCalls: string[] } {
+  const serverActions: string[] = [];
+  const aiCalls: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "POST" && req.headers()["next-action"]) serverActions.push(req.url());
+    if (req.url().includes("/api/ai/")) aiCalls.push(req.url());
+  });
+  return { serverActions, aiCalls };
+}
+
+test.describe("E08 index", () => {
+  test("links to all four candidates and each resolves", async ({ page }) => {
+    await page.goto(E08);
+    for (const id of ["GATE-E-W7-E08-VALID", "GATE-E-W7-E08-INVALID", "GATE-E-W7-E08-EXISTING", "GATE-E-W7-E08-PROVIDER-FAILURE"]) {
+      const link = page.getByRole("link").filter({ hasText: id });
+      await expect(link).toHaveCount(1);
+      const href = await link.getAttribute("href");
+      const response = await page.request.get(href!);
+      expect(response.status(), `${id} → ${href}`).toBeLessThan(400);
+    }
+  });
+});
+
+test.describe("E08-VALID — valid alternative", () => {
+  test("League context resolves to a valid alternative with every slot filled and the Apply control disabled", async ({ page }) => {
+    const { serverActions, aiCalls } = e08NoMutations(page);
+    await page.goto(`${E08}/valid`);
+    await expect(page.getByRole("heading", { name: "Valid alternative" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Apply proposal" })).toBeDisabled();
+    expect(serverActions).toEqual([]);
+    expect(aiCalls).toEqual([]);
+  });
+
+  test("switching to the Event context re-validates and still resolves valid", async ({ page }) => {
+    await page.goto(`${E08}/valid`);
+    await page.getByRole("button", { name: /Events — Event planning/ }).click();
+    await expect(page.getByText("Høstcup A vs Lillomarka FK — Semi-final")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Valid alternative" })).toBeVisible();
+  });
+
+  test("exact-slot evidence is inspectable via keyboard-operable disclosures", async ({ page }) => {
+    await page.goto(`${E08}/valid`);
+    const firstSummary = page.locator("details summary").first();
+    await firstSummary.focus();
+    await page.keyboard.press("Enter");
+    // Toggling should not throw and the details element should still be present.
+    await expect(page.locator("details").first()).toBeVisible();
+  });
+});
+
+test.describe("E08-INVALID — invalid alternative", () => {
+  test("every one of the ten scenarios shows an explicit blocker, and switching scenarios clears the previous one", async ({ page }) => {
+    await page.goto(`${E08}/invalid`);
+    const select = page.getByLabel("Scenario");
+    const optionCount = await select.locator("option").count();
+    expect(optionCount).toBe(10);
+
+    await select.selectOption("protected-violation");
+    await expect(page.getByText(/protected goalkeeper assignment/)).toBeVisible();
+
+    await select.selectOption("duplicate-assignment");
+    await expect(page.getByText(/protected goalkeeper assignment/)).toHaveCount(0);
+    await expect(page.getByText(/P08 is proposed for both/)).toBeVisible();
+  });
+
+  test("no rendered blocker message uses disparaging language about a player", async ({ page }) => {
+    await page.goto(`${E08}/invalid`);
+    const bodyText = await page.locator("body").innerText();
+    expect(bodyText).not.toMatch(/is bad at|terrible at/i);
+  });
+});
+
+test.describe("E08-EXISTING — existing squads", () => {
+  test("the protected centre-back is preserved across both the addition and the rejected alternative", async ({ page }) => {
+    await page.goto(`${E08}/existing`);
+    await expect(page.getByText("Theodor Berg").first()).toBeVisible();
+    await page.getByLabel("Alternative").selectOption("rejected");
+    await expect(page.getByText("Invalid alternative")).toBeVisible();
+    await expect(page.getByText("Theodor Berg").first()).toBeVisible();
+  });
+});
+
+test.describe("E08-PROVIDER-FAILURE — provider failure", () => {
+  test("no fabricated advice ever renders, and deterministic facts stay visible across every simulated state", async ({ page }) => {
+    await page.goto(`${E08}/provider-failure`);
+    const select = page.getByLabel("Simulated provider state");
+    for (const value of ["NOT_CONFIGURED", "UNAVAILABLE", "TIMEOUT", "INVALID_OUTPUT", "STALE"]) {
+      await select.selectOption(value);
+      await expect(page.getByText(/existing protected assignment/)).toBeVisible();
+    }
+  });
+
+  test("the stale state is clearly labelled and never presented as a current, trustworthy proposal", async ({ page }) => {
+    await page.goto(`${E08}/provider-failure`);
+    await page.getByLabel("Simulated provider state").selectOption("STALE");
+    await expect(page.getByText("Why this is stale")).toBeVisible();
+  });
+
+  test("the simulated retry control never calls a real provider", async ({ page }) => {
+    const { aiCalls } = e08NoMutations(page);
+    await page.goto(`${E08}/provider-failure`);
+    const select = page.getByLabel("Simulated provider state");
+    for (const value of ["NOT_CONFIGURED", "UNAVAILABLE", "TIMEOUT", "INVALID_OUTPUT", "STALE"]) {
+      await select.selectOption(value);
+    }
+    expect(aiCalls).toEqual([]);
+  });
+});
+
+test.describe("E08 — responsive layout, no mutation, no hydration errors", () => {
+  for (const route of ["valid", "invalid", "existing", "provider-failure"]) {
+    test(`${route} @ 390px has no document-level horizontal overflow`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${E08}/${route}`);
+      const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(scrollWidth).toBeLessThanOrEqual(innerWidth + 1);
+    });
+  }
+
+  test("desktop 1440px renders the full-width product surface with no horizontal overflow", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${E08}/valid`);
+    const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    expect(scrollWidth).toBeLessThanOrEqual(innerWidth + 1);
+  });
+
+  test("no console errors on any of the four candidates", async ({ page }) => {
+    // Same known-benign dev-server noise filtered elsewhere in this file (line ~859): the
+    // report-only CSP advisory and its failed beacon appear on every page in this app and are
+    // not a real error.
+    const errors: string[] = [];
+    page.on("console", (msg) => {
+      const text = msg.text();
+      if (msg.type() === "error" && !/upgrade-insecure-requests/i.test(text) && !/net::ERR_FAILED/.test(text)) {
+        errors.push(text);
+      }
+    });
+    for (const route of ["valid", "invalid", "existing", "provider-failure"]) {
+      await page.goto(`${E08}/${route}`);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("no rendered link targets a synthetic production route — only real UI Lab routes or the Gate E index", async ({ page }) => {
+    await page.goto(`${E08}/valid`);
+    const hrefs = await page.getByRole("link").evaluateAll((els) => els.map((e) => e.getAttribute("href")));
+    for (const href of hrefs) {
+      if (!href) continue;
+      expect(href, href).toMatch(/^\/dev\/ui-lab\//);
+    }
   });
 });

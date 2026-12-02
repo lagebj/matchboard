@@ -1,0 +1,139 @@
+{
+  "programmeRevision": "0.169.25",
+  "baseCommitSha": "8528a733bcbaa3c2d8938871334e60130315b5de",
+  "authority": "UI_LAB_DESIGN_REFERENCE_ONLY — dev-only, production-disabled candidate presentation under src/app/dev/ui-lab/gate-e/e08-squad-proposal/. Not a production implementation, not an authorization, not a security proof. Scope and authority sources: docs/ui-lab/gate-e-w7-candidates/SOURCE_RECONCILIATION.md.",
+  "note": "Gate E W7 — E08 (Structured squad proposal and exact-slot validation, register row E08, XR-P02). E08 is the final outstanding scenario in the official Gate E register; all four official register rows (E01-E08) now have directional UI Lab candidates. Four child candidates (valid, invalid, existing, provider-failure) share one fixture family (gate-e-w7-e08-structured-squad-proposal v1, fictional organisation Nordlia IF, Event Høstcup, 16 ephemeral players, one 7-a-side formation) and real routes under /dev/ui-lab/gate-e/e08-squad-proposal/. VALID and EXISTING demonstrate a live Event/League context switch; INVALID demonstrates all ten required invalid-case facts (section 9) against the League context, with the rationale for not duplicating them against Event documented in SCENARIO_REGISTER.md; PROVIDER-FAILURE demonstrates five distinct failure classes (not configured, unavailable, timeout, invalid output, stale) with no fabricated advice and deterministic facts remaining visible throughout. Every exact-slot decision calls the real, unmodified canonical functions in src/domain/positions/ (classifyExactSuitability, deriveExactTargetRole, matchSlotsToCandidates, computeExactFormationCoverage); League eligibility calls the real, unmodified pure functions getTargetTeamEligibility/canMoveForRole/isPlanningBoundaryClosed; Event match eligibility is a documented fixture-local reproduction of assertEligibleEventMatchPlayer()'s decision rule, since that function is DB-backed and cannot run from a UI Lab fixture (see ELIGIBILITY_AUTHORITY_MATRIX.md). No production Event, League, selection, AI, or position-domain source file was modified, and no Selection/MatchLineup/EventSquadPlayer record is ever written. The 'Apply proposal' control is permanently disabled on every candidate. The Gate E index (src/app/dev/ui-lab/gate-e/page.tsx) was updated to add the E08 link and correct the previously-accurate 'E08 remains deferred' copy, with the existing discoverability regression (e2e/ui-lab-gate-e.spec.ts) extended to cover it. All four candidates are CANDIDATE, pending owner review — none approved, none merged, none self-approved. Two independent review passes ran before this PR was opened; see REVIEW_RECORD.md for the full account (one BLOCKING finding — an unprotected existing assignee bypassed match eligibility — and one BLOCKING pre-existing typecheck error, plus several MAJOR/MINOR findings, all fixed) and BLOCKERS.md for disclosed scope decisions and known gaps. No BLOCKING or MAJOR finding remains open as of the current commit.",
+  "candidates": [
+    {
+      "scenarioId": "GATE-E-W7-E08-VALID",
+      "status": "CANDIDATE",
+      "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
+      "fixtureVersion": 1,
+      "fixtureSha256": "3b805e2ed2b8309d1837eaee8493731156493ad06b114afc4d377eb5983e96df",
+      "componentOwners": [
+        "src/domain/positions/suitability.ts",
+        "src/domain/positions/slot-target.ts",
+        "src/domain/positions/matching.ts",
+        "src/lib/selection/get-target-team-eligibility.ts",
+        "src/lib/selection/rotation-path-policy.ts",
+        "src/components/touchline/pitch/touchline-planning-pitch.tsx",
+        "src/components/ui/surface.tsx",
+        "src/components/ui/section-header.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-fixture-types.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-fixture-data.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-validation.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-page-shell.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-pitch-view.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-proposal-panel.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/valid/e08-valid-view.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/valid/page.tsx"
+      ],
+      "lifecycle": "production",
+      "assistantCoachState": "SIMULATED_ONLY — this candidate's 'proposal' is a local synthetic structured-output representation, not the real Assistant Coach advisorResponseSchema contract; see PROPOSAL_AND_VALIDATION_CONTRACT.md.",
+      "requirementRefs": ["E08"],
+      "experienceContractRef": "docs/ui-lab/gate-e-w7-candidates/SCENARIO_REGISTER.md row GATE-E-W7-E08-VALID",
+      "dataContractRef": "docs/ui-lab/gate-e-w7-candidates/DATA_TRUTH_AND_FIXTURES.md",
+      "baselineAssetRef": "NO_BASELINE_CAPABILITY — no production precedent exists for a structured squad proposal surface; see VISUAL_VS_CURRENT.md.",
+      "knownGaps": [
+        "Event match eligibility is a documented fixture-local reproduction of assertEligibleEventMatchPlayer(), not a call — that function is DB-backed (ELIGIBILITY_AUTHORITY_MATRIX.md)."
+      ],
+      "approval": null
+    },
+    {
+      "scenarioId": "GATE-E-W7-E08-INVALID",
+      "status": "CANDIDATE",
+      "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
+      "fixtureVersion": 1,
+      "fixtureSha256": "3b805e2ed2b8309d1837eaee8493731156493ad06b114afc4d377eb5983e96df",
+      "componentOwners": [
+        "src/domain/positions/suitability.ts",
+        "src/domain/positions/slot-target.ts",
+        "src/domain/positions/matching.ts",
+        "src/lib/selection/get-target-team-eligibility.ts",
+        "src/lib/selection/rotation-path-policy.ts",
+        "src/components/ui/surface.tsx",
+        "src/components/ui/section-header.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-fixture-types.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-fixture-data.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-validation.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-page-shell.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-pitch-view.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-proposal-panel.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/invalid/e08-invalid-view.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/invalid/page.tsx"
+      ],
+      "lifecycle": "production",
+      "assistantCoachState": "SIMULATED_ONLY — see VALID candidate note.",
+      "requirementRefs": ["E08"],
+      "experienceContractRef": "docs/ui-lab/gate-e-w7-candidates/SCENARIO_REGISTER.md row GATE-E-W7-E08-INVALID",
+      "dataContractRef": "docs/ui-lab/gate-e-w7-candidates/DATA_TRUTH_AND_FIXTURES.md",
+      "baselineAssetRef": "NO_BASELINE_CAPABILITY — see VISUAL_VS_CURRENT.md.",
+      "knownGaps": [
+        "All ten required invalid cases are demonstrated against the League context only; rationale in SCENARIO_REGISTER.md."
+      ],
+      "approval": null
+    },
+    {
+      "scenarioId": "GATE-E-W7-E08-EXISTING",
+      "status": "CANDIDATE",
+      "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
+      "fixtureVersion": 1,
+      "fixtureSha256": "3b805e2ed2b8309d1837eaee8493731156493ad06b114afc4d377eb5983e96df",
+      "componentOwners": [
+        "src/domain/positions/suitability.ts",
+        "src/domain/positions/slot-target.ts",
+        "src/domain/positions/matching.ts",
+        "src/lib/selection/get-target-team-eligibility.ts",
+        "src/lib/selection/rotation-path-policy.ts",
+        "src/components/touchline/pitch/touchline-planning-pitch.tsx",
+        "src/components/ui/surface.tsx",
+        "src/components/ui/section-header.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-fixture-types.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-fixture-data.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-validation.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-page-shell.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-pitch-view.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-proposal-panel.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/existing/e08-existing-view.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/existing/page.tsx"
+      ],
+      "lifecycle": "production",
+      "assistantCoachState": "SIMULATED_ONLY — see VALID candidate note.",
+      "requirementRefs": ["E08"],
+      "experienceContractRef": "docs/ui-lab/gate-e-w7-candidates/SCENARIO_REGISTER.md row GATE-E-W7-E08-EXISTING",
+      "dataContractRef": "docs/ui-lab/gate-e-w7-candidates/DATA_TRUTH_AND_FIXTURES.md",
+      "baselineAssetRef": "NO_BASELINE_CAPABILITY — see VISUAL_VS_CURRENT.md.",
+      "knownGaps": [
+        "Event match eligibility is a documented fixture-local reproduction, not a call — see VALID candidate note."
+      ],
+      "approval": null
+    },
+    {
+      "scenarioId": "GATE-E-W7-E08-PROVIDER-FAILURE",
+      "status": "CANDIDATE",
+      "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
+      "fixtureVersion": 1,
+      "fixtureSha256": "3b805e2ed2b8309d1837eaee8493731156493ad06b114afc4d377eb5983e96df",
+      "componentOwners": [
+        "src/domain/positions/formation-coverage.ts",
+        "src/components/ui/surface.tsx",
+        "src/components/ui/section-header.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-fixture-types.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-fixture-data.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-validation.ts",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-page-shell.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-proposal-panel.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/provider-failure/e08-provider-failure-view.tsx",
+        "src/app/dev/ui-lab/gate-e/e08-squad-proposal/provider-failure/page.tsx"
+      ],
+      "lifecycle": "production",
+      "assistantCoachState": "SIMULATED_ONLY — switches between five deterministic synthetic states (not configured / unavailable / timeout / invalid output / stale); never the real production assistantCoachState contract and never a real provider call.",
+      "requirementRefs": ["E08"],
+      "experienceContractRef": "docs/ui-lab/gate-e-w7-candidates/SCENARIO_REGISTER.md row GATE-E-W7-E08-PROVIDER-FAILURE",
+      "dataContractRef": "docs/ui-lab/gate-e-w7-candidates/DATA_TRUTH_AND_FIXTURES.md",
+      "baselineAssetRef": "NO_BASELINE_CAPABILITY — see VISUAL_VS_CURRENT.md.",
+      "knownGaps": [],
+      "approval": null
+    }
+  ]
+}
