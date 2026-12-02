@@ -273,3 +273,92 @@ findings this remediation review caught in its own first draft before they shipp
 cross-field domain-validation suppression, and the Role-select accessibility inconsistency).
 Still pending the standard owner review steps (CI, Visual Authority Gate comment, `/visual-review
 deploy`).
+
+---
+
+## PR #866 final remediation review (third independent pass, reviewed HEAD `bb6aaaea7`)
+
+A third independent source review, inspecting the actual `e06-rules-valid-view.tsx` source and
+its tests directly against the single reported finding (E06-R5) rather than trusting the prior
+remediation's own "no unresolved findings" conclusion.
+
+### E06-R5 — semantic dirty-state consistency
+
+- Is dirty state based on semantic numeric values? **Yes** — `dirty` now compares
+  `minDaysParsed.value`/`warningParsed.value` (the parsed numbers) against `savedRules`, not the
+  raw `minDaysText`/`warningText` strings.
+- Does malformed input remain dirty and unsaveable? **Yes** — `dirty` is `true` whenever either
+  `parsed.valid` is `false` (there is no numeric value for malformed input to equal), and `canSave`
+  still separately requires `rawValid`, so a malformed field blocks Save on its own term regardless
+  of `dirty`.
+- Can equivalent numeric representations enable Save unnecessarily? **No** — verified directly:
+  entering `"03"` against a saved `3` leaves `dirty` (and therefore Save) false (component test
+  "a zero-padded re-entry..." + Playwright "re-entering the saved value with leading zeros...").
+- Can a successful Save leave the form dirty? **No, this was the actual bug, now fixed** —
+  reproduced the exact brief scenario (saved `3`, enter `"004"`, Save) before the fix: `dirty`
+  stayed `true` forever afterwards because the raw-string comparison compared `"004"` against the
+  new saved `"4"`. After the fix, `dirty` recomputes against the parsed value (`4 === 4`) and
+  becomes `false` immediately.
+- Does successful Save normalise input values? **Yes** — `handleSave()` now calls
+  `setMinDaysText(String(draftRules.minDaysBetweenAnyMatches))` and the equivalent for
+  `warningText`, verified by asserting the rendered input's `.value` directly (not just internal
+  state) in both the component test and the Playwright test.
+- Does the success confirmation reflect the current saved configuration? **Yes** — `savedBanner &&
+  !dirty` was already correct; the fix makes `!dirty` actually become `true` after a reformatted
+  save, so the banner now reliably appears where it previously could be masked by a stuck `dirty`.
+- Does Cancel restore the last saved configuration? **Yes**, unchanged — `handleCancel()` was not
+  touched by this fix and was already correct; re-verified directly (existing Cancel test still
+  passes unmodified).
+- Are canonical warnings and errors preserved? **Yes** — `fieldStatus()`/`validateRuleConfig()`
+  call sites are unchanged; a new test confirms the real zero-threshold warning
+  (`validateRuleConfig`'s actual message, not a paraphrase) is still shown both before *and after*
+  saving `"000"` (saved value `0`), since `effectiveRules`/`validation` are recomputed from the
+  post-save `savedRules`/`minDaysText`/`warningText`, not cached from the pre-save render.
+- Are previous E06 remediations (E06-R1–R4) intact? **Yes** — `parseWholeNumberInput()`,
+  `fieldStatus()`, the `effectiveRules` cross-field substitution, the rotation-path
+  `updatePathDraft()` feedback-clearing, and every `aria-invalid`/`aria-describedby` wire-up are
+  byte-identical to the prior remediation; `git diff` against `04ca78e47` for this file shows only
+  the `dirty` expression and the two new lines in `handleSave()`. All pre-existing E06-R1/R2/R4
+  describe blocks in `e06-rules-valid-view.test.tsx` still pass unmodified.
+- Are all changes within the authorised UI Lab scope? **Yes** —
+  `rules-valid/e06-rules-valid-view.tsx`, its test file, `e2e/ui-lab-gate-e.spec.ts`, and four docs
+  under `docs/ui-lab/gate-e-w6-candidates/`; no production file, no `shared/e06-numeric-input.ts`
+  change (the parser needed none — confirmed the bug was purely in the view's own dirty
+  comparison), no new candidate, no RULES-EDGE change (it has no Save/dirty concept to fix).
+- Do browser tests reproduce and prevent the original failure? **Yes** — the two new Playwright
+  tests exercise exactly the brief's reproduction steps (`"03"` against saved `3`; `"004"` → saved
+  `4`, input normalises, Save disables, confirmation shows) against a real running `next dev`
+  server, not just jsdom.
+- Does the existing production Rules implementation remain untouched? **Yes** — `src/lib/rules/`
+  and `src/app/(app)/rules/` have zero diff from `main`.
+
+### Test results (this remediation round)
+
+- `e06-rules-valid-view.test.tsx` (component config): 24/24 passed (17 pre-existing + 7 new
+  E06-R5 tests).
+- Full E06 node + component suite: unaffected by this file-scoped change, re-run anyway —
+  `e06-fixture-data.test.ts` (15/15) and `e06-numeric-input.test.ts` (16/16) still pass unmodified.
+- Full repo: `npx vitest run` — 644 files / 6995 tests passed (one transient failure on an
+  unrelated file in an earlier run of the same command reproduced as a flake — a clean immediate
+  re-run and a third confirmation run both came back 644/644, consistent with the documented
+  shared-resource test-run contention pattern, not a regression from this change). `npx vitest run
+  --config vitest.config.components.ts` — 217 files / 1424 tests passed (1417 prior + 7 new).
+- `npx playwright test e2e/ui-lab-gate-e.spec.ts -g E06 --workers=1` against a real local `next
+  dev` server: 34/34 passed (32 prior + 2 new E06-R5 tests). An initial parallel-worker run showed
+  11 unrelated/flaky failures (contention against a single dev server instance, including tests
+  this remediation never touched, e.g. E06-GROUP-ACCESS's Back-navigation test); serial re-runs
+  confirmed all pass and the parallel failures were environmental, not functional.
+- `npm run lint`, `typecheck`, `typecheck:workers`, `test:workers` (132/132), `policy:verify`
+  (arm64 Wasm rebuild-hash drift is the standard advisory; verification PASSED),
+  `version:verify`, `terminology:check`, `architecture:check`, `prisma:check-fields`,
+  `security:check-sql`, `security:check-supply-chain`, `docs:check`, `legacy-visual:check`,
+  `deadcode:check`: all passed. `npm run build` reproduced the known pre-existing sandbox OOM
+  (`Killed` during Turbopack's optimized production build step) — unrelated to this change, and
+  CI's amd64 runner is unaffected.
+
+## Final disposition
+
+**READY_FOR_OWNER_ACCEPTANCE.** E06-R5 is fixed and verified with no regression to E06-R1–R4 or
+to any other E06 candidate. No new findings beyond the single reported issue. Still pending the
+standard owner review steps (CI, Visual Authority Gate comment, `/visual-review deploy`, and
+`/visual-approve` with the final HEAD SHA once satisfied).

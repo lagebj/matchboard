@@ -84,7 +84,20 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
     minDaysBetweenAnyMatches: minDaysParsed.valid ? minDaysParsed.value : savedRules.minDaysBetweenAnyMatches,
     warningThreshold: warningParsed.valid ? warningParsed.value : savedRules.warningThreshold,
   };
-  const dirty = minDaysText.trim() !== String(savedRules.minDaysBetweenAnyMatches) || warningText.trim() !== String(savedRules.warningThreshold);
+  /**
+   * Dirty state must be semantic, not textual: `parseWholeNumberInput()` accepts leading
+   * zeros (`"03"` -> `3`), so comparing raw strings against the saved number treated a
+   * same-value re-formatting as an edit, and a save of `"004"` (-> `4`) left the raw text
+   * unchanged while `savedRules.minDaysBetweenAnyMatches` became `4`, so the stale string
+   * comparison kept reporting "dirty" forever after a successful Save (PR #866 remediation,
+   * E06-R5). Invalid raw input is always dirty — there is no saved numeric value for it to
+   * equal, and it must never be treated as a no-op.
+   */
+  const dirty =
+    !minDaysParsed.valid ||
+    !warningParsed.valid ||
+    minDaysParsed.value !== savedRules.minDaysBetweenAnyMatches ||
+    warningParsed.value !== savedRules.warningThreshold;
   const validation = useMemo(
     () => validateRuleConfig(effectiveRules, { existingPathCount: paths.length }),
     [effectiveRules, paths.length],
@@ -97,6 +110,11 @@ export function E06RulesValidView({ fixture }: { fixture: E06Fixture }) {
   function handleSave() {
     if (!canSave) return;
     setSavedRules(draftRules);
+    // Normalise the displayed text to the committed numeric value (e.g. "004" -> "4") so a
+    // successful Save always leaves the input and the saved value describing the same
+    // configuration, and `dirty` becomes false immediately rather than staying stuck (E06-R5).
+    setMinDaysText(String(draftRules.minDaysBetweenAnyMatches));
+    setWarningText(String(draftRules.warningThreshold));
     setSavedBanner(true);
   }
 

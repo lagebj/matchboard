@@ -1353,6 +1353,29 @@ test.describe("E06-RULES-VALID — valid configuration workflow", () => {
     expect(describedBy).toBeTruthy();
     await expect(page.locator(`#${describedBy}`)).toContainText(/must not be negative/);
   });
+
+  // PR #866 remediation — E06-R5: dirty state is the parsed *number*, not the raw text, so a
+  // same-value reformat is never dirty and a successful save of a reformatted value never gets
+  // stuck looking unsaved.
+  test("re-entering the saved value with leading zeros ('03' for saved 3) leaves Save disabled", async ({ page }) => {
+    await page.goto(`${E06}/rules-valid`);
+    const spacing = page.getByLabel("Min days between matches");
+    await spacing.fill("03");
+    await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  test("saving a zero-padded different value ('004') normalises the field to '4' and disables Save", async ({ page }) => {
+    const serverActions = e06NoServerActions(page);
+    await page.goto(`${E06}/rules-valid`);
+    const spacing = page.getByLabel("Min days between matches");
+    await spacing.fill("004");
+    await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(spacing).toHaveValue("4");
+    await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
+    await expect(page.getByText(/Updated in this preview only/)).toBeVisible();
+    expect(serverActions).toEqual([]);
+  });
 });
 
 test.describe("E06-RULES-EDGE — validation and edge states", () => {

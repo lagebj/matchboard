@@ -223,4 +223,104 @@ describe("Gate E W6 — E06-RULES-VALID (local-only save/cancel/create, no produ
       expect(spacingInput).not.toHaveAttribute("aria-describedby");
     });
   });
+
+  // PR #866 remediation — E06-R5: dirty state and Save must use the parsed *numeric* value,
+  // never the raw text, so a reformatted-but-equal value never looks dirty and a successful
+  // Save of a reformatted value never leaves the form stuck looking unsaved.
+  describe("E06-R5 — semantic dirty-state consistency", () => {
+    it("a zero-padded re-entry of the same saved value ('03' for saved 3) is not dirty and Save stays disabled", async () => {
+      const user = userEvent.setup();
+      renderView();
+      const spacingInput = screen.getByLabelText("Min days between matches");
+      await user.clear(spacingInput);
+      await user.type(spacingInput, "03");
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+      expect(screen.queryByText(/unsaved edit/)).not.toBeInTheDocument();
+    });
+
+    it("saving a zero-padded different value ('004') commits 4, normalises the input to '4', and clears dirty state", async () => {
+      const user = userEvent.setup();
+      renderView();
+      const spacingInput = screen.getByLabelText("Min days between matches") as HTMLInputElement;
+      await user.clear(spacingInput);
+      await user.type(spacingInput, "004");
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(spacingInput.value).toBe("4");
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      expect(screen.getByText(/Updated in this preview only/)).toBeInTheDocument();
+    });
+
+    it("a zero-padded zero ('000') is dirty, valid, saveable, triggers the zero-threshold warning, and normalises to '0' after Save", async () => {
+      const user = userEvent.setup();
+      renderView();
+      const thresholdInput = screen.getByLabelText("Warning threshold") as HTMLInputElement;
+      await user.clear(thresholdInput);
+      await user.type(thresholdInput, "000");
+      expect(screen.getByText(/Warning threshold of 0 means any warning blocks finalization/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(thresholdInput.value).toBe("0");
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      expect(screen.getByText(/Updated in this preview only/)).toBeInTheDocument();
+      // The canonical warning remains accurate for the now-saved value, not just the pre-save draft.
+      expect(screen.getByText(/Warning threshold of 0 means any warning blocks finalization/)).toBeInTheDocument();
+    });
+
+    it("saving one field normalises only that field, leaving the other field's saved value and text untouched", async () => {
+      const user = userEvent.setup();
+      renderView();
+      const spacingInput = screen.getByLabelText("Min days between matches") as HTMLInputElement;
+      const thresholdInput = screen.getByLabelText("Warning threshold") as HTMLInputElement;
+      await user.clear(spacingInput);
+      await user.type(spacingInput, "004");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(spacingInput.value).toBe("4");
+      expect(thresholdInput.value).toBe(String(fixture.rules.warningThreshold));
+    });
+
+    it("editing after a successful save only re-enables Save/shows an unsaved indicator when the draft is actually, semantically different", async () => {
+      const user = userEvent.setup();
+      renderView();
+      const spacingInput = screen.getByLabelText("Min days between matches") as HTMLInputElement;
+      await user.clear(spacingInput);
+      await user.type(spacingInput, "004");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+      // Re-typing the same committed value in a different textual form must stay clean.
+      await user.clear(spacingInput);
+      await user.type(spacingInput, "04");
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      expect(screen.getByText(/Updated in this preview only/)).toBeInTheDocument();
+
+      // An actually different value is dirty and hides the stale confirmation.
+      await user.clear(spacingInput);
+      await user.type(spacingInput, "5");
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+      expect(screen.queryByText(/Updated in this preview only/)).not.toBeInTheDocument();
+    });
+
+    it("malformed input always remains dirty and unsaveable regardless of the last saved value", async () => {
+      const user = userEvent.setup();
+      renderView();
+      const spacingInput = screen.getByLabelText("Min days between matches");
+      await user.clear(spacingInput);
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    });
+
+    it("no fetch call occurs when saving a reformatted numeric value", async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      const user = userEvent.setup();
+      renderView();
+      const spacingInput = screen.getByLabelText("Min days between matches");
+      await user.clear(spacingInput);
+      await user.type(spacingInput, "004");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      fetchSpy.mockRestore();
+    });
+  });
 });

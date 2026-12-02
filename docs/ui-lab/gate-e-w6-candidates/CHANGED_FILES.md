@@ -73,6 +73,23 @@ Not touched by the remediation: `shared/e06-fixture-types.ts`, `shared/e06-fixtu
 views and their tests, `scripts/ui-lab-visual-review.mjs` — none of E06-R1–R4 concerned those
 files.
 
+## PR #866 remediation (E06-R5) — modified
+
+```
+src/app/dev/ui-lab/gate-e/e06-administration/rules-valid/e06-rules-valid-view.tsx
+src/app/dev/ui-lab/gate-e/e06-administration/__tests__/e06-rules-valid-view.test.tsx
+e2e/ui-lab-gate-e.spec.ts                   — 2 new E06-R5 regression tests
+docs/ui-lab/gate-e-w6-candidates/FORM_VALIDATION_MATRIX.md
+docs/ui-lab/gate-e-w6-candidates/INTERACTION_AND_STATE_AUDIT.md
+docs/ui-lab/gate-e-w6-candidates/CHANGED_FILES.md
+docs/ui-lab/gate-e-w6-candidates/REVIEW_RECORD.md
+```
+
+Not touched by this remediation: `shared/e06-numeric-input.ts` (the parser itself needed no
+change — the bug was purely in the view's own dirty-state comparison), RULES-EDGE (its scenarios
+are Validate-only; they never commit a saved value, so there is no analogous "saved but still
+shows dirty" state to fix), SETTINGS, GROUP-ACCESS.
+
 ## Not modified (verified)
 
 No file under `src/app/(app)/`, `src/lib/rules/`, `src/lib/groups/`, `src/lib/auth/`, or

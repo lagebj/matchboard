@@ -35,8 +35,9 @@ uncaught. The corrected contract, in `shared/e06-numeric-input.ts`:
    error/warning for that field is shown (not just the first, in case two apply at once).
 
 Save is permitted only when every required raw input is valid, canonical validation has zero
-errors, **and** the draft differs from the last locally saved configuration — never when a raw
-input is malformed, regardless of what number it might have coerced to. Covered by
+errors, **and** the draft differs *semantically* (by parsed numeric value, not raw text — see
+"Semantic dirty-state consistency" below) from the last locally saved configuration — never when a
+raw input is malformed, regardless of what number it might have coerced to. Covered by
 `__tests__/e06-numeric-input.test.ts` (parser-level, independent expectations) and the "E06-R1"
 describe blocks in `e06-rules-valid-view.test.tsx`/`e06-rules-edge-view.test.tsx`
 (component-level, real browser-typeable transitions only).
@@ -134,3 +135,41 @@ canonical export produces it. Verified by a fake-timers component test (two rend
 advanced between them, identical `exportedAt` both times) and by `e06-fixture-data.test.ts`
 confirming the fixture-time-stamped envelope is still rejected by `validateImportedRuleConfig()`
 at the root — issue #865 remains represented honestly, unaffected by this fix.
+
+## Semantic dirty-state consistency (corrected — PR #866 remediation, E06-R5)
+
+RULES-VALID's dirty-state check originally compared the raw input text against the saved
+configuration as strings: `minDaysText.trim() !== String(savedRules.minDaysBetweenAnyMatches)`.
+`parseWholeNumberInput()` correctly accepts leading zeros (`"03"` parses to `3`, `"004"` to `4`),
+so a textually-different-but-numerically-equal re-entry (`"03"` against a saved `3`) was reported
+as dirty, and — more seriously — a successful Save of a reformatted value (`"004"` → saved `4`)
+left `minDaysText` unchanged at `"004"`, so the raw-string comparison kept reporting the form as
+dirty forever afterwards: Save never re-disabled, and the preview-only confirmation banner (gated
+on `savedBanner && !dirty`) never appeared, even though the save had genuinely succeeded.
+
+Fixed by making `dirty` a function of the **parsed numeric value**, not the raw string:
+
+```ts
+const dirty =
+  !minDaysParsed.valid ||
+  !warningParsed.valid ||
+  minDaysParsed.value !== savedRules.minDaysBetweenAnyMatches ||
+  warningParsed.value !== savedRules.warningThreshold;
+```
+
+Malformed raw input is always dirty (there is no numeric value for it to compare equal to), so
+`canSave`'s existing `rawValid && validation.errors.length === 0 && dirty` contract is unaffected —
+a malformed field still blocks Save on its own raw-validity term, independent of `dirty`.
+
+`handleSave()` also normalises the displayed text to the committed numeric value after a
+successful Save (`setMinDaysText(String(draftRules.minDaysBetweenAnyMatches))`, and the same for
+`warningText`), so `"004"` becomes `"4"` on screen immediately — the input and the saved
+configuration always describe the same value once Save succeeds, and `dirty` is `false` straight
+away rather than waiting for a subsequent re-render to notice a "textual" mismatch that was never
+going to resolve on its own.
+
+Covered by the "E06-R5" describe block in `e06-rules-valid-view.test.tsx` (zero-padded re-entry is
+not dirty; `"004"` saves as `4` and normalises; `"000"` saves as `0` and still shows the real
+zero-threshold warning both before and after Save; saving one field never touches the other
+field's text; malformed input is always dirty regardless of the last saved value) and by two new
+Playwright tests exercising the `"03"` and `"004"` cases against the real running app.

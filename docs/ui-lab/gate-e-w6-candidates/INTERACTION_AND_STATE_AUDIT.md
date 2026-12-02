@@ -22,6 +22,16 @@ confirmation banner. A prior save's confirmation banner is gated on `savedBanner
 any further edit (which makes `dirty` true again) hides it automatically — **corrected in PR #866
 remediation (E06-R2.C)**.
 
+`dirty` itself compares the **parsed numeric value** against the saved configuration, not the raw
+text — **corrected in PR #866 remediation (E06-R5)**, replacing an earlier raw-string comparison
+(`minDaysText.trim() !== String(savedRules.minDaysBetweenAnyMatches)`) that treated a
+same-value reformat (`"03"` against a saved `3`) as dirty, and — because `handleSave()` committed
+the parsed number without updating the displayed text — left a successfully-saved form stuck
+reporting `dirty: true` forever whenever the saved text happened to use leading zeros (`"004"`
+saved as `4`, text still `"004"`, so the stale string comparison never matched again). `handleSave()`
+now also normalises `minDaysText`/`warningText` to `String(draftRules.<field>)` on every successful
+Save, so the displayed text and the semantic dirty check never diverge.
+
 **RULES-VALID (rotation path)**: a single `pathDraft` object, validated on submit against the
 same four checks as `createRotationPathAction` (required fields, distinct teams, canonical role,
 duplicate triple). A rejected submission (`ERROR`) retains `pathDraft` unchanged; an accepted
