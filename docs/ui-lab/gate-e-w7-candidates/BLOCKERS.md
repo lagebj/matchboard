@@ -1,16 +1,18 @@
 # Gate E W7 (E08) — Blockers and known limitations
 
-Five independent review rounds found findings, all fixed before the current commit — see
+Six independent review rounds found findings, all fixed before the current commit — see
 `REVIEW_RECORD.md` for the full account, including a self-correction of this file's own earlier
 (premature) "nothing blocking" and "typecheck clean" claims (Round 2), Round 3's six findings
 (E08-R1 BLOCKING, E08-R2/R3/R4/R5 MAJOR, E08-R6 MINOR) on validation completeness and fixture
 provenance, Round 4's four findings (E08-R7/R8 BLOCKING, E08-R9/R10 MAJOR) on
 existing-assignment-graph integrity (player/slot uniqueness, referential integrity, and
-`ALTERNATIVE_TO` target resolution across the complete protected-plus-unprotected graph), and
-Round 5's two findings (E08-R11 BLOCKING, E08-R12 MAJOR) on protected assignments occupying `FREE`
-slots and on `ALTERNATIVE_TO` requests whose requested substitution was never actually proven to
-have happened. No BLOCKING or MAJOR finding remains open as of the current commit. The items below
-are disclosed scope decisions and known gaps, not defects.
+`ALTERNATIVE_TO` target resolution across the complete protected-plus-unprotected graph), Round 5's
+two findings (E08-R11 BLOCKING, E08-R12 MAJOR) on protected assignments occupying `FREE` slots and
+on `ALTERNATIVE_TO` requests whose requested substitution was never actually proven to have
+happened, and Round 6's two findings (E08-R13 BLOCKING, E08-R14 MINOR) on a completely empty
+formation reaching `VALID_ALTERNATIVE` and a misleading `FREE`-slot explanation. No BLOCKING or
+MAJOR finding remains open as of the current commit. The items below are disclosed scope decisions
+and known gaps, not defects.
 
 ## Disclosed gaps
 

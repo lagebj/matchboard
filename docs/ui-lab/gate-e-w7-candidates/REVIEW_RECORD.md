@@ -583,3 +583,144 @@ as briefed):
   position-domain source file touched.
 
 No BLOCKING or MAJOR finding remains open as of this round's commit.
+
+## Round 6 — PR #867 remediation: E08-R13 and E08-R14 (test-first process)
+
+A sixth fresh-context independent source review of the Round-5 HEAD (`9f04fd4b1`, with CI,
+Security, the production build, and all 159 Gate E browser tests already green, and the Visual
+Authority Gate correctly `AWAITING_APPROVAL`) found two further findings. Both were reproduced
+with a failing test against the actual Round-5 code before any fix was written (test-first, per
+this round's brief). Both fixed.
+
+### E08-R13 — BLOCKING, fixed: a completely empty formation could resolve `VALID_ALTERNATIVE`
+
+`NO_EXACT_FORMATION_CONTEXT`'s guard condition was `requiredSlots.length === 0 && match.slots.length
+> 0` — the `match.slots.length > 0` half excluded the one case it most needed to catch: a totally
+empty formation (zero formation slots at all). With zero slots, `requiredSlots` is trivially empty,
+`slotResults` is trivially empty, and the matcher correctly asserts nothing — but because
+`match.slots.length` was also `0`, the guard never fired, leaving zero blocking issues and zero
+warnings. Reproduced directly: an otherwise-valid League match with `slots: []` and no proposed
+intentions returned `VALID_ALTERNATIVE`, despite validating nothing at all — a textbook case of an
+absence of data being misread as successful validation, the exact failure mode `requiredSlots.length
+=== 0` already existed to prevent for an all-`FREE` or all-invalid formation, just gated behind a
+condition that excluded the empty case specifically.
+
+**Fix applied:** removed the `match.slots.length > 0` condition entirely — `requiredSlots.length
+=== 0` is now the sole, unconditional trigger for `NO_EXACT_FORMATION_CONTEXT`, regardless of
+*why* it is zero (a genuinely empty formation, an all-`FREE` formation, a formation composed only
+of invalid/contradictory-geometry slots, a formation composed only of duplicate slot ids, or any
+combination of these). `coveredSimultaneously` (`unresolvedSlotCount === 0 && requiredSlots.length
+> 0`) already correctly excluded this case — it was never the source of the bug, and needed no
+change; this is noted explicitly here rather than silently assumed, since the brief required
+checking it directly. Six regression tests added (`e08-validation.test.ts`, "E08-R13" describe
+block): a completely empty formation with no intentions (the real reproduction — fails before the
+fix, passes after); the same with otherwise-eligible proposed intentions (proving the proposal's
+own apparent eligibility can never compensate for an absent formation); an all-`FREE` formation
+(confirmatory — already correctly blocked before this fix, since `match.slots.length > 0` held);
+a formation where every slot is relabelled to `DEFENSIVE_MIDFIELDER` — a depth no cell in this
+7-a-side formation's four rows (GK/DEF/MID/FWD) satisfies, so every slot becomes contradictory with
+none `FREE` (confirmatory); a normal, fully-covered valid formation still resolving
+`VALID_ALTERNATIVE` (regression, proving the fix didn't overreach); and an explicit assertion that
+an empty formation never reports `coveredSimultaneously: true`.
+
+### E08-R14 — MINOR, fixed: the `FREE`-slot `MANUAL_OVERRIDE_AUTHORISED` explanation implied a
+suitability assessment that never happened
+
+`E08FreeSlotAssignments` (added in Round 5, E08-R11) reused the exact-slot
+`PROTECTED_STATUS_EXPLANATION` map verbatim, so a valid `FREE`-slot protected assignment rendered:
+*"Protected assignment — a manual placement below the automatic threshold, authorised per the
+team's position rules."* This is accurate for an exact slot (a real tier was computed and found
+below the automatic-eligibility threshold) but false for a `FREE` slot — `validateProtectedAssignment()`'s
+`targetRole: null` branch (Round 5) never calls `classifyExactSuitability()` at all, so there is no
+threshold, no tier, and no suitability assessment of any kind for a `FREE` slot to be "below."
+
+**Fix applied:** a new, `FREE`-slot-specific explanation map (`FREE_SLOT_STATUS_EXPLANATION`,
+spread from `PROTECTED_STATUS_EXPLANATION` with only the `MANUAL_OVERRIDE_AUTHORISED` entry
+overridden) is used by `E08FreeSlotAssignments` in place of the shared map; the exact-slot renderer
+(`E08ExactSlotValidation`) is untouched and keeps its original, still-accurate ADR-0129 wording.
+The new wording — *"Protected manual assignment. Match eligibility verified. No exact positional
+suitability assessment applies."* — names only what actually happened (participant-integrity and
+match-eligibility checks) and explicitly disclaims the suitability assessment that did not occur,
+per the brief's exact required wording. No validation status or logic changed — this is a
+presentation-only fix, as the brief required. The existing test asserting the old, incorrect
+wording for a `FREE` slot was replaced (not merely supplemented) with an assertion of the new
+wording plus an explicit `queryByText(/below the automatic threshold/i)).not.toBeInTheDocument()`
+check; the existing "invalid `FREE`-slot assignment still shows 'requires manual review'" test was
+left unchanged (that status's wording was never part of this finding). One new regression test
+added (`e08-proposal-panel.test.tsx`, new describe block) proving an exact-slot `DEVELOPMENTAL`-tier
+protected assignment (`P04`, CM-primary, protected at `slot-st` — `CM→ST` scores `45`, a real,
+deterministic `DEVELOPMENTAL`-tier, non-automatically-eligible case from the suitability matrix,
+confirmed by direct computation before writing the test) still renders the original "below the
+automatic threshold" wording via `E08ExactSlotValidation`, unaffected by the `FREE`-slot wording
+change.
+
+### Fresh independent final review (post-implementation, before this record was written)
+
+Per the brief's explicit requirement, the final `e08-validation.ts` was re-read after implementing
+both fixes, checking specifically: **every `VALID_ALTERNATIVE` must have at least one required
+exact slot, complete simultaneous coverage, no blocking issues, no unresolved required conditions,
+and no unfulfilled replacement intentions** — with particular attention to zero-length collections,
+empty candidate pools, `FREE`-only formations, and other places an absence of data could be
+misread as successful validation. No additional gap was found. Specifically checked and confirmed
+safe:
+
+- `requiredSlots.length === 0` is now the *only* condition gating `NO_EXACT_FORMATION_CONTEXT`, and
+  it is unconditional — there is no remaining code path that can leave it empty without the check
+  firing, regardless of which combination of empty/`FREE`/invalid/duplicate slots produced that
+  emptiness.
+- Since `VALID_ALTERNATIVE` requires `blockingIssues.length === 0`, and `requiredSlots.length === 0`
+  now always contributes a blocking issue, `VALID_ALTERNATIVE` necessarily implies
+  `requiredSlots.length > 0` — the first clause of the invariant holds by construction, not by
+  convention.
+- `coveredSimultaneously`'s own `requiredSlots.length > 0` clause means it can never be `true` when
+  there are zero required slots, independent of the `NO_EXACT_FORMATION_CONTEXT` fix — confirmed
+  consistent, not merely assumed.
+- A formation where `distinctSlots` itself becomes empty (every formation slot shares a single
+  duplicated id, so every one is excluded by the `duplicateSlotIds` filter) still correctly blocks
+  twice over: `DUPLICATE_FORMATION_SLOT_ID` (pre-existing, E08-R3) and now also
+  `NO_EXACT_FORMATION_CONTEXT` (this round) — both unconditional, no interaction risk between them.
+- A slot that is both conflicted (`DUPLICATE_EXISTING_SLOT_ASSIGNMENT`, E08-R8) and happens to have
+  one of its two conflicting assignments be `protected: true` is still rendered as "resolved" by
+  the per-slot protected-assignment branch (pre-existing Round-4 behaviour, not touched this round)
+  — but `DUPLICATE_EXISTING_SLOT_ASSIGNMENT` is pushed unconditionally at the graph-integrity stage
+  regardless, so `blockingIssues.length > 0` already holds and `VALID_ALTERNATIVE` is already
+  impossible for that proposal. Confirmed this is pre-existing, already-reviewed Round 4 design —
+  not a new gap, and out of this round's scope to change.
+- E08-R14 is presentation-only: `FREE_SLOT_STATUS_EXPLANATION` is read only by
+  `E08FreeSlotAssignments`'s rendering, never by `validateSquadProposal()` or any status/tier
+  computation — it cannot affect `disposition`, `blockingIssues`, or any other outcome field, by
+  construction (grep-confirmed: zero references outside the one new component).
+
+No further findings. No additional remediation round is warranted.
+
+### Verification after Round 6's fixes
+
+- `npx vitest run .../e08-validation.test.ts .../e08-fixture-data.test.ts` — 141/141 passed (135
+  before this round + 6 new E08-R13 tests).
+- `npx vitest run src/app/dev/ui-lab/gate-e/e08-squad-proposal/ --config
+  vitest.config.components.ts` — 23/23 passed (22 before this round + 1 new E08-R14 regression
+  test, plus the existing `E08FreeSlotAssignments` "valid" test updated in place for the new
+  wording).
+- `NODE_OPTIONS=--max-old-space-size=6144 npx tsc --noEmit` — clean, zero errors.
+- `npm run lint` — 0 errors, same 3 pre-existing unrelated warnings as every prior round.
+- `npm run terminology:check` — no violations.
+- `npm test` (full project) — 646 node test files / 7136 tests passed (up from 7130); 222 component
+  test files / 1447 tests passed (up from 1446).
+- `npm run validate -- --fast` — all 13 steps passed.
+- Real local dev server + `npx playwright test e2e/ui-lab-gate-e.spec.ts --project=ui-lab-gate-e`:
+  first full run showed 11 failures, all in `E04`/`E05` areas this round never touched, with
+  suspiciously long durations (40-50s vs. <2s for passing tests) — diagnosed as transient
+  resource-contention after the immediately-preceding full `npm test` run (a documented pattern in
+  this environment), not a real regression. Confirmed by re-running all 36 tests in those two
+  `describe` blocks in isolation with `--workers=1`: all 36 passed. A second full-suite run came
+  back clean at 159 passed / 1 failed — the same pre-existing, disclosed, unrelated E02 "version
+  staleness" failure; all 18 E08 Playwright tests passed, unchanged.
+- No fixture source data changed this round (`e08-fixture-data.ts` is untouched — confirmed by
+  diff), so `fixtureSha256` is unchanged from Round 3/4/5.
+- Diff scope independently re-verified: `git diff --name-only` against this PR's base is confined
+  to `e08-validation.ts`, `e08-proposal-panel.tsx`, `e08-validation.test.ts`,
+  `e08-proposal-panel.test.tsx`, and this round's documentation updates — no production domain,
+  Event, League, selection, or position-domain source file touched; no E06/E07/E08-adjacent fixture
+  builder changed.
+
+No BLOCKING or MAJOR finding remains open as of this round's commit.

@@ -151,6 +151,18 @@ const PROTECTED_STATUS_EXPLANATION: Record<NonNullable<SlotValidationResult["pro
   UNVERIFIABLE: "Protected assignment — cannot be verified against this match's known participants.",
 };
 
+/** PR #867 remediation (E08-R14) — a `FREE` slot derives no exact target role (see
+ * `e08-validation.ts`'s `validateProtectedAssignment()`), so no positional-suitability threshold
+ * is ever evaluated for it. Reusing the exact-slot `MANUAL_OVERRIDE_AUTHORISED` wording above
+ * ("below the automatic threshold") falsely implied a suitability assessment had occurred. `VALID`
+ * never actually occurs for a `FREE` slot (the validator's `targetRole: null` branch only ever
+ * returns `MANUAL_OVERRIDE_AUTHORISED`, `INVALID`, or `UNVERIFIABLE`) — its entry here is kept only
+ * so this remains a complete `Record`, never read in practice. */
+const FREE_SLOT_STATUS_EXPLANATION: Record<NonNullable<SlotValidationResult["protectedAssignmentStatus"]>, string> = {
+  ...PROTECTED_STATUS_EXPLANATION,
+  MANUAL_OVERRIDE_AUTHORISED: "Protected manual assignment. Match eligibility verified. No exact positional suitability assessment applies.",
+};
+
 export function E08ExactSlotValidation({ match, outcome }: { match: FixtureMatchContext; outcome: ProposalValidationOutcome }) {
   const participants = participantMap(match);
   return (
@@ -226,7 +238,7 @@ export function E08FreeSlotAssignments({ match, outcome }: { match: FixtureMatch
                   {slot.slotId}
                 </StatusText>
               </div>
-              {slot.protectedAssignmentStatus && <p className="mt-1 text-[12px] text-[var(--text-muted)]">{PROTECTED_STATUS_EXPLANATION[slot.protectedAssignmentStatus]}</p>}
+              {slot.protectedAssignmentStatus && <p className="mt-1 text-[12px] text-[var(--text-muted)]">{FREE_SLOT_STATUS_EXPLANATION[slot.protectedAssignmentStatus]}</p>}
             </li>
           );
         })}

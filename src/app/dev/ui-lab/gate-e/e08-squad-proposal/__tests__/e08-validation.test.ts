@@ -1329,4 +1329,75 @@ describe("Gate E W7 (E08) — structured squad proposal validator", () => {
       expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
     });
   });
+
+  describe("E08-R13: an empty formation is never treated as successfully validated", () => {
+    it("R13.1: a completely empty formation with no intentions is INVALID_ALTERNATIVE with NO_EXACT_FORMATION_CONTEXT", () => {
+      const { match } = buildValidLeagueProposal();
+      const emptyMatch = withMatch(match, { slots: [], existingAssignments: [] });
+      const proposal = emptyProposal(emptyMatch, "r13-1");
+      const outcome = validateSquadProposal(emptyMatch, proposal);
+      // PR #867 remediation (E08-R13): previously the `NO_EXACT_FORMATION_CONTEXT` check required
+      // `match.slots.length > 0`, so a totally empty formation (zero slots at all) fell through
+      // with zero blocking issues and zero warnings — VALID_ALTERNATIVE, despite validating nothing.
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+      expect(outcome.blockingIssues.some((i) => i.code === "NO_EXACT_FORMATION_CONTEXT")).toBe(true);
+      expect(outcome.requiredExactSlotCount).toBe(0);
+    });
+
+    it("R13.2: a completely empty formation with otherwise-eligible proposed intentions still never resolves VALID_ALTERNATIVE", () => {
+      const { match } = buildValidLeagueProposal();
+      const emptyMatch = withMatch(match, { slots: [], existingAssignments: [] });
+      const proposal: SquadProposalPayload = {
+        proposalId: "prop-r13-2",
+        matchRef: emptyMatch.matchRef,
+        generatedAtUtc: "2026-11-30T10:00:00.000Z",
+        inputFingerprint: computeFixtureFingerprint(emptyMatch),
+        sourceClass: "SIMULATED_STRUCTURED_OUTPUT",
+        intentions: [
+          { playerRef: "P06", roleIntention: "W", rationale: "x", requestedAction: "INCLUDE" },
+          { playerRef: "P07", roleIntention: "W", rationale: "x", requestedAction: "INCLUDE" },
+        ],
+      };
+      const outcome = validateSquadProposal(emptyMatch, proposal);
+      expect(outcome.disposition).not.toBe("VALID_ALTERNATIVE");
+      expect(outcome.blockingIssues.some((i) => i.code === "NO_EXACT_FORMATION_CONTEXT")).toBe(true);
+    });
+
+    it("R13.3: an all-FREE formation remains invalid for automatic exact coverage (unchanged, confirmatory)", () => {
+      const scenario = INVALID_SCENARIOS.find((s) => s.id === "no-formation-context")!;
+      const outcome = validateSquadProposal(scenario.match, scenario.proposal);
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+      expect(outcome.blockingIssues.some((i) => i.code === "NO_EXACT_FORMATION_CONTEXT")).toBe(true);
+    });
+
+    it("R13.4: a formation containing only invalid/duplicate slots cannot resolve VALID_ALTERNATIVE (unchanged, confirmatory)", () => {
+      const { match } = buildValidLeagueProposal();
+      // Every slot relabelled to DEFENSIVE_MIDFIELDER — a depth no cell in this 7-a-side formation
+      // (GK/DEF/MID/FWD rows only, no DM row) satisfies, so every slot becomes contradictory; none
+      // is FREE, so none is a deliberate manual-only exclusion either.
+      const allContradictory = match.slots.map((s) => ({ ...s, roleType: "DEFENSIVE_MIDFIELDER" as const }));
+      const changedMatch = withMatch(match, { slots: allContradictory, existingAssignments: [] });
+      const proposal = emptyProposal(changedMatch, "r13-4");
+      const outcome = validateSquadProposal(changedMatch, proposal);
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+      expect(outcome.requiredExactSlotCount).toBe(0);
+      expect(outcome.coveredSimultaneously).toBe(false);
+    });
+
+    it("R13.5: a valid, fully covered formation still resolves VALID_ALTERNATIVE (regression)", () => {
+      const { match, proposal } = buildValidLeagueProposal();
+      const outcome = validateSquadProposal(match, proposal);
+      expect(outcome.disposition).toBe("VALID_ALTERNATIVE");
+      expect(outcome.requiredExactSlotCount).toBeGreaterThan(0);
+      expect(outcome.coveredSimultaneously).toBe(true);
+    });
+
+    it("R13.6: an empty formation never reports coveredSimultaneously: true", () => {
+      const { match } = buildValidLeagueProposal();
+      const emptyMatch = withMatch(match, { slots: [], existingAssignments: [] });
+      const proposal = emptyProposal(emptyMatch, "r13-6");
+      const outcome = validateSquadProposal(emptyMatch, proposal);
+      expect(outcome.coveredSimultaneously).toBe(false);
+    });
+  });
 });

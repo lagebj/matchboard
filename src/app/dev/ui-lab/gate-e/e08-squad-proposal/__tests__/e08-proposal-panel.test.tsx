@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { ThemeProvider } from "@/lib/theme/theme-provider";
 import { computeFixtureFingerprint, validateSquadProposal } from "../shared/e08-validation";
 import { buildBaseLeagueMatch, withMatch, withParticipantPatch } from "../shared/e08-fixture-data";
-import { E08FreeSlotAssignments, E08ProposedChanges } from "../shared/e08-proposal-panel";
+import { E08ExactSlotValidation, E08FreeSlotAssignments, E08ProposedChanges } from "../shared/e08-proposal-panel";
 import type { FixtureMatchContext, SquadProposalPayload } from "../shared/e08-fixture-types";
 
 /**
@@ -99,7 +99,12 @@ describe("E08FreeSlotAssignments — protected assignments on FREE slots (E08-R1
 
     renderWithTheme(<E08FreeSlotAssignments match={match} outcome={outcome} />);
     expect(screen.getByText("Sander Bakke")).toBeInTheDocument();
-    expect(screen.getByText(/manual placement below the automatic threshold/i)).toBeInTheDocument();
+    // PR #867 remediation (E08-R14): a FREE slot has no exact target role, so no positional-
+    // suitability threshold is ever evaluated for it — the exact-slot wording below falsely
+    // implied one had been. Replaced with explicit, honest wording naming what WAS checked
+    // (participant integrity + match eligibility) and what was NOT (positional suitability).
+    expect(screen.getByText("Protected manual assignment. Match eligibility verified. No exact positional suitability assessment applies.")).toBeInTheDocument();
+    expect(screen.queryByText(/below the automatic threshold/i)).not.toBeInTheDocument();
   });
 
   it("shows an invalid FREE-slot protected assignment (unavailable player) with a clear explanation", () => {
@@ -113,5 +118,25 @@ describe("E08FreeSlotAssignments — protected assignments on FREE slots (E08-R1
     renderWithTheme(<E08FreeSlotAssignments match={match} outcome={outcome} />);
     expect(screen.getByText("Sander Bakke")).toBeInTheDocument();
     expect(screen.getByText(/requires manual review/i)).toBeInTheDocument();
+  });
+});
+
+describe("E08ExactSlotValidation — exact-slot manual overrides keep their ADR-0129 wording (E08-R14 regression)", () => {
+  it("an exact-slot DEVELOPMENTAL-tier protected assignment still shows the 'below the automatic threshold' explanation, unaffected by the FREE-slot wording change", () => {
+    const base = buildBaseLeagueMatch();
+    // P04 (CM-primary) protected at slot-st (derives CF — the matrix's "ST" bucket): CM->ST
+    // scores 45, DEVELOPMENTAL (30-49), not automatically eligible — a real, deterministic
+    // ADR-0129 manual-override case at a genuine exact slot, never a FREE one.
+    const match = withMatch(base, {
+      existingAssignments: [...base.existingAssignments, { slotId: "slot-st", playerRef: "P04", protected: true, source: "MANUAL" as const }],
+    });
+    const proposal = proposalFor(match, "exact-developmental", []);
+    const outcome = validateSquadProposal(match, proposal);
+    const stSlot = outcome.slotResults.find((s) => s.slotId === "slot-st");
+    expect(stSlot?.protectedAssignmentStatus).toBe("MANUAL_OVERRIDE_AUTHORISED");
+    expect(stSlot?.tier).toBe("DEVELOPMENTAL");
+
+    renderWithTheme(<E08ExactSlotValidation match={match} outcome={outcome} />);
+    expect(screen.getByText(/manual placement below the automatic threshold/i)).toBeInTheDocument();
   });
 });

@@ -631,7 +631,14 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
     });
   }
 
-  if (requiredSlots.length === 0 && match.slots.length > 0) {
+  // PR #867 remediation (E08-R13): this check previously required `match.slots.length > 0`,
+  // excluding a totally empty formation (zero slots at all) from `NO_EXACT_FORMATION_CONTEXT` —
+  // with zero required slots, zero blocking issues, and zero warnings, such a proposal could
+  // reach `VALID_ALTERNATIVE` despite validating nothing. `requiredSlots.length === 0` alone is
+  // the only condition that matters: it is already true for an empty formation, an all-`FREE`
+  // formation, and a formation composed only of invalid/duplicate slots alike, and `disposition`/
+  // `coveredSimultaneously` must treat all of them identically — none is successful coverage.
+  if (requiredSlots.length === 0) {
     blockingIssues.push({ code: "NO_EXACT_FORMATION_CONTEXT", message: "This match's formation carries no derivable exact slot geometry — automatic validation cannot proceed.", blocking: true });
   }
 

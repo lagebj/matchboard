@@ -87,7 +87,15 @@ replacement for `src/lib/ai/contracts.ts`'s `advisorResponseSchema`.
   Protected slots are then validated (E08-R1, below) and excluded from the open set passed to
   `matchSlotsToCandidates()`; the remaining open slots and the eligible candidate pool go through
   it exactly once. An unresolved required slot is always `NO_ELIGIBLE_CANDIDATE_FOR_SLOT`
-  (blocking) — never silently left out of the disposition.
+  (blocking) — never silently left out of the disposition. `requiredSlots.length === 0` is itself
+  always `NO_EXACT_FORMATION_CONTEXT` (blocking), unconditionally (PR #867 remediation, Round 6 —
+  E08-R13): previously this also required `match.slots.length > 0`, which excluded a completely
+  empty formation (zero slots at all) — the one case this check most needed to catch, since with
+  zero slots there is nothing else to raise a blocking issue at all. The fixed condition is now the
+  only one that matters, regardless of *why* `requiredSlots` is empty: a genuinely empty formation,
+  an all-`FREE` formation, a formation of only invalid/contradictory slots, a formation of only
+  duplicate slot ids, or any combination. `coveredSimultaneously`'s own `requiredSlots.length > 0`
+  clause was already correct and needed no change.
   - **Protected-assignment validation (E08-R1; `targetRole: null` path added E08-R12-adjacent,
     Round 5 — E08-R11)** — `validateProtectedAssignment()` separates preservation (never
     automatically reassigned — unchanged) from validation (still eligible, non-duplicate,
@@ -117,6 +125,13 @@ replacement for `src/lib/ai/contracts.ts`'s `advisorResponseSchema`.
     Exposed on the new `ProposalValidationOutcome.freeSlotProtectedAssignments` field, deliberately
     excluded from `requiredExactSlotCount`/`coveredSimultaneously`/`unresolvedSlotCount`/
     `slotResults` — a `FREE` slot was never part of exact coverage.
+  - **`FREE`-slot `MANUAL_OVERRIDE_AUTHORISED` wording (PR #867 remediation, Round 6 — E08-R14)** —
+    presentation-only: `E08FreeSlotAssignments` now reads a dedicated
+    `FREE_SLOT_STATUS_EXPLANATION` map instead of the exact-slot `PROTECTED_STATUS_EXPLANATION` one
+    for this status, since the `targetRole: null` path above never calls
+    `classifyExactSuitability()` — there is no tier and no threshold for a `FREE` slot to be
+    "below." The exact-slot renderer (`E08ExactSlotValidation`) is unaffected and keeps its
+    original, still-accurate ADR-0129 wording for the same status at a real exact slot.
 - **`ALTERNATIVE_TO` fulfillment check (PR #867 remediation, Round 5 — E08-R12)** — run once
   `slotResults` is fully built, after the per-slot matching loop and before the disposition is
   computed. Round 4's E08-R10 fix proved an `ALTERNATIVE_TO` target names a real, unprotected,

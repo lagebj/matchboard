@@ -127,6 +127,23 @@ docs/ui-lab/gate-e-w7-candidates/CHANGED_FILES.md               — this section
 No fixture source data changed in Round 5 (`e08-fixture-data.ts` untouched) — `fixtureSha256` is
 unchanged from Round 3/4 and `candidate_manifest.json`'s hash fields were not re-edited this round.
 
+## Modified — PR #867 remediation round (E08-R13 and E08-R14; see REVIEW_RECORD.md "Round 6")
+
+```
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-validation.ts     — E08-R13: removed the match.slots.length > 0 condition from NO_EXACT_FORMATION_CONTEXT; requiredSlots.length === 0 is now the sole, unconditional trigger
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-proposal-panel.tsx — E08-R14: new FREE_SLOT_STATUS_EXPLANATION map (presentation-only); E08FreeSlotAssignments now reads it instead of the shared exact-slot PROTECTED_STATUS_EXPLANATION map for MANUAL_OVERRIDE_AUTHORISED
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/__tests__/e08-validation.test.ts — 6 new tests: E08-R13 describe block (R13.1–R13.6)
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/__tests__/e08-proposal-panel.test.tsx — updated the existing "valid FREE-slot" test to assert the new wording and the absence of the old one; added a new describe block proving exact-slot DEVELOPMENTAL-tier manual overrides keep their original ADR-0129 wording
+docs/ui-lab/gate-e-w7-candidates/REVIEW_RECORD.md               — appended "Round 6" section, including the brief's required fresh independent final review (previous rounds preserved verbatim)
+docs/ui-lab/gate-e-w7-candidates/BLOCKERS.md                    — review-round count updated to six
+docs/ui-lab/gate-e-w7-candidates/PROPOSAL_AND_VALIDATION_CONTRACT.md — documented the E08-R13 condition fix and the E08-R14 presentation-only wording split
+docs/ui-lab/gate-e-w7-candidates/CHANGED_FILES.md               — this section
+```
+
+No fixture source data changed in Round 6 (`e08-fixture-data.ts` untouched) — `fixtureSha256` is
+unchanged from Round 3/4/5 and `candidate_manifest.json`'s hash fields were not re-edited this
+round.
+
 ## Not touched
 
 No production Event, League, selection, AI, or position-domain source file was modified. No
