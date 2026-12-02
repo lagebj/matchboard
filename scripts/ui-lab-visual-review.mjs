@@ -1274,6 +1274,15 @@ const scenarios = [
   { slug: "gate-e-w5-e05-focus", route: "gate-e/e05-team-detail/focus" },
   { slug: "gate-e-w5-e05-movement", route: "gate-e/e05-team-detail/movement" },
   { slug: "gate-e-w5-e05-history", route: "gate-e/e05-team-detail/history" },
+  // Gate E W6 (register E06, "Settings and rules — Administrative workflow") — CANDIDATE, not
+  // approved. One shared fixture family (one organisation, two groups, three teams, four
+  // members, one ruleset, two rotation paths) across four real pages (Settings discovery, Rules
+  // valid, Rules edge states, Group access). Official visual review: desktop light + mobile
+  // dark. See docs/ui-lab/gate-e-w6-candidates/SOURCE_RECONCILIATION.md and WAVE_SCOPE.md.
+  { slug: "gate-e-w6-e06-settings", route: "gate-e/e06-administration/settings" },
+  { slug: "gate-e-w6-e06-rules-valid", route: "gate-e/e06-administration/rules-valid" },
+  { slug: "gate-e-w6-e06-rules-edge", route: "gate-e/e06-administration/rules-edge" },
+  { slug: "gate-e-w6-e06-group-access", route: "gate-e/e06-administration/group-access" },
 ];
 // ADR-0161: on-demand, bounded scenario selection. No flags (the script's original contract) still
 // captures every registered scenario above, unchanged — this only narrows the loop below when

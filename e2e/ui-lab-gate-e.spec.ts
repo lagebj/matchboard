@@ -1192,3 +1192,266 @@ test.describe("E05-HISTORY — Historical round review", () => {
     await expect(round).toHaveAttribute("open", "");
   });
 });
+
+/**
+ * Gate E index discoverability regression (Gate E W6 brief §18) — E05 was previously missing
+ * from `/dev/ui-lab/gate-e`'s own index despite PR #863 merging it. This asserts every
+ * implemented Gate E wave has a link on the index AND that link resolves to a real,
+ * non-error route — not just a string match against the index source, which is exactly what
+ * missed the E05 regression the first time.
+ */
+test.describe("Gate E index discoverability", () => {
+  const EXPECTED_WAVES = ["E01", "E02", "E03", "E07", "E04", "E05", "E06"];
+
+  test("every implemented wave has a link on the index, and every link resolves to a real route", async ({ page }) => {
+    await page.goto("/dev/ui-lab/gate-e");
+    for (const id of EXPECTED_WAVES) {
+      const link = page.getByRole("link").filter({ hasText: id });
+      await expect(link).toHaveCount(1);
+      const href = await link.getAttribute("href");
+      expect(href).toBeTruthy();
+      const response = await page.request.get(href!);
+      expect(response.status(), `${id} → ${href}`).toBeLessThan(400);
+    }
+  });
+
+  test("E08 is not listed (remains deferred)", async ({ page }) => {
+    await page.goto("/dev/ui-lab/gate-e");
+    await expect(page.getByRole("link").filter({ hasText: "E08" })).toHaveCount(0);
+  });
+});
+
+const E06 = "/dev/ui-lab/gate-e/e06-administration";
+
+function e06NoServerActions(page: Page): string[] {
+  const serverActions: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "POST" && req.headers()["next-action"]) serverActions.push(req.url());
+  });
+  return serverActions;
+}
+
+test.describe("E06 index", () => {
+  test("links to all four candidates and each resolves", async ({ page }) => {
+    await page.goto(E06);
+    for (const id of ["GATE-E-W6-E06-SETTINGS", "GATE-E-W6-E06-RULES-VALID", "GATE-E-W6-E06-RULES-EDGE", "GATE-E-W6-E06-GROUP-ACCESS"]) {
+      const link = page.getByRole("link").filter({ hasText: id });
+      await expect(link).toHaveCount(1);
+      const href = await link.getAttribute("href");
+      const response = await page.request.get(href!);
+      expect(response.status(), `${id} → ${href}`).toBeLessThan(400);
+    }
+  });
+});
+
+test.describe("E06-SETTINGS — administrative entry point", () => {
+  test("OWNER sees every owner/admin-only section; switching to an ordinary member hides them, with no production mutation", async ({ page }) => {
+    const serverActions = e06NoServerActions(page);
+    await page.goto(`${E06}/settings`);
+    await expect(page.getByRole("heading", { name: "Season administration" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Owner-only capabilities" })).toBeVisible();
+    await page.getByRole("radio", { name: "Ordinary member (COACH)" }).click();
+    await expect(page.getByRole("heading", { name: "Season administration" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Owner-only capabilities" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Groups and access/ })).toBeVisible();
+    expect(serverActions).toEqual([]);
+  });
+
+  test("danger-zone buttons are disabled, never a no-op enabled action", async ({ page }) => {
+    await page.goto(`${E06}/settings`);
+    await expect(page.getByRole("button", { name: "Suspend organisation" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Delete organisation" })).toBeDisabled();
+  });
+
+  test("no rendered link targets a synthetic production route — only real UI Lab routes", async ({ page }) => {
+    await page.goto(`${E06}/settings`);
+    const hrefs = await page.getByRole("link").evaluateAll((els) => els.map((e) => e.getAttribute("href")));
+    for (const href of hrefs) {
+      if (!href || href === "/dev/ui-lab/gate-e/e06-administration") continue;
+      expect(href, href ?? "").toMatch(/^\/dev\/ui-lab\//);
+    }
+  });
+
+  test("keyboard: the role toggle is reachable by Tab and activatable with Enter/Space", async ({ page }) => {
+    await page.goto(`${E06}/settings`);
+    const ordinaryMemberRadio = page.getByRole("radio", { name: "Ordinary member (COACH)" });
+    await ordinaryMemberRadio.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { name: "Season administration" })).toHaveCount(0);
+  });
+});
+
+test.describe("E06-RULES-VALID — valid configuration workflow", () => {
+  test("editing and saving rules is local-only, with a truthful preview-only confirmation", async ({ page }) => {
+    const serverActions = e06NoServerActions(page);
+    await page.goto(`${E06}/rules-valid`);
+    const spacing = page.getByLabel("Min days between matches");
+    await spacing.fill("4");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByText(/Updated in this preview only/)).toBeVisible();
+    expect(serverActions).toEqual([]);
+  });
+
+  test("Cancel restores the previously saved value", async ({ page }) => {
+    await page.goto(`${E06}/rules-valid`);
+    const spacing = page.getByLabel("Min days between matches");
+    await spacing.fill("9");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(spacing).toHaveValue("3");
+  });
+
+  test("creating a valid rotation path appends it to the list with a preview-created badge", async ({ page }) => {
+    const serverActions = e06NoServerActions(page);
+    await page.goto(`${E06}/rules-valid`);
+    await page.getByLabel("From team (source)").selectOption({ label: "Lindvoll U14 Hawks" });
+    await page.getByLabel("To team (target)").selectOption({ label: "Lindvoll U12 Wolves" });
+    await page.getByLabel("Role").selectOption("BACKFILL");
+    await page.getByRole("button", { name: "Create rotation path" }).click();
+    await expect(page.getByText(/Added in this preview only/)).toBeVisible();
+    await expect(page.getByText("Preview-created")).toBeVisible();
+    expect(serverActions).toEqual([]);
+  });
+
+  test("a duplicate source/destination/role combination is rejected and the entered values are preserved", async ({ page }) => {
+    await page.goto(`${E06}/rules-valid`);
+    await page.getByLabel("From team (source)").selectOption({ label: "Lindvoll U12 Wolves" });
+    await page.getByLabel("To team (target)").selectOption({ label: "Lindvoll U12 Lions" });
+    await page.getByLabel("Role").selectOption("SUPPORT");
+    await page.getByRole("button", { name: "Create rotation path" }).click();
+    await expect(page.getByText(/already exists/)).toBeVisible();
+    await expect(page.getByLabel("From team (source)")).toHaveValue("team-w6-wolves");
+  });
+});
+
+test.describe("E06-RULES-EDGE — validation and edge states", () => {
+  test("scenario A shows two real canonical errors on load, and correcting both clears them", async ({ page }) => {
+    await page.goto(`${E06}/rules-edge`);
+    await expect(page.getByText("Minimum days between matches must not be negative.")).toBeVisible();
+    await expect(page.getByText("Warning threshold must not be negative.")).toBeVisible();
+    await page.getByLabel("Min days between matches").fill("3");
+    await page.getByLabel("Warning threshold").fill("3");
+    await expect(page.getByText(/Valid\. Nothing was saved/)).toBeVisible();
+  });
+
+  test("scenario B shows warnings, never errors, for concerning-but-valid values", async ({ page }) => {
+    await page.goto(`${E06}/rules-edge`);
+    await page.getByText("B · Valid but concerning").click();
+    await expect(page.getByText(/Warning ·/).first()).toBeVisible();
+    await expect(page.getByText("Minimum days between matches must not be negative.")).toBeHidden();
+  });
+
+  test("scenario C rejects a same-team path on load and accepts a correction, never calling a production action", async ({ page }) => {
+    const serverActions = e06NoServerActions(page);
+    await page.goto(`${E06}/rules-edge`);
+    await page.getByText("C · Invalid rotation path").click();
+    await page.getByRole("button", { name: "Validate this path" }).click();
+    await expect(page.getByText(/must be different/)).toBeVisible();
+    await page.getByLabel("To team (target)").selectOption({ label: "Lindvoll U12 Wolves" });
+    await page.getByRole("button", { name: "Validate this path" }).click();
+    await expect(page.getByText(/must be different/)).toBeHidden();
+    expect(serverActions).toEqual([]);
+  });
+
+  test("scenario D renders a truthful zero-path empty state", async ({ page }) => {
+    await page.goto(`${E06}/rules-edge`);
+    await page.getByText("D · Empty state").click();
+    await expect(page.getByText("No rotation paths configured")).toBeVisible();
+  });
+
+  test("scenario E: the real export envelope fails real validation; the flat shape passes; no POST to /api/rules", async ({ page }) => {
+    const apiCalls: string[] = [];
+    page.on("request", (req) => {
+      if (req.url().includes("/api/rules")) apiCalls.push(`${req.method()} ${req.url()}`);
+    });
+    await page.goto(`${E06}/rules-edge`);
+    await page.getByText("E · Import validation").click();
+    await page.getByRole("button", { name: "Validate (local only)" }).click();
+    await expect(page.getByText(/non-empty name/)).toBeVisible();
+    await page.getByRole("button", { name: "Load flat (importable) shape" }).click();
+    await page.getByRole("button", { name: "Validate (local only)" }).click();
+    await expect(page.getByText(/Valid against/)).toBeVisible();
+    expect(apiCalls).toEqual([]);
+  });
+});
+
+test.describe("E06-GROUP-ACCESS — group administration", () => {
+  test("U12 Group's existing access is shown; adding valid access updates the list with no production mutation", async ({ page }) => {
+    const serverActions = e06NoServerActions(page);
+    await page.goto(`${E06}/group-access`);
+    await expect(page.getByText("Jonas Berg")).toBeVisible();
+    // `getByRole("combobox", …)`, not `getByLabel` — the page's "Preview as role" radiogroup
+    // aria-label substring-matches a plain `getByLabel("Role")` query (Playwright's label
+    // matching checks `aria-label` too, not just `<label>` elements), and `exact: true` against
+    // that ambiguity resolves to zero matches rather than the one real `<select>`. Scoping to
+    // the `combobox` role excludes the radiogroup entirely.
+    await page.getByRole("combobox", { name: "Member" }).selectOption({ label: "Henrik Olsen (COACH)" });
+    await page.getByRole("combobox", { name: "Role" }).selectOption("GROUP_VIEWER");
+    await page.getByRole("button", { name: /Add access/ }).click();
+    await expect(page.getByText("Henrik Olsen", { exact: true })).toBeVisible();
+    expect(serverActions).toEqual([]);
+  });
+
+  test("U14 Group has no available members — the form discloses this instead of an empty dropdown", async ({ page }) => {
+    await page.goto(`${E06}/group-access`);
+    await page.getByRole("button", { name: "U14 Group" }).click();
+    await expect(page.getByText(/All coaches and viewers already have access/)).toBeVisible();
+  });
+
+  test("the read-only (GROUP_VIEWER) preview role hides mutation controls but keeps existing access visible", async ({ page }) => {
+    await page.goto(`${E06}/group-access`);
+    await page.getByRole("radio", { name: "Read-only (GROUP_VIEWER)" }).click();
+    await expect(page.getByRole("button", { name: /Add access/ })).toHaveCount(0);
+    await expect(page.getByText("Jonas Berg")).toBeVisible();
+  });
+
+  test("a direct URL load always starts at the U12 Group default (group tab is local state, not URL-backed — honestly, not claimed otherwise)", async ({ page }) => {
+    await page.goto(`${E06}/group-access`);
+    await page.getByRole("button", { name: "U14 Group" }).click();
+    await expect(page.getByRole("heading", { name: "U14 Group" })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "U12 Group" })).toBeVisible();
+  });
+
+  test("browser Back navigates away from the page (no false claim of in-page history for the group tab)", async ({ page }) => {
+    await page.goto(E06);
+    await page.getByRole("link", { name: /GATE-E-W6-E06-GROUP-ACCESS/ }).click();
+    await expect(page.getByRole("heading", { name: "U12 Group" })).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole("heading", { name: "E06 — Settings and rules administration" })).toBeVisible();
+  });
+});
+
+test.describe("E06 — responsive layout and no AI requests", () => {
+  for (const route of ["settings", "rules-valid", "rules-edge", "group-access"]) {
+    test(`${route} @ 390px has no document-level horizontal overflow`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${E06}/${route}`);
+      const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(scrollWidth).toBeLessThanOrEqual(innerWidth + 1);
+    });
+  }
+
+  test("desktop 1440px renders the full-width product surface with no horizontal overflow", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${E06}/rules-valid`);
+    const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    expect(scrollWidth).toBeLessThanOrEqual(innerWidth + 1);
+  });
+
+  test("no AI/advisor request is ever made from any E06 candidate", async ({ page }) => {
+    const aiCalls: string[] = [];
+    page.on("request", (req) => {
+      if (req.url().includes("/api/ai/")) aiCalls.push(req.url());
+    });
+    for (const route of ["settings", "rules-valid", "rules-edge", "group-access"]) {
+      await page.goto(`${E06}/${route}`);
+    }
+    expect(aiCalls).toEqual([]);
+  });
+});

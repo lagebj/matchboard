@@ -1,0 +1,119 @@
+{
+  "programmeRevision": "0.169.24",
+  "baseCommitSha": "4293f7ffc5b5e1781ffdc7346d9991bc1698c5d0",
+  "authority": "UI_LAB_DESIGN_REFERENCE_ONLY — dev-only, production-disabled candidate presentation under src/app/dev/ui-lab/gate-e/e06-administration/. Not a production implementation, not an authorization, not a security proof. Scope and authority sources: docs/ui-lab/gate-e-w6-candidates/SOURCE_RECONCILIATION.md.",
+  "note": "Gate E W6 — E06 (Settings and rules administrative workflow, register row E06, 'Efficient density within same tokens, no false actions'). Four child candidates (settings, rules-valid, rules-edge, group-access) share one fixture family (one fictional organisation Lindvoll IF, two groups, three teams, four members, one canonical-default-adjacent ruleset, two rotation paths) and real routes (/dev/ui-lab/gate-e/e06-administration/settings|rules-valid|rules-edge|group-access). SETTINGS reproduces production's real Settings discovery architecture with a synthetic OWNER/ordinary-member role toggle; owner-only and admin-only sections hide correctly for an ordinary member, and the two danger-zone buttons render disabled rather than as no-ops. RULES-VALID runs the real, unmodified validateRuleConfig() against live local draft state for Save/Cancel, and reproduces createRotationPathAction()'s real required-field/distinct-team/duplicate-triple/canonical-role checks for local-only rotation-path creation. RULES-EDGE demonstrates five fixture-safe scenarios (invalid numeric rules, valid-but-concerning warnings, invalid rotation path, genuine empty state, and real import-validation against validateImportedRuleConfig()) and honestly discloses a real, confirmed production defect: GET /api/rules's export envelope cannot pass its own POST /api/rules's import validation at the root-field level, filed as GitHub issue #865, not fixed here. GROUP-ACCESS reproduces addGroupAccessAction()/removeGroupAccessAction() as local-only state using only the two canonical GroupAccessRole values, with a read-only GROUP_VIEWER preview that correctly keeps existing access visible while hiding mutation controls. No production Settings/Rules/Groups route, Server Action, or domain service was changed; canonical validator functions are imported and called, never modified. The Gate E index (src/app/dev/ui-lab/gate-e/page.tsx) was corrected to add the previously-missing E05 link (merged in PR #863 but never added to the index) alongside the new E06 link, with a Playwright discoverability regression covering every implemented wave. All four candidates are CANDIDATE, pending owner review — none approved, none merged, none self-approved. E08 remains deferred. One independent review pass found and fixed: a BLOCKING Playwright test-authoring hazard (a 'Role' label query substring-colliding with the role-preview toggle's aria-label, causing 30s timeouts instead of clean failures), a MAJOR test premise error (asserting browser Back would restore group-tab state that was never URL-backed), and two MINOR strict-mode text-matching collisions — see REVIEW_RECORD.md for the full findings and BLOCKERS.md for the filed production gap.",
+  "candidates": [
+    {
+      "scenarioId": "GATE-E-W6-E06-SETTINGS",
+      "status": "CANDIDATE",
+      "fixtureId": "gate-e-w6-e06-administration",
+      "fixtureVersion": 1,
+      "fixtureSha256": "3def45c40ea94b536d48ea875c461a29ffb7749c3e9a50df820b0bfce74f3494",
+      "componentOwners": [
+        "src/components/ui/surface.tsx",
+        "src/components/ui/section-header.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-fixture-types.ts",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-fixture-data.ts",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-page-shell.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-role-toggle.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/settings/e06-settings-view.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/settings/page.tsx"
+      ],
+      "lifecycle": "production",
+      "assistantCoachState": "NOT_APPLICABLE",
+      "requirementRefs": ["E06"],
+      "experienceContractRef": "docs/ui-lab/gate-e-w6-candidates/SCENARIO_REGISTER.md row GATE-E-W6-E06-SETTINGS",
+      "dataContractRef": "docs/ui-lab/gate-e-w6-candidates/DATA_TRUTH_AND_FIXTURES.md",
+      "baselineAssetRef": "NO_BASELINE_CAPABILITY for a rendered comparison — production Settings requires authentication and real organisation data; current behaviour is described from code in CURRENT_STATE_AUDIT.md and VISUAL_VS_CURRENT.md.",
+      "knownGaps": [
+        "Season administration, Advanced tools, AI Advisor, Machine principals are named, non-interactive references, not reproduced as working forms — out of this wave's register scope, disclosed in ADMIN_CAPABILITY_PRESERVATION.md."
+      ],
+      "approval": null
+    },
+    {
+      "scenarioId": "GATE-E-W6-E06-RULES-VALID",
+      "status": "CANDIDATE",
+      "fixtureId": "gate-e-w6-e06-administration",
+      "fixtureVersion": 1,
+      "fixtureSha256": "3def45c40ea94b536d48ea875c461a29ffb7749c3e9a50df820b0bfce74f3494",
+      "componentOwners": [
+        "src/lib/rules/validate-rules.ts",
+        "src/components/ui/surface.tsx",
+        "src/components/ui/section-header.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-fixture-types.ts",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-fixture-data.ts",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-page-shell.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/rules-valid/e06-rules-valid-view.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/rules-valid/page.tsx"
+      ],
+      "lifecycle": "production",
+      "assistantCoachState": "NOT_APPLICABLE",
+      "requirementRefs": ["E06"],
+      "experienceContractRef": "docs/ui-lab/gate-e-w6-candidates/SCENARIO_REGISTER.md row GATE-E-W6-E06-RULES-VALID",
+      "dataContractRef": "docs/ui-lab/gate-e-w6-candidates/DATA_TRUTH_AND_FIXTURES.md",
+      "baselineAssetRef": "NO_BASELINE_CAPABILITY for a rendered comparison — see CURRENT_STATE_AUDIT.md and VISUAL_VS_CURRENT.md.",
+      "knownGaps": [
+        "Team-existence and team-group-access server checks (db.team.findFirst, requireTeamGroupAccess) are not reproduced — they require real organisation data, not a synthetic fixture id."
+      ],
+      "approval": null
+    },
+    {
+      "scenarioId": "GATE-E-W6-E06-RULES-EDGE",
+      "status": "CANDIDATE",
+      "fixtureId": "gate-e-w6-e06-administration",
+      "fixtureVersion": 1,
+      "fixtureSha256": "3def45c40ea94b536d48ea875c461a29ffb7749c3e9a50df820b0bfce74f3494",
+      "componentOwners": [
+        "src/lib/rules/validate-rules.ts",
+        "src/components/ui/surface.tsx",
+        "src/components/ui/section-header.tsx",
+        "src/components/ui/tab-rail.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-fixture-types.ts",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-fixture-data.ts",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-page-shell.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/rules-edge/e06-rules-edge-view.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/rules-edge/page.tsx"
+      ],
+      "lifecycle": "production",
+      "assistantCoachState": "NOT_APPLICABLE",
+      "requirementRefs": ["E06"],
+      "experienceContractRef": "docs/ui-lab/gate-e-w6-candidates/SCENARIO_REGISTER.md row GATE-E-W6-E06-RULES-EDGE",
+      "dataContractRef": "docs/ui-lab/gate-e-w6-candidates/DATA_TRUTH_AND_FIXTURES.md",
+      "baselineAssetRef": "NO_BASELINE_CAPABILITY for a rendered comparison — see CURRENT_STATE_AUDIT.md and VISUAL_VS_CURRENT.md.",
+      "knownGaps": [
+        "BLK-E06-01 (GitHub issue #865): production's GET /api/rules export envelope fails production's own POST /api/rules import validation at the root-field level — not fixed in production here; this candidate's scenario E discloses the gap honestly using the real validator functions, never a fabricated success."
+      ],
+      "approval": null
+    },
+    {
+      "scenarioId": "GATE-E-W6-E06-GROUP-ACCESS",
+      "status": "CANDIDATE",
+      "fixtureId": "gate-e-w6-e06-administration",
+      "fixtureVersion": 1,
+      "fixtureSha256": "3def45c40ea94b536d48ea875c461a29ffb7749c3e9a50df820b0bfce74f3494",
+      "componentOwners": [
+        "src/components/ui/surface.tsx",
+        "src/components/ui/section-header.tsx",
+        "src/components/ui/tab-rail.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-fixture-types.ts",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-fixture-data.ts",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-page-shell.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/shared/e06-role-toggle.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/group-access/e06-group-access-view.tsx",
+        "src/app/dev/ui-lab/gate-e/e06-administration/group-access/page.tsx"
+      ],
+      "lifecycle": "production",
+      "assistantCoachState": "NOT_APPLICABLE",
+      "requirementRefs": ["E06"],
+      "experienceContractRef": "docs/ui-lab/gate-e-w6-candidates/SCENARIO_REGISTER.md row GATE-E-W6-E06-GROUP-ACCESS",
+      "dataContractRef": "docs/ui-lab/gate-e-w6-candidates/DATA_TRUTH_AND_FIXTURES.md",
+      "baselineAssetRef": "NO_BASELINE_CAPABILITY for a rendered comparison — see CURRENT_STATE_AUDIT.md and VISUAL_VS_CURRENT.md.",
+      "knownGaps": [
+        "Group creation, details editing, player-group membership, movement paths, and deactivation are named, non-interactive references, not reproduced as working controls — out of this wave's register scope, disclosed in ADMIN_CAPABILITY_PRESERVATION.md.",
+        "The group tab is local React state, not URL-backed — it does not survive a reload or browser Back, disclosed explicitly rather than claimed as full navigation persistence."
+      ],
+      "approval": null
+    }
+  ]
+}
