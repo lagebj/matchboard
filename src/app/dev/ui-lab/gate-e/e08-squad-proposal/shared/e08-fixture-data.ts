@@ -35,7 +35,7 @@ export const TEAM_T1_REF = "Nordlia IF 1"; // the core/first team most non-T2 pl
 export const TEAM_T2_REF = "Nordlia IF 2"; // this fixture family's target team
 export const EVENT_SQUAD_REF = "ES1"; // Høstcup A
 
-// ── Roster ──────────────────────────────────────────────────────────
+// ── Squad ───────────────────────────────────────────────────────────
 
 export const PARTICIPANTS: FixtureParticipant[] = [
   { ref: "P01", displayName: "Ida Fossum", kind: "PLAYER", primaryPosition: "GK", coreTeamRef: TEAM_T2_REF, availableForMatch: true, eventMembership: "SQUAD" },

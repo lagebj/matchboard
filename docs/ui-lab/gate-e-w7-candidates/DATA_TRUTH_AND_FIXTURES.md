@@ -22,7 +22,7 @@ LW `(0,0)`, ST/CF `(2,0)`, RW `(4,0)` — every cell read directly from `GRID_TA
 with every `roleType` set to `FREE` — a genuine absence of exact geometry, used only by the
 `no-formation-context` invalid scenario.
 
-## Roster (`P01`–`P16`)
+## Squad (`P01`–`P16`)
 
 | Ref | Name | Primary | Secondary | Best side | Core team | Event membership | Purpose |
 |---|---|---|---|---|---|---|---|

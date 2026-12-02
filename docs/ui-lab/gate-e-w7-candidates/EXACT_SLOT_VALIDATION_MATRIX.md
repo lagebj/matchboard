@@ -14,7 +14,7 @@ and are imported, never copied, from `src/domain/positions/`.
 
 | Required proof (sections 6/20) | Evidence |
 |---|---|
-| Canonical 24-code vocabulary, unsided source-role support | Roster covers `GK`, `CB`, `CM`, `W`, `LW`, `RW`, `ST`, same-side `RB`, a secondary-position candidate (`P09`), an unsupported string (`P11`) — see `DATA_TRUTH_AND_FIXTURES.md`. |
+| Canonical 24-code vocabulary, unsided source-role support | The fixture squad covers `GK`, `CB`, `CM`, `W`, `LW`, `RW`, `ST`, same-side `RB`, a secondary-position candidate (`P09`), an unsupported string (`P11`) — see `DATA_TRUTH_AND_FIXTURES.md`. |
 | `CM` never gains automatic winger eligibility | `e08-validation.test.ts` "CM-only suitability never becomes automatic winger eligibility"; `below-threshold-winger` invalid scenario. |
 | `DEVELOPMENTAL`/`UNSUPPORTED` never automatically eligible | Same test; "an unsupported/unknown declared position never becomes automatically eligible for any exact slot" (`P11`, all six target roles). |
 | `FREE` never an automatic target | `no-formation-context` invalid scenario (`NO_EXACT_CONTEXT_SLOTS`); `NO_EXACT_FORMATION_CONTEXT` blocking issue. |

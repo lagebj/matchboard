@@ -91,7 +91,7 @@ export function E08ProposedChanges({ match, proposal, outcome }: { match: Fixtur
         {proposal.intentions.map((intention, index) => {
           const participant = participants.get(intention.playerRef);
           const rejected = outcome.rejectedIntentions.find((r) => r.playerRef === intention.playerRef);
-          const benched = outcome.benchedProposedPlayerRefs.includes(intention.playerRef);
+          const notSelectedThisRound = outcome.benchedProposedPlayerRefs.includes(intention.playerRef);
           return (
             <li key={`${intention.playerRef}-${index}`} className="rounded-lg border border-[var(--border-soft)] px-3 py-2 text-[13px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -106,7 +106,7 @@ export function E08ProposedChanges({ match, proposal, outcome }: { match: Fixtur
                   Not considered: {rejected.reason}
                 </p>
               )}
-              {benched && !rejected && (
+              {notSelectedThisRound && !rejected && (
                 <p className="mt-1 text-[12px] text-[var(--warning)]">
                   Eligible, but not automatically assigned to any slot in this resolution.
                 </p>
