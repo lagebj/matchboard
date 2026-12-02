@@ -42,6 +42,20 @@ function fnv1a(input: string): string {
   return (hash >>> 0).toString(36);
 }
 
+/** PR #867 remediation (E08-R7/R8/R9/R10) — used to index the complete existing-assignment graph
+ * both by slot id and by player ref; deterministic (insertion order), never relies on "first
+ * match wins" as a conflict-resolution policy. */
+function groupBy<T>(items: T[], keyOf: (item: T) => string): Map<string, T[]> {
+  const map = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const bucket = map.get(key);
+    if (bucket) bucket.push(item);
+    else map.set(key, [item]);
+  }
+  return map;
+}
+
 /** Deterministic hash over every raw fact that materially affects validation outcome. Changing
  * any of these must change the fingerprint (section 16) — recomputed independently in tests.
  *
@@ -295,6 +309,93 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
     blockingIssues.push({ code: "PLANNING_BOUNDARY_CLOSED", message: match.editableReason ?? "Planning is closed for this match.", blocking: true });
   }
 
+  // ── Assignment-graph integrity (PR #867 remediation, E08-R7/R8/R9/R10) ──────────────────
+  //
+  // The complete existing-assignment graph — protected AND unprotected together — is its own
+  // integrity boundary, validated once here before any matching pool is built. Preservation
+  // (an assignment is never automatically reassigned) and validation (it is safe to treat as
+  // real) are independent concerns: an invalid graph must never silently become valid through
+  // matching, and a malformed record must never reach the canonical matcher at all.
+  const knownSlotIds = new Set(match.slots.map((s) => s.slotId));
+  const assignmentsBySlotId = groupBy(match.existingAssignments, (a) => a.slotId);
+  const assignmentsByPlayerRef = groupBy(match.existingAssignments, (a) => a.playerRef);
+
+  // E08-R8 (BLOCKING) + unknown-slot integrity: an existing assignment naming a slot id that is
+  // not part of this match's formation is never silently ignored, and a slot claimed by more
+  // than one existing assignment (protected+protected, protected+unprotected, or
+  // unprotected+unprotected — `.find()` picking "the first one" is never a conflict-resolution
+  // policy) always raises its own blocking issue, distinct from the existing per-player
+  // `DUPLICATE_PROTECTED_ASSIGNMENT` check below (that one is player-keyed; two DIFFERENT
+  // protected players claiming the SAME slot was previously undetected entirely).
+  const conflictedSlotIds = new Set<string>();
+  for (const [slotId, assignments] of assignmentsBySlotId) {
+    if (!knownSlotIds.has(slotId)) {
+      for (const a of assignments) {
+        blockingIssues.push({
+          code: "UNKNOWN_EXISTING_ASSIGNMENT_SLOT",
+          message: `An existing assignment for ${a.playerRef} references ${slotId}, which is not a slot in this match's formation.`,
+          slotId,
+          playerRef: a.playerRef,
+          blocking: true,
+        });
+      }
+      continue;
+    }
+    if (assignments.length > 1) {
+      conflictedSlotIds.add(slotId);
+      blockingIssues.push({
+        code: "DUPLICATE_EXISTING_SLOT_ASSIGNMENT",
+        message: `Slot ${slotId} has more than one existing assignment (${assignments.map((a) => a.playerRef).join(", ")}).`,
+        slotId,
+        blocking: true,
+      });
+    }
+  }
+
+  // E08-R9 (MAJOR): an existing UNPROTECTED assignment referencing an unknown participant must
+  // never reach the matching pool, and must never throw — it must produce a controlled blocking
+  // issue instead. (An unknown participant on a PROTECTED assignment is already handled by
+  // `validateProtectedAssignment()`'s own `UNKNOWN_PROTECTED_PLAYER` check below — skipped here
+  // to avoid reporting the same unknown reference twice.)
+  const unknownExistingAssignmentPlayerRefs = new Set<string>();
+  for (const [playerRef, assignments] of assignmentsByPlayerRef) {
+    if (participantByRef.has(playerRef)) continue;
+    const unprotected = assignments.filter((a) => !a.protected);
+    if (unprotected.length === 0) continue; // all-protected: validateProtectedAssignment() reports this
+    unknownExistingAssignmentPlayerRefs.add(playerRef);
+    for (const a of unprotected) {
+      blockingIssues.push({
+        code: "UNKNOWN_EXISTING_ASSIGNMENT_PLAYER",
+        message: `The existing assignment for ${a.slotId} references an unknown player (${playerRef}).`,
+        slotId: a.slotId,
+        playerRef,
+        blocking: true,
+      });
+    }
+  }
+
+  // E08-R7 (BLOCKING): a player already protected into one slot must never ALSO be reachable
+  // through an unprotected existing assignment (or any other duplicate-ownership combination) —
+  // one player occupies at most one match slot, full stop. Pure protected+protected duplication
+  // keeps its existing, already-tested `DUPLICATE_PROTECTED_ASSIGNMENT` code (via
+  // `duplicateProtectedPlayerRefs`, consumed by `validateProtectedAssignment()` below); this
+  // covers every combination that check does not (protected+unprotected, unprotected+unprotected)
+  // so no equivalent duplicate-ownership case is left undetected.
+  const crossCategoryDuplicatePlayerRefs = new Set<string>();
+  for (const [playerRef, assignments] of assignmentsByPlayerRef) {
+    if (assignments.length < 2) continue;
+    if (unknownExistingAssignmentPlayerRefs.has(playerRef)) continue; // already reported above
+    if (assignments.every((a) => a.protected)) continue; // validateProtectedAssignment() reports this
+    crossCategoryDuplicatePlayerRefs.add(playerRef);
+    const participant = participantByRef.get(playerRef);
+    blockingIssues.push({
+      code: "DUPLICATE_EXISTING_PLAYER_ASSIGNMENT",
+      message: `${participant?.displayName ?? playerRef} holds more than one existing assignment (${assignments.map((a) => a.slotId).join(", ")}).`,
+      playerRef,
+      blocking: true,
+    });
+  }
+
   // ── L1: proposal structure ────────────────────────────────────────
   //
   // PR #867 remediation (E08-R2): every structural rejection below now ALSO pushes a blocking
@@ -358,11 +459,36 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
     }
 
     if (intention.requestedAction === "ALTERNATIVE_TO") {
+      // PR #867 remediation (E08-R10): every `ALTERNATIVE_TO` target is now resolved against the
+      // actual existing-assignment graph (`assignmentsByPlayerRef`, built above) — a nonexistent,
+      // self-referential, unknown, or ambiguous target was previously accepted as "just an
+      // ordinary alternative" the moment it wasn't a *protected* assignment. A proposal must
+      // never be able to claim it replaces a player who isn't actually assigned.
       if (!intention.alternativeToPlayerRef) {
         rejectedIntentions.push({ playerRef: intention.playerRef, reason: "Missing required alternative reference." });
         blockingIssues.push({
           code: "MISSING_ALTERNATIVE_REFERENCE",
           message: `${intention.playerRef}'s alternative proposal does not name which existing assignment it replaces.`,
+          playerRef: intention.playerRef,
+          blocking: true,
+        });
+        return false;
+      }
+      if (intention.alternativeToPlayerRef === intention.playerRef) {
+        rejectedIntentions.push({ playerRef: intention.playerRef, reason: "Self-replacement is not a valid alternative." });
+        blockingIssues.push({
+          code: "SELF_REPLACEMENT",
+          message: `${intention.playerRef} cannot be proposed as an alternative to themselves.`,
+          playerRef: intention.playerRef,
+          blocking: true,
+        });
+        return false;
+      }
+      if (!participantByRef.has(intention.alternativeToPlayerRef)) {
+        rejectedIntentions.push({ playerRef: intention.playerRef, reason: "Unknown alternative target." });
+        blockingIssues.push({
+          code: "UNKNOWN_ALTERNATIVE_TARGET",
+          message: `${intention.playerRef}'s alternative target (${intention.alternativeToPlayerRef}) is not a known participant for this match.`,
           playerRef: intention.playerRef,
           blocking: true,
         });
@@ -378,8 +504,32 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
         rejectedIntentions.push({ playerRef: intention.playerRef, reason: "Targets a protected assignment." });
         return false;
       }
-      // ALTERNATIVE_TO naming a non-protected / non-existent assignment is not a violation —
-      // it is just an ordinary alternative for an open slot once resolved below.
+      const targetAssignments = assignmentsByPlayerRef.get(intention.alternativeToPlayerRef) ?? [];
+      if (targetAssignments.length === 0) {
+        rejectedIntentions.push({ playerRef: intention.playerRef, reason: "Alternative target is not currently assigned." });
+        blockingIssues.push({
+          code: "ALTERNATIVE_TARGET_NOT_ASSIGNED",
+          message: `${intention.playerRef}'s alternative target (${intention.alternativeToPlayerRef}) does not hold an existing assignment in this match.`,
+          playerRef: intention.playerRef,
+          blocking: true,
+        });
+        return false;
+      }
+      if (targetAssignments.length > 1) {
+        // Already reached here only because the target has no PROTECTED assignment (the gate
+        // above would have caught that), so every remaining assignment is unprotected — this is
+        // exactly the ambiguous-ownership case the graph-level duplicate check already reports
+        // independently; reject the alternative itself without re-reporting the same fact.
+        rejectedIntentions.push({ playerRef: intention.playerRef, reason: "Alternative target is ambiguous." });
+        blockingIssues.push({
+          code: "AMBIGUOUS_ALTERNATIVE_TARGET",
+          message: `${intention.playerRef}'s alternative target (${intention.alternativeToPlayerRef}) holds more than one existing assignment.`,
+          playerRef: intention.playerRef,
+          blocking: true,
+        });
+        return false;
+      }
+      // Exactly one real, unprotected, unambiguous existing assignment — a legitimate target.
     }
 
     if (!intention.evidenceRef && !intention.rationale) {
@@ -465,14 +615,29 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
     blockingIssues.push({ code: "NO_EXACT_FORMATION_CONTEXT", message: "This match's formation carries no derivable exact slot geometry — automatic validation cannot proceed.", blocking: true });
   }
 
+  // PR #867 remediation (E08-R8): a slot with conflicting existing-assignment ownership is
+  // excluded from automatic matching too — the matcher must never silently "resolve" a slot
+  // whose real existing ownership is itself unverified.
   const openRequiredSlots: SafeMatchSlot[] = requiredSlots
     .filter((s) => !protectedAssignments.some((a) => a.slotId === s.slotId))
+    .filter((s) => !conflictedSlotIds.has(s.slotId))
     .map((s) => ({ slotId: s.slotId, targetRole: s.targetRole }));
 
+  // PR #867 remediation (E08-R7/E08-R9): never reintroduce a protected player through an
+  // unprotected existing assignment, never admit an unverified (unknown-participant) or
+  // duplicate-owned existing assignee — only a fully verified unprotected assignee may ever
+  // reach the canonical matcher.
   const poolRefs = new Set<string>([
     ...[...eligiblePlayerRefs].filter((ref) => !protectedPlayerRefs.has(ref)),
     ...match.existingAssignments
-      .filter((a) => !a.protected && !ineligibleExistingAssigneeRefs.has(a.playerRef))
+      .filter(
+        (a) =>
+          !a.protected &&
+          !protectedPlayerRefs.has(a.playerRef) &&
+          !ineligibleExistingAssigneeRefs.has(a.playerRef) &&
+          !unknownExistingAssignmentPlayerRefs.has(a.playerRef) &&
+          !crossCategoryDuplicatePlayerRefs.has(a.playerRef),
+      )
       .map((a) => a.playerRef),
   ]);
   const candidates: SafeMatchCandidate[] = [...poolRefs].map((ref) => ({

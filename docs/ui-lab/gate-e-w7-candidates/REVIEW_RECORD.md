@@ -292,3 +292,127 @@ changes each actually change the hash.
 
 No BLOCKING or MAJOR finding remains open as of commit `93938df3bec7296b03e5d7f896a8f48f71b06e80`'s
 remediation.
+
+## Round 4 — assignment-graph integrity: E08-R7 through E08-R10
+
+A further fresh-context independent source review of the Round-3 HEAD (`6fb0b268a`, which had CI,
+Security, the production build, and all 160 Gate E browser tests already green) found four further
+findings. Their common cause: the validator treated "protected" and "unprotected" existing
+assignments as two separate worlds, each with its own partial uniqueness/referential-integrity
+checks, rather than one shared assignment graph with one consistent integrity contract.
+
+### E08-R7 — BLOCKING, fixed: a protected player could re-enter the pool through an unprotected
+assignment
+
+`poolRefs`'s construction excluded `protectedPlayerRefs` from the *newly-proposed-intentions* half
+of its union, but not from the *existing-assignments* half — a player already protected into one
+slot could still be reintroduced into automatic matching through an unprotected existing
+assignment of the same player. Reproduced directly: in `buildExistingSquadScenario("LEAGUE")`
+(`P12` protected at `slot-cb`), re-pointing the unprotected `slot-cm` assignment's `playerRef` to
+`P12` let `P12` re-enter `poolRefs` with no blocking issue at all.
+
+**Fix:** every player appearing in more than one existing assignment, where not all of those
+assignments are protected, now raises `DUPLICATE_EXISTING_PLAYER_ASSIGNMENT` and is excluded from
+`poolRefs` via the new `crossCategoryDuplicatePlayerRefs` set (alongside `protectedPlayerRefs`,
+which the existing-assignments half of `poolRefs` now also explicitly excludes). Pure
+protected+protected duplication keeps its own, already-existing, already-tested
+`DUPLICATE_PROTECTED_ASSIGNMENT` code unchanged — the new check explicitly skips any player whose
+duplicate assignments are *all* protected, so the same fact is never reported under two codes.
+Four regression tests added (`E08-R7` describe block).
+
+### E08-R8 — BLOCKING, fixed: duplicate slot ownership went undetected
+
+The per-slot result-building loop used `protectedAssignments.find((a) => a.slotId === slot.slotId)`
+— if two *different* protected players both claimed the same slot, `.find()` silently returned
+only the first, and the second simply never appeared in validation at all (only in the unfiltered
+`preservedAssignments` list). No check of any kind existed for duplicate *slot* ownership —
+only the existing, unrelated, player-keyed `DUPLICATE_PROTECTED_ASSIGNMENT` check. Reproduced
+directly: adding a second protected assignment (`P02`) at `slot-gk` (already protected to `P01`)
+produced no blocking issue at all.
+
+**Fix:** every formation slot claimed by more than one existing assignment — protected+protected,
+protected+unprotected, or unprotected+unprotected — now raises `DUPLICATE_EXISTING_SLOT_ASSIGNMENT`
+naming the slot and every conflicting player. The conflicted slot is also excluded from
+`openRequiredSlots`, so the canonical matcher can never silently "resolve" a slot whose real
+existing ownership is itself unverified. A separate, new check also catches an existing assignment
+naming a slot id that isn't part of the match's real formation at all
+(`UNKNOWN_EXISTING_ASSIGNMENT_SLOT`) — previously silently ignored, with no equivalent check
+existing before. Five regression tests added (`E08-R8` describe block).
+
+### E08-R9 — MAJOR, fixed: an unknown unprotected assignment reference could reach the matcher
+
+The pre-existing unprotected-assignee eligibility loop had `if (!participant) continue;` — a
+silent skip with no issue raised. The unverified reference could still pass every subsequent
+filter and reach `declaredPositionsOf(participantByRef.get(ref)!)` in candidate construction — a
+real `undefined!` runtime-exception risk, not merely a theoretical one, since nothing upstream of
+that line actually guaranteed the reference resolved.
+
+**Fix:** a new graph-level check (`unknownExistingAssignmentPlayerRefs`) identifies every
+unprotected existing assignment referencing an unknown participant, raises
+`UNKNOWN_EXISTING_ASSIGNMENT_PLAYER`, and excludes the reference from `poolRefs`. (A protected
+assignment with the same problem keeps its own, already-existing `UNKNOWN_PROTECTED_PLAYER` code
+— the new check explicitly skips players whose only assignments are protected, to avoid a double
+report.) After this fix, every path that can add a ref to `poolRefs` is provably gated by a known-
+participant check, so the later non-null assertion is never actually unsafe. Four regression
+tests added (`E08-R9` describe block), including two using
+`expect(() => validateSquadProposal(...)).not.toThrow()` directly, not merely inferring safety
+from the absence of an exception.
+
+### E08-R10 — MAJOR, fixed: `ALTERNATIVE_TO` accepted a target with no real existing assignment
+
+The `ALTERNATIVE_TO` check only verified that `alternativeToPlayerRef` was present and did not
+name a *protected* assignment — a target that was a real, known player with no existing assignment
+at all (or a self-referential, unknown, or ambiguous one) was accepted as "just an ordinary
+alternative" the moment it passed the protected check.
+
+**Fix:** every `ALTERNATIVE_TO` target is now resolved against the real existing-assignment graph,
+in order: missing reference (`MISSING_ALTERNATIVE_REFERENCE`, unchanged), self-replacement
+(`SELF_REPLACEMENT` — the target equals the proposer), unknown target participant
+(`UNKNOWN_ALTERNATIVE_TARGET`), a protected target (`PROTECTED_ASSIGNMENT_VIOLATION`, unchanged),
+no existing assignment at all (`ALTERNATIVE_TARGET_NOT_ASSIGNED`), or more than one existing
+(necessarily unprotected, by this point in the checks) assignment (`AMBIGUOUS_ALTERNATIVE_TARGET`
+— the graph-level `DUPLICATE_EXISTING_PLAYER_ASSIGNMENT` check already reports the underlying
+duplicate independently; this rejects the alternative itself without arbitrarily picking one of
+the ambiguous assignments). A replacement player's own eligibility and suitability are unaffected
+— `ALTERNATIVE_TO` never bypassed L2/L3/L4 and still does not. Eight regression tests added
+(`E08-R10` describe block).
+
+### Shared fix (section 8): one assignment-graph validation stage, not four patches
+
+All four findings are fixed by one shared stage, added once near the top of
+`validateSquadProposal()`, before L1: `knownSlotIds`, `assignmentsBySlotId`, and
+`assignmentsByPlayerRef` (built once via a new `groupBy()` helper, never relying on insertion
+order or "first match" as a conflict-resolution policy) are computed from the complete
+`match.existingAssignments` array, and every one of the checks above reads from these same three
+structures. `ALTERNATIVE_TO` resolution (E08-R10) reuses `assignmentsByPlayerRef` directly rather
+than introducing a second, competing notion of "is this player assigned."
+
+A fourth new describe block, "assignment-graph invariants," explicitly re-proves the five
+invariants section 8/10 calls out (player uniqueness, slot uniqueness, player referential
+integrity, slot referential integrity, alternative-target resolution) across protected and
+unprotected combinations together in the same tests, rather than treating them as separate worlds.
+
+### Verification after Round 4's fixes
+
+- `npx vitest run .../e08-validation.test.ts .../e08-fixture-data.test.ts` — 117/117 passed (92
+  before this round + 25 new: 4 for E08-R7, 5 for E08-R8, 4 for E08-R9, 8 for E08-R10, plus 4
+  cross-cutting invariant tests).
+- `npx vitest run src/app/dev/ui-lab/gate-e/e08-squad-proposal/ --config
+  vitest.config.components.ts` — 17/17 passed, unchanged (no UI-visible fields needed — every new
+  blocking-issue code already renders through the existing, generic `E08IssueList`).
+- `NODE_OPTIONS=--max-old-space-size=6144 npx tsc --noEmit` — clean, zero errors.
+- `npm run lint` — 0 errors, same 3 pre-existing unrelated warnings as prior rounds.
+- `npm test` (full project) — 646 node test files / 7112 tests passed; 221 component test files /
+  1441 tests passed (up from 7087/1441).
+- `npm run validate -- --fast` — all 13 steps passed.
+- Real local dev server + `npx playwright test e2e/ui-lab-gate-e.spec.ts --project=ui-lab-gate-e`:
+  full Gate E suite, 159 passed / 1 failed — the failure is the same pre-existing, independently
+  reproduced, unrelated E02 "version staleness" link failure disclosed in `BLOCKERS.md` since
+  Round 2; all 18 E08 tests pass, unchanged.
+- No fixture source data changed this round (`e08-fixture-data.ts` is untouched — confirmed by
+  diff), so `fixtureSha256` is unchanged from Round 3's value.
+- Diff scope independently re-verified: `git diff --name-only` against this PR's base is 100%
+  confined to `src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-validation.ts` and
+  `src/app/dev/ui-lab/gate-e/e08-squad-proposal/__tests__/e08-validation.test.ts` for this round.
+
+No BLOCKING or MAJOR finding remains open as of this round's commit.

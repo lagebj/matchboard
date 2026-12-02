@@ -14,7 +14,20 @@ import {
   withMatch,
   withParticipantPatch,
 } from "../shared/e08-fixture-data";
-import type { FixtureParticipant } from "../shared/e08-fixture-types";
+import type { FixtureMatchContext, FixtureParticipant, SquadProposalPayload } from "../shared/e08-fixture-types";
+
+/** Minimal, deterministic, always-current proposal for tests that only care about the
+ * existing-assignment graph itself, not any particular set of proposed intentions. */
+function emptyProposal(match: FixtureMatchContext, idSuffix: string): SquadProposalPayload {
+  return {
+    proposalId: `prop-${idSuffix}`,
+    matchRef: match.matchRef,
+    generatedAtUtc: "2026-11-30T10:00:00.000Z",
+    inputFingerprint: computeFixtureFingerprint(match),
+    sourceClass: "SIMULATED_STRUCTURED_OUTPUT",
+    intentions: [],
+  };
+}
 
 describe("Gate E W7 (E08) — structured squad proposal validator", () => {
   it("accepts a fully eligible, fully covered League proposal as VALID_ALTERNATIVE", () => {
@@ -733,6 +746,329 @@ describe("Gate E W7 (E08) — structured squad proposal validator", () => {
 
       const staleMatch = withParticipantPatch(match, "P08", { availableForMatch: false });
       expect(validateSquadProposal(staleMatch, proposal).disposition).toBe("STALE");
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────
+  // PR #867 remediation, Round 4 — E08-R7 through E08-R10 (assignment-graph integrity).
+  // Core invariant: the complete existing-assignment graph is validated once, before matching —
+  // player uniqueness, slot uniqueness, and referential integrity apply identically across
+  // every protected/unprotected combination.
+  // ───────────────────────────────────────────────────────────────────
+
+  describe("E08-R7: player uniqueness across protected and unprotected assignments", () => {
+    it("R7.1: a player already protected into one slot cannot also be reintroduced through an unprotected assignment", () => {
+      const { match } = buildExistingSquadScenario("LEAGUE"); // P12 protected@slot-cb, P04 unprotected@slot-cm
+      const duplicated = withMatch(match, {
+        existingAssignments: match.existingAssignments.map((a) => (a.slotId === "slot-cm" ? { ...a, playerRef: "P12" } : a)),
+      });
+      const { additionProposal } = buildExistingSquadScenario("LEAGUE");
+      const restaledProposal = { ...additionProposal, inputFingerprint: computeFixtureFingerprint(duplicated) };
+      const outcome = validateSquadProposal(duplicated, restaledProposal);
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+      expect(outcome.blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_PLAYER_ASSIGNMENT" && i.playerRef === "P12")).toBe(true);
+      // The protected assignment remains preserved and visible, not silently repaired.
+      expect(outcome.preservedAssignments.some((a) => a.playerRef === "P12" && a.slotId === "slot-cb")).toBe(true);
+      // P12 is never counted twice in the resolved result.
+      expect(outcome.slotResults.filter((s) => s.resolvedPlayerRef === "P12").length).toBeLessThanOrEqual(1);
+    });
+
+    it("R7.2: two unprotected assignments for the same player are detected", () => {
+      const base = buildBaseLeagueMatch();
+      const duplicated = withMatch(base, {
+        existingAssignments: [
+          ...base.existingAssignments,
+          { slotId: "slot-cb", playerRef: "P02", protected: false, source: "AUTO" as const },
+          { slotId: "slot-cm", playerRef: "P02", protected: false, source: "AUTO" as const },
+        ],
+      });
+      const outcome = validateSquadProposal(duplicated, emptyProposal(duplicated, "r7-2"));
+      expect(outcome.blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_PLAYER_ASSIGNMENT" && i.playerRef === "P02")).toBe(true);
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+      expect(outcome.slotResults.filter((s) => s.resolvedPlayerRef === "P02").length).toBeLessThanOrEqual(1);
+    });
+
+    it("R7.3 (regression): two protected assignments for the same player still report only DUPLICATE_PROTECTED_ASSIGNMENT, not a duplicate cross-category report", () => {
+      const { match, proposal } = buildValidLeagueProposal();
+      const changedMatch = withMatch(match, {
+        existingAssignments: [...match.existingAssignments, { slotId: "slot-cb", playerRef: "P01", protected: true, source: "MANUAL" as const }],
+      });
+      const restaledProposal = { ...proposal, inputFingerprint: computeFixtureFingerprint(changedMatch) };
+      const outcome = validateSquadProposal(changedMatch, restaledProposal);
+      expect(outcome.blockingIssues.some((i) => i.code === "DUPLICATE_PROTECTED_ASSIGNMENT")).toBe(true);
+      expect(outcome.blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_PLAYER_ASSIGNMENT")).toBe(false);
+    });
+
+    it("R7.4: a valid existing squad with no duplicate ownership remains VALID_ALTERNATIVE", () => {
+      const { match, additionProposal } = buildExistingSquadScenario("LEAGUE");
+      expect(validateSquadProposal(match, additionProposal).disposition).toBe("VALID_ALTERNATIVE");
+    });
+  });
+
+  describe("E08-R8: slot uniqueness across protected and unprotected assignments", () => {
+    it("R8.1: two different protected players claiming the same slot are both detected, never resolved by '.find() picks the first'", () => {
+      const { match, proposal } = buildValidLeagueProposal();
+      const changedMatch = withMatch(match, {
+        existingAssignments: [...match.existingAssignments, { slotId: "slot-gk", playerRef: "P02", protected: true, source: "MANUAL" as const }],
+      });
+      const restaledProposal = { ...proposal, inputFingerprint: computeFixtureFingerprint(changedMatch) };
+      const outcome = validateSquadProposal(changedMatch, restaledProposal);
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+      expect(outcome.blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_SLOT_ASSIGNMENT" && i.slotId === "slot-gk")).toBe(true);
+      expect(outcome.preservedAssignments.filter((a) => a.slotId === "slot-gk").length).toBe(2);
+    });
+
+    it("R8.2: a protected and an unprotected assignment claiming the same slot are both detected", () => {
+      const match = buildBaseLeagueMatch();
+      const changedMatch = withMatch(match, {
+        existingAssignments: [...match.existingAssignments, { slotId: "slot-gk", playerRef: "P02", protected: false, source: "AUTO" as const }],
+      });
+      const outcome = validateSquadProposal(changedMatch, emptyProposal(changedMatch, "r8-2"));
+      expect(outcome.blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_SLOT_ASSIGNMENT" && i.slotId === "slot-gk")).toBe(true);
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+    });
+
+    it("R8.3: two unprotected assignments claiming the same slot are detected, and neither is silently chosen as the automatic winner", () => {
+      const match = buildBaseLeagueMatch();
+      const changedMatch = withMatch(match, {
+        existingAssignments: [
+          ...match.existingAssignments,
+          { slotId: "slot-cm", playerRef: "P02", protected: false, source: "AUTO" as const },
+          { slotId: "slot-cm", playerRef: "P10", protected: false, source: "AUTO" as const },
+        ],
+      });
+      const outcome = validateSquadProposal(changedMatch, emptyProposal(changedMatch, "r8-3"));
+      expect(outcome.blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_SLOT_ASSIGNMENT" && i.slotId === "slot-cm")).toBe(true);
+      const cmSlot = outcome.slotResults.find((s) => s.slotId === "slot-cm");
+      expect(cmSlot?.resolvedPlayerRef).toBeNull();
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+    });
+
+    it("R8.4: an existing assignment referencing an unknown slot is rejected, never silently ignored", () => {
+      const match = buildBaseLeagueMatch();
+      const changedMatch = withMatch(match, {
+        existingAssignments: [...match.existingAssignments, { slotId: "slot-nonexistent", playerRef: "P02", protected: false, source: "AUTO" as const }],
+      });
+      const outcome = validateSquadProposal(changedMatch, emptyProposal(changedMatch, "r8-4"));
+      expect(outcome.blockingIssues.some((i) => i.code === "UNKNOWN_EXISTING_ASSIGNMENT_SLOT" && i.slotId === "slot-nonexistent" && i.playerRef === "P02")).toBe(true);
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+    });
+
+    it("R8.5: a valid one-player-per-slot configuration passes", () => {
+      const { match, additionProposal } = buildExistingSquadScenario("LEAGUE");
+      const outcome = validateSquadProposal(match, additionProposal);
+      expect(outcome.blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_SLOT_ASSIGNMENT" || i.code === "UNKNOWN_EXISTING_ASSIGNMENT_SLOT")).toBe(false);
+    });
+  });
+
+  describe("E08-R9: existing-assignment referential integrity", () => {
+    it("R9.1: an unknown player in an unprotected existing assignment is rejected with a controlled issue, never a runtime exception", () => {
+      const { match, additionProposal } = buildExistingSquadScenario("LEAGUE");
+      const changedMatch = withMatch(match, {
+        existingAssignments: match.existingAssignments.map((a) => (a.slotId === "slot-cm" ? { ...a, playerRef: "P999" } : a)),
+      });
+      const restaledProposal = { ...additionProposal, inputFingerprint: computeFixtureFingerprint(changedMatch) };
+      expect(() => validateSquadProposal(changedMatch, restaledProposal)).not.toThrow();
+      const outcome = validateSquadProposal(changedMatch, restaledProposal);
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+      expect(outcome.blockingIssues.some((i) => i.code === "UNKNOWN_EXISTING_ASSIGNMENT_PLAYER" && i.playerRef === "P999" && i.slotId === "slot-cm")).toBe(true);
+      expect(outcome.slotResults.some((s) => s.resolvedPlayerRef === "P999")).toBe(false);
+    });
+
+    it("R9.2 (regression): an unknown player in a protected assignment still reports only UNKNOWN_PROTECTED_PLAYER, not a duplicate report", () => {
+      const { match, proposal } = buildValidLeagueProposal();
+      const changedMatch = withMatch(match, {
+        existingAssignments: match.existingAssignments.map((a) => (a.slotId === "slot-gk" ? { ...a, playerRef: "P999" } : a)),
+      });
+      const restaledProposal = { ...proposal, inputFingerprint: computeFixtureFingerprint(changedMatch) };
+      expect(() => validateSquadProposal(changedMatch, restaledProposal)).not.toThrow();
+      const outcome = validateSquadProposal(changedMatch, restaledProposal);
+      expect(outcome.blockingIssues.some((i) => i.code === "UNKNOWN_PROTECTED_PLAYER" && i.playerRef === "P999")).toBe(true);
+      expect(outcome.blockingIssues.some((i) => i.code === "UNKNOWN_EXISTING_ASSIGNMENT_PLAYER")).toBe(false);
+    });
+
+    it("R9.3: a valid participant reference continues to work (baseline)", () => {
+      const { match, additionProposal } = buildExistingSquadScenario("LEAGUE");
+      expect(validateSquadProposal(match, additionProposal).disposition).toBe("VALID_ALTERNATIVE");
+    });
+
+    it("R9.4: multiple unknown unprotected references each produce their own deterministic issue", () => {
+      const match = buildBaseLeagueMatch();
+      const changedMatch = withMatch(match, {
+        existingAssignments: [
+          ...match.existingAssignments,
+          { slotId: "slot-cm", playerRef: "P997", protected: false, source: "AUTO" as const },
+          { slotId: "slot-st", playerRef: "P998", protected: false, source: "AUTO" as const },
+        ],
+      });
+      const outcome = validateSquadProposal(changedMatch, emptyProposal(changedMatch, "r9-4"));
+      expect(outcome.blockingIssues.some((i) => i.code === "UNKNOWN_EXISTING_ASSIGNMENT_PLAYER" && i.playerRef === "P997")).toBe(true);
+      expect(outcome.blockingIssues.some((i) => i.code === "UNKNOWN_EXISTING_ASSIGNMENT_PLAYER" && i.playerRef === "P998")).toBe(true);
+    });
+  });
+
+  describe("E08-R10: ALTERNATIVE_TO targets must resolve to a real, unprotected, unambiguous existing assignment", () => {
+    it("R10.1: a valid alternative to an existing unprotected assignment is not rejected at the structural level", () => {
+      const { match, additionProposal } = buildExistingSquadScenario("LEAGUE"); // P04 holds unprotected slot-cm
+      const withAlternative = {
+        ...additionProposal,
+        intentions: [
+          ...additionProposal.intentions,
+          { playerRef: "P10", roleIntention: "CM", rationale: "Alternative centre midfielder.", requestedAction: "ALTERNATIVE_TO" as const, alternativeToPlayerRef: "P04" },
+        ],
+      };
+      const outcome = validateSquadProposal(match, withAlternative);
+      expect(outcome.rejectedIntentions.some((r) => r.playerRef === "P10")).toBe(false);
+      expect(outcome.blockingIssues.some((i) => i.playerRef === "P10")).toBe(false);
+    });
+
+    it("R10.3: an alternative targeting an unknown player reference is rejected", () => {
+      const { match, proposal } = buildValidLeagueProposal();
+      const withBadTarget = {
+        ...proposal,
+        intentions: [...proposal.intentions, { playerRef: "P09", roleIntention: "W", rationale: "x", requestedAction: "ALTERNATIVE_TO" as const, alternativeToPlayerRef: "P999" }],
+      };
+      const outcome = validateSquadProposal(match, withBadTarget);
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+      expect(outcome.blockingIssues.some((i) => i.code === "UNKNOWN_ALTERNATIVE_TARGET" && i.playerRef === "P09")).toBe(true);
+    });
+
+    it("R10.4: an alternative targeting a known player who holds no existing assignment is rejected", () => {
+      const { match, proposal } = buildValidLeagueProposal();
+      const withBadTarget = {
+        ...proposal,
+        intentions: [...proposal.intentions, { playerRef: "P09", roleIntention: "W", rationale: "x", requestedAction: "ALTERNATIVE_TO" as const, alternativeToPlayerRef: "P02" }],
+      };
+      const outcome = validateSquadProposal(match, withBadTarget);
+      expect(outcome.disposition).toBe("INVALID_ALTERNATIVE");
+      expect(outcome.blockingIssues.some((i) => i.code === "ALTERNATIVE_TARGET_NOT_ASSIGNED" && i.playerRef === "P09")).toBe(true);
+    });
+
+    it("R10.5 (regression): an alternative targeting a protected assignment remains rejected", () => {
+      const scenario = INVALID_SCENARIOS.find((s) => s.id === "protected-violation")!;
+      const outcome = validateSquadProposal(scenario.match, scenario.proposal);
+      expect(outcome.blockingIssues.some((i) => i.code === "PROTECTED_ASSIGNMENT_VIOLATION")).toBe(true);
+    });
+
+    it("R10.6: an alternative targeting a player with more than one existing (unprotected) assignment is rejected as ambiguous", () => {
+      const match = buildBaseLeagueMatch();
+      const changedMatch = withMatch(match, {
+        existingAssignments: [
+          ...match.existingAssignments,
+          { slotId: "slot-cm", playerRef: "P02", protected: false, source: "AUTO" as const },
+          { slotId: "slot-st", playerRef: "P02", protected: false, source: "AUTO" as const },
+        ],
+      });
+      const proposal: SquadProposalPayload = {
+        ...emptyProposal(changedMatch, "r10-6"),
+        intentions: [{ playerRef: "P09", roleIntention: "W", rationale: "x", requestedAction: "ALTERNATIVE_TO", alternativeToPlayerRef: "P02" }],
+      };
+      const outcome = validateSquadProposal(changedMatch, proposal);
+      expect(outcome.blockingIssues.some((i) => i.code === "AMBIGUOUS_ALTERNATIVE_TARGET" && i.playerRef === "P09")).toBe(true);
+      // The underlying duplicate ownership is also independently reported — not silently chosen between.
+      expect(outcome.blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_PLAYER_ASSIGNMENT" && i.playerRef === "P02")).toBe(true);
+    });
+
+    it("R10.7: self-replacement is rejected", () => {
+      const { match, proposal } = buildValidLeagueProposal();
+      const withSelf = {
+        ...proposal,
+        intentions: [...proposal.intentions, { playerRef: "P09", roleIntention: "W", rationale: "x", requestedAction: "ALTERNATIVE_TO" as const, alternativeToPlayerRef: "P09" }],
+      };
+      const outcome = validateSquadProposal(match, withSelf);
+      expect(outcome.blockingIssues.some((i) => i.code === "SELF_REPLACEMENT" && i.playerRef === "P09")).toBe(true);
+    });
+
+    it("R10.8: a replacement player who is independently ineligible is still rejected via the normal eligibility gate — ALTERNATIVE_TO never bypasses it", () => {
+      const { match, additionProposal } = buildExistingSquadScenario("LEAGUE");
+      const withIneligibleReplacement = {
+        ...additionProposal,
+        intentions: [
+          ...additionProposal.intentions,
+          { playerRef: "P14", roleIntention: "CM", rationale: "x", requestedAction: "ALTERNATIVE_TO" as const, alternativeToPlayerRef: "P04" },
+        ],
+      };
+      const outcome = validateSquadProposal(match, withIneligibleReplacement);
+      expect(outcome.blockingIssues.some((i) => i.code === "UNAVAILABLE_PLAYER" && i.playerRef === "P14")).toBe(true);
+    });
+
+    it("R10.9: an invalid alternative target never allows VALID_ALTERNATIVE", () => {
+      const { match, proposal } = buildValidLeagueProposal();
+      const withBadTarget = {
+        ...proposal,
+        intentions: [...proposal.intentions, { playerRef: "P09", roleIntention: "W", rationale: "x", requestedAction: "ALTERNATIVE_TO" as const, alternativeToPlayerRef: "P999" }],
+      };
+      expect(validateSquadProposal(match, withBadTarget).disposition).not.toBe("VALID_ALTERNATIVE");
+    });
+  });
+
+  describe("assignment-graph invariants (section 8/10) — proven across protected and unprotected combinations together", () => {
+    it("one existing player occupies at most one slot, regardless of protected/unprotected mix", () => {
+      const { match: mixedBase } = buildExistingSquadScenario("LEAGUE");
+      const mixedMatch = withMatch(mixedBase, {
+        existingAssignments: mixedBase.existingAssignments.map((a) => (a.slotId === "slot-cm" ? { ...a, playerRef: "P12" } : a)),
+      });
+      expect(validateSquadProposal(mixedMatch, emptyProposal(mixedMatch, "inv-1a")).blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_PLAYER_ASSIGNMENT")).toBe(true);
+
+      const base = buildBaseLeagueMatch();
+      const bothUnprotected = withMatch(base, {
+        existingAssignments: [
+          ...base.existingAssignments,
+          { slotId: "slot-cb", playerRef: "P02", protected: false, source: "AUTO" as const },
+          { slotId: "slot-cm", playerRef: "P02", protected: false, source: "AUTO" as const },
+        ],
+      });
+      expect(validateSquadProposal(bothUnprotected, emptyProposal(bothUnprotected, "inv-1b")).blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_PLAYER_ASSIGNMENT")).toBe(true);
+    });
+
+    it("one exact slot is occupied by at most one existing player, regardless of protected/unprotected mix", () => {
+      const base = buildBaseLeagueMatch();
+      const protectedPlusProtected = withMatch(base, {
+        existingAssignments: [...base.existingAssignments, { slotId: "slot-gk", playerRef: "P02", protected: true, source: "MANUAL" as const }],
+      });
+      expect(
+        validateSquadProposal(protectedPlusProtected, emptyProposal(protectedPlusProtected, "inv-2a")).blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_SLOT_ASSIGNMENT"),
+      ).toBe(true);
+
+      const unprotectedPlusUnprotected = withMatch(base, {
+        existingAssignments: [
+          ...base.existingAssignments,
+          { slotId: "slot-cm", playerRef: "P02", protected: false, source: "AUTO" as const },
+          { slotId: "slot-cm", playerRef: "P10", protected: false, source: "AUTO" as const },
+        ],
+      });
+      expect(
+        validateSquadProposal(unprotectedPlusUnprotected, emptyProposal(unprotectedPlusUnprotected, "inv-2b")).blockingIssues.some((i) => i.code === "DUPLICATE_EXISTING_SLOT_ASSIGNMENT"),
+      ).toBe(true);
+    });
+
+    it("every assigned player resolves to a known participant, and every assigned slot resolves to a known formation slot", () => {
+      const base = buildBaseLeagueMatch();
+      const unknownPlayer = withMatch(base, {
+        existingAssignments: [...base.existingAssignments, { slotId: "slot-cm", playerRef: "P996", protected: false, source: "AUTO" as const }],
+      });
+      expect(() => validateSquadProposal(unknownPlayer, emptyProposal(unknownPlayer, "inv-3a"))).not.toThrow();
+      expect(validateSquadProposal(unknownPlayer, emptyProposal(unknownPlayer, "inv-3a")).blockingIssues.some((i) => i.code === "UNKNOWN_EXISTING_ASSIGNMENT_PLAYER")).toBe(true);
+
+      const unknownSlot = withMatch(base, {
+        existingAssignments: [...base.existingAssignments, { slotId: "slot-does-not-exist", playerRef: "P02", protected: false, source: "AUTO" as const }],
+      });
+      expect(validateSquadProposal(unknownSlot, emptyProposal(unknownSlot, "inv-3b")).blockingIssues.some((i) => i.code === "UNKNOWN_EXISTING_ASSIGNMENT_SLOT")).toBe(true);
+    });
+
+    it("every alternative target resolves to an actual, unprotected, unambiguous existing assignment", () => {
+      const { match, proposal } = buildValidLeagueProposal();
+      const unknown = {
+        ...proposal,
+        intentions: [...proposal.intentions, { playerRef: "P09", roleIntention: "W", rationale: "x", requestedAction: "ALTERNATIVE_TO" as const, alternativeToPlayerRef: "P999" }],
+      };
+      expect(validateSquadProposal(match, unknown).blockingIssues.some((i) => i.code === "UNKNOWN_ALTERNATIVE_TARGET")).toBe(true);
+
+      const notAssigned = {
+        ...proposal,
+        intentions: [...proposal.intentions, { playerRef: "P09", roleIntention: "W", rationale: "x", requestedAction: "ALTERNATIVE_TO" as const, alternativeToPlayerRef: "P02" }],
+      };
+      expect(validateSquadProposal(match, notAssigned).blockingIssues.some((i) => i.code === "ALTERNATIVE_TARGET_NOT_ASSIGNED")).toBe(true);
     });
   });
 });

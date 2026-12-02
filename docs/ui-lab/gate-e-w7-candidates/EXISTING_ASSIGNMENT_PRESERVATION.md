@@ -25,6 +25,35 @@ An `ALTERNATIVE_TO` intention naming a protected player's ref is rejected at L1
 (`PROTECTED_ASSIGNMENT_VIOLATION`), before eligibility or suitability ever runs — a protected
 assignment cannot be challenged by a better-looking alternative, by construction.
 
+## Round 4 (PR #867, E08-R7/R8/R9/R10): the complete graph, not just the protected half
+
+Preservation and validation were, until this round, only enforced for the *protected* half of
+the existing-assignment graph. Four gaps followed directly from treating "protected" and
+"unprotected" as two separate worlds instead of one graph with a shared uniqueness/referential-
+integrity contract:
+
+- **E08-R7** — a player already protected into one slot could re-enter the matching pool through
+  an *unprotected* existing assignment of the same player (`protectedPlayerRefs` excluded them
+  from the newly-proposed half of the pool, never the existing-assignment half). Fixed: every
+  player appearing in more than one existing assignment where not all of them are protected now
+  raises `DUPLICATE_EXISTING_PLAYER_ASSIGNMENT` and is excluded from the pool entirely.
+- **E08-R8** — two *different* protected players claiming the same slot went undetected, because
+  the per-slot result loop picked whichever one `protectedAssignments.find()` happened to return
+  first. Fixed: every slot claimed by more than one existing assignment (any protected mix) now
+  raises `DUPLICATE_EXISTING_SLOT_ASSIGNMENT`, and that slot is excluded from automatic matching.
+- **E08-R9** — an unprotected existing assignment referencing an unknown participant was silently
+  `continue`d past with no issue, and could still reach a `participantByRef.get(ref)!` non-null
+  assertion downstream — a real runtime-exception risk. Fixed: `UNKNOWN_EXISTING_ASSIGNMENT_PLAYER`
+  is now raised and the reference is excluded from the pool before it can reach the matcher.
+- **E08-R10** — an `ALTERNATIVE_TO` target that named a real player with no existing assignment at
+  all (or an ambiguous/self-referential one) was accepted as "just an ordinary alternative" the
+  moment it wasn't *protected*. Fixed: every target is now resolved against the real
+  existing-assignment graph (`ALTERNATIVE_TARGET_NOT_ASSIGNED`, `AMBIGUOUS_ALTERNATIVE_TARGET`,
+  `SELF_REPLACEMENT`, `UNKNOWN_ALTERNATIVE_TARGET`).
+
+See `REVIEW_RECORD.md`'s "Round 4" entry and `e08-validation.test.ts`'s `E08-R7`/`E08-R8`/`E08-R9`/
+`E08-R10`/"assignment-graph invariants" describe blocks for the full account and regression tests.
+
 ## `GATE-E-W7-E08-EXISTING` scenario
 
 `buildExistingSquadScenario(context)` builds a fuller plan than the base match: `GK`/`RB` protected

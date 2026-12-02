@@ -23,6 +23,34 @@ replacement for `src/lib/ai/contracts.ts`'s `advisorResponseSchema`.
 - **Staleness check** — `inputFingerprint` vs. `computeFixtureFingerprint(match)`; a mismatch forces
   disposition `STALE` after the rest of the pipeline still runs (so the UI can show *why* it's
   stale, never hiding information, per section 10's "reflected honestly").
+- **Assignment-graph integrity (PR #867 remediation, Round 4 — E08-R7/R8/R9/R10)** — runs once,
+  before L1, over the COMPLETE existing-assignment graph (protected and unprotected together),
+  indexed both by slot id and by player ref (`groupBy()`). This is the integrity boundary the
+  rest of the pipeline builds on:
+  - **Unknown slot** (`UNKNOWN_EXISTING_ASSIGNMENT_SLOT`) — an existing assignment naming a slot
+    id outside this match's real formation; never silently ignored, never given a fallback slot.
+  - **Duplicate slot ownership** (`DUPLICATE_EXISTING_SLOT_ASSIGNMENT`, E08-R8) — more than one
+    existing assignment (any protected mix: protected+protected, protected+unprotected,
+    unprotected+unprotected) claims the same real slot. Previously only caught via `.find()`
+    silently picking "the first one" in the per-slot result loop — two *different* protected
+    players claiming one slot was entirely undetected. The conflicted slot is also excluded from
+    `openRequiredSlots`, so the matcher can never silently "resolve" a slot whose real ownership
+    is itself unverified.
+  - **Unknown existing-assignment player** (`UNKNOWN_EXISTING_ASSIGNMENT_PLAYER`, E08-R9) — an
+    unprotected existing assignment referencing a participant this match does not know about.
+    (A protected assignment with the same problem keeps its own, already-existing
+    `UNKNOWN_PROTECTED_PLAYER` code — not duplicated here.) Previously silently `continue`d past,
+    and the unverified reference could still reach `declaredPositionsOf(participantByRef.get(ref)!)`
+    downstream — a real `undefined!` runtime-exception risk, now structurally impossible: every
+    path that can add a ref to the matching pool now excludes this set.
+  - **Duplicate player ownership** (`DUPLICATE_EXISTING_PLAYER_ASSIGNMENT`, E08-R7) — a player
+    holds more than one existing assignment where NOT all of them are protected (protected+
+    unprotected, or unprotected+unprotected). Pure protected+protected duplication keeps its own,
+    already-existing `DUPLICATE_PROTECTED_ASSIGNMENT` code (unaffected). Previously, a player
+    already protected into one slot could still be reintroduced into the matching pool through an
+    unprotected existing assignment of the same player — `protectedPlayerRefs` was only excluded
+    from the *proposed-intentions* half of `poolRefs`'s construction, never the *existing-
+    assignments* half.
 - **L1 structure** — every rejection pushes BOTH a `rejectedIntentions` entry AND a blocking issue
   (PR #867 remediation, E08-R2 — previously an unknown reference or missing field only recorded a
   `rejectedIntentions` entry, so a structurally invalid proposal could still reach
@@ -31,10 +59,18 @@ replacement for `src/lib/ai/contracts.ts`'s `advisorResponseSchema`.
   (`UNKNOWN_PLAYER_REFERENCE`), duplicate reference (`DUPLICATE_PROPOSED_PLAYER`), an invalid
   `requestedAction` value (`INVALID_REQUESTED_ACTION`), an unsupported role intention per the real
   `isSourceRole()` from `@/domain/positions/roles` (`UNSUPPORTED_ROLE_INTENTION` — never a
-  reinvented taxonomy; `"W"` remains valid), and for `ALTERNATIVE_TO`: a missing
-  `alternativeToPlayerRef` (`MISSING_ALTERNATIVE_REFERENCE`, also new — previously treated as "just
-  an ordinary alternative") or one naming a protected assignment (`PROTECTED_ASSIGNMENT_VIOLATION`).
-  Missing evidence/rationale remains a warning, never blocking.
+  reinvented taxonomy; `"W"` remains valid), and for `ALTERNATIVE_TO`, now resolved against the
+  real existing-assignment graph (PR #867 remediation, Round 4 — E08-R10): a missing
+  `alternativeToPlayerRef` (`MISSING_ALTERNATIVE_REFERENCE`), self-replacement
+  (`SELF_REPLACEMENT` — the target equals the proposer), an unknown target participant
+  (`UNKNOWN_ALTERNATIVE_TARGET`), a target naming a protected assignment
+  (`PROTECTED_ASSIGNMENT_VIOLATION`, unchanged), a target with no existing assignment at all
+  (`ALTERNATIVE_TARGET_NOT_ASSIGNED` — previously accepted as "just an ordinary alternative" the
+  moment it wasn't protected), or a target with more than one existing (necessarily unprotected,
+  by this point) assignment (`AMBIGUOUS_ALTERNATIVE_TARGET` — the graph-level duplicate check
+  above already reports the underlying duplicate independently; this rejects the *alternative
+  itself* without re-deciding which assignment it meant). Missing evidence/rationale remains a
+  warning, never blocking.
 - **L2 match eligibility** — availability, same-round conflict (League), then context-specific
   eligibility (`leagueEligibility()` / `eventEligibility()`), via the single `matchEligibilityFor()`
   gate. `eventEligibility()` is a positive allowlist (PR #867 remediation, E08-R4): only `"SQUAD"`
@@ -73,9 +109,10 @@ replacement for `src/lib/ai/contracts.ts`'s `advisorResponseSchema`.
   the same reason: one coverage authority, not two).
 - **L6 disposition** — `UNVERIFIABLE` → `STALE` → `INVALID_ALTERNATIVE` (any blocking issue) →
   `INCOMPLETE_ALTERNATIVE` (any warning, no blocking issue) → `VALID_ALTERNATIVE`. The central
-  invariant this contract now enforces end-to-end: `VALID_ALTERNATIVE` requires every L1–L5 check
-  above to have actually run and passed — none of them merely recorded for display — see
-  `e08-validation.test.ts`'s "central invariant" describe block.
+  invariant this contract now enforces end-to-end: `VALID_ALTERNATIVE` requires every assignment-
+  graph and L1–L5 check above to have actually run and passed — none of them merely recorded for
+  display — see `e08-validation.test.ts`'s "central invariant" and "assignment-graph invariants"
+  describe blocks.
 
 ## Untrusted provider claims (section 12/13)
 

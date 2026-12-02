@@ -1,11 +1,14 @@
 # Gate E W7 (E08) — Blockers and known limitations
 
-Three independent review rounds found findings, all fixed before the current commit — see
+Four independent review rounds found findings, all fixed before the current commit — see
 `REVIEW_RECORD.md` for the full account, including a self-correction of this file's own earlier
-(premature) "nothing blocking" and "typecheck clean" claims (Round 2), and Round 3's six further
-findings (E08-R1 BLOCKING, E08-R2/R3/R4/R5 MAJOR, E08-R6 MINOR) on validation completeness and
-fixture provenance. No BLOCKING or MAJOR finding remains open as of the current commit. The items
-below are disclosed scope decisions and known gaps, not defects.
+(premature) "nothing blocking" and "typecheck clean" claims (Round 2), Round 3's six findings
+(E08-R1 BLOCKING, E08-R2/R3/R4/R5 MAJOR, E08-R6 MINOR) on validation completeness and fixture
+provenance, and Round 4's four findings (E08-R7/R8 BLOCKING, E08-R9/R10 MAJOR) on
+existing-assignment-graph integrity (player/slot uniqueness, referential integrity, and
+`ALTERNATIVE_TO` target resolution across the complete protected-plus-unprotected graph). No
+BLOCKING or MAJOR finding remains open as of the current commit. The items below are disclosed
+scope decisions and known gaps, not defects.
 
 ## Disclosed gaps
 

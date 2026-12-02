@@ -90,6 +90,22 @@ docs/ui-lab/gate-e-w7-candidates/INTERACTION_AND_STATE_AUDIT.md  — corrected t
 docs/ui-lab/gate-e-w7-candidates/candidate_manifest.json         — fixtureSha256 updated (new value, all four candidates); note describes Round 3
 ```
 
+## Modified — PR #867 remediation round (E08-R7 through E08-R10; see REVIEW_RECORD.md "Round 4")
+
+```
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-validation.ts     — new groupBy() helper; new assignment-graph validation stage (knownSlotIds/assignmentsBySlotId/assignmentsByPlayerRef) run before L1: E08-R8 duplicate-slot-ownership + unknown-slot checks; E08-R9 unknown-unprotected-player check; E08-R7 cross-category duplicate-player check; E08-R10 full ALTERNATIVE_TO target resolution (self-replacement/unknown/not-assigned/ambiguous); poolRefs and openRequiredSlots updated to exclude every newly-detected invalid reference/slot
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/__tests__/e08-validation.test.ts — 25 new tests: four E08-R7, five E08-R8, four E08-R9, eight E08-R10, four cross-cutting "assignment-graph invariants" tests, plus a new emptyProposal() test helper
+docs/ui-lab/gate-e-w7-candidates/REVIEW_RECORD.md               — appended "Round 4" section (previous rounds preserved verbatim)
+docs/ui-lab/gate-e-w7-candidates/BLOCKERS.md                    — review-round count updated to four
+docs/ui-lab/gate-e-w7-candidates/EXISTING_ASSIGNMENT_PRESERVATION.md — documented the complete-graph fix (Round 4)
+docs/ui-lab/gate-e-w7-candidates/PROPOSAL_AND_VALIDATION_CONTRACT.md — pipeline description extended with the assignment-graph integrity stage and the rewritten ALTERNATIVE_TO resolution
+docs/ui-lab/gate-e-w7-candidates/INTERACTION_AND_STATE_AUDIT.md  — test count corrected to 117; added the no-throw verification note
+docs/ui-lab/gate-e-w7-candidates/CHANGED_FILES.md               — this section
+```
+
+No fixture source data changed in Round 4 (`e08-fixture-data.ts` untouched) — `fixtureSha256` is
+unchanged from Round 3 and `candidate_manifest.json`'s hash fields were not re-edited this round.
+
 ## Not touched
 
 No production Event, League, selection, AI, or position-domain source file was modified. No
