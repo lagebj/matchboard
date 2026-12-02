@@ -88,20 +88,50 @@ replacement for `src/lib/ai/contracts.ts`'s `advisorResponseSchema`.
   `matchSlotsToCandidates()`; the remaining open slots and the eligible candidate pool go through
   it exactly once. An unresolved required slot is always `NO_ELIGIBLE_CANDIDATE_FOR_SLOT`
   (blocking) — never silently left out of the disposition.
-  - **Protected-assignment validation (E08-R1)** — `validateProtectedAssignment()` separates
-    preservation (never automatically reassigned — unchanged) from validation (still eligible,
-    non-duplicate, positionally defensible — new). Checks, in order: unknown participant
+  - **Protected-assignment validation (E08-R1; `targetRole: null` path added E08-R12-adjacent,
+    Round 5 — E08-R11)** — `validateProtectedAssignment()` separates preservation (never
+    automatically reassigned — unchanged) from validation (still eligible, non-duplicate,
+    positionally defensible — new). Checks, in order: unknown participant
     (`UNKNOWN_PROTECTED_PLAYER`, status `UNVERIFIABLE`), duplicate protected assignment — one
     player protected into two exact slots (`DUPLICATE_PROTECTED_ASSIGNMENT`, status `INVALID`),
     the same `matchEligibilityFor()` gate as L2 (`PROTECTED_ASSIGNMENT_INELIGIBLE`, status
-    `INVALID`), then positional suitability against ADR-0129's manual-override ladder:
-    `NATURAL`/`STRONG`/`PLAUSIBLE` → status `VALID`; `DEVELOPMENTAL` → status
-    `MANUAL_OVERRIDE_AUTHORISED` (a legitimate manual placement, no confirmation required, never
-    blocking); `UNSUPPORTED` → `MANUAL_OVERRIDE_AUTHORISED` only with the fixture's own explicit
+    `INVALID`), then — only when `targetRole` is a real `CanonicalTacticalPosition`, not `null` —
+    positional suitability against ADR-0129's manual-override ladder: `NATURAL`/`STRONG`/
+    `PLAUSIBLE` → status `VALID`; `DEVELOPMENTAL` → status `MANUAL_OVERRIDE_AUTHORISED` (a
+    legitimate manual placement, no confirmation required, never blocking); `UNSUPPORTED` →
+    `MANUAL_OVERRIDE_AUTHORISED` only with the fixture's own explicit
     `FixtureExistingAssignment.positionalOverrideConfirmed: true` (never invented), otherwise
-    `PROTECTED_ASSIGNMENT_UNSUPPORTED_POSITION` and status `INVALID`. Before this fix, a protected
+    `PROTECTED_ASSIGNMENT_UNSUPPORTED_POSITION` and status `INVALID`. Before E08-R1, a protected
     assignment's classification was computed for display only and could never affect
     `blockingIssues`/`disposition` at all.
+  - **`FREE`-slot protected-assignment validation (PR #867 remediation, Round 5 — E08-R11)** — a
+    protected assignment occupying a `FREE` slot was never visited by the loop above at all (it
+    only iterates `requiredSlots`, which excludes `FREE` by construction), so its eligibility was
+    never actually checked — reproduced directly via an unavailable player on a `FREE` slot still
+    returning `VALID_ALTERNATIVE`. Fixed with a dedicated stage, run right after formation-slot
+    classification: every protected assignment whose slot is in `freeFormationSlotIds` now runs
+    through the same `validateProtectedAssignment()` with `targetRole: null` — unknown-participant,
+    duplicate, and eligibility checks are identical to the exact-slot path; only positional
+    suitability is skipped (there is no suitability question to ask of a manual-only slot), so the
+    result resolves `MANUAL_OVERRIDE_AUTHORISED` once integrity/eligibility pass, never `VALID`.
+    Exposed on the new `ProposalValidationOutcome.freeSlotProtectedAssignments` field, deliberately
+    excluded from `requiredExactSlotCount`/`coveredSimultaneously`/`unresolvedSlotCount`/
+    `slotResults` — a `FREE` slot was never part of exact coverage.
+- **`ALTERNATIVE_TO` fulfillment check (PR #867 remediation, Round 5 — E08-R12)** — run once
+  `slotResults` is fully built, after the per-slot matching loop and before the disposition is
+  computed. Round 4's E08-R10 fix proved an `ALTERNATIVE_TO` target names a real, unprotected,
+  unambiguous existing assignment — it never proved the requested substitution actually happened;
+  both the proposer and the original target remain ordinary eligible candidates to
+  `matchSlotsToCandidates()`, which is free to leave the original in place or place the proposer
+  elsewhere entirely. Every surviving `ALTERNATIVE_TO` intention now has its target's real slot
+  (from the existing-assignment graph, never invented from the proposer's own broad, unsided
+  `roleIntention`) compared against that slot's actual `resolvedPlayerRef`; anything other than the
+  proposer occupying it raises `ALTERNATIVE_TARGET_NOT_REPLACED` with one of several specific,
+  honest reasons (proposer ineligible; target slot not an automatically resolvable exact slot —
+  notably, a target assignment sitting on a `FREE` slot always falls into this case, since `FREE`
+  slots are never auto-matched; proposer below the automatic-suitability threshold; the original
+  incumbent retained; a different player occupying the slot; the proposer assigned elsewhere; or
+  the slot simply unresolved).
 - **L5 planning integrity** — `PLANNING_BOUNDARY_CLOSED` when `match.editable` is false. Goalkeeper
   coverage and squad-size integrity are not modelled as a separate parallel system — a required GK
   slot left unresolved already surfaces as the same `NO_ELIGIBLE_CANDIDATE_FOR_SLOT` blocking issue

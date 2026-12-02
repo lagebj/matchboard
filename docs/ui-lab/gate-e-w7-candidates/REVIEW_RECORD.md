@@ -416,3 +416,170 @@ unprotected combinations together in the same tests, rather than treating them a
   `src/app/dev/ui-lab/gate-e/e08-squad-proposal/__tests__/e08-validation.test.ts` for this round.
 
 No BLOCKING or MAJOR finding remains open as of this round's commit.
+
+## Round 5 — PR #867 remediation: E08-R11 and E08-R12 (test-first process)
+
+A further fresh-context independent source review of the Round-4 HEAD (`58ab7e73b`, with CI,
+Security, the production build, and all 159 Gate E browser tests already green) found two further
+findings. Both are the same recurring shape this PR has closed four times already: a fact the
+validator *computed* (for a protected assignment's integrity, or for whether a requested
+replacement actually happened) was never let to *affect the disposition*. Both were reproduced
+against the actual Round-4 code with a failing test before any fix was written (the brief's
+explicit test-first requirement), confirming each finding was still real at the reviewed HEAD
+before touching any source file.
+
+### E08-R11 — BLOCKING, fixed: a protected assignment occupying a `FREE` slot was never validated
+
+The per-slot result loop that calls `validateProtectedAssignment()` only ever iterates
+`requiredSlots` — which excludes `FREE` slots by construction (`deriveExactTargetRole()` returns
+`null` unconditionally for `roleType === "FREE"`, `slot-target.ts:75`). A protected assignment
+placed on a `FREE` slot (a legitimate, manual-only placement — e.g. a utility bench role with no
+exact target position) was therefore **never visited by any eligibility or integrity check at
+all** — not availability, not same-round conflict, not League/Event eligibility, not the
+unknown-participant check, not the duplicate-protected-assignment check. Reproduced directly:
+patching a fixture so a protected assignment's player (`P09`) becomes `availableForMatch: false`
+on a `FREE` slot, with nothing else changed, still returned `VALID_ALTERNATIVE`.
+
+**Fix applied:** `validateProtectedAssignment()`'s `targetRole` parameter is now
+`CanonicalTacticalPosition | null`. Every check that does not depend on an exact target role —
+unknown participant, duplicate protected assignment, the `matchEligibilityFor()` gate — runs
+identically regardless of whether `targetRole` is real or `null`; only the positional-suitability
+classification at the end is skipped when `targetRole` is `null`, resolving
+`MANUAL_OVERRIDE_AUTHORISED` (never `VALID`, which this contract reserves for an actual
+automatic-eligibility classification — a `FREE` slot has no suitability question to ask, so none
+is invented). A new validation stage in `validateSquadProposal()`, placed right after formation-
+slot classification (so `freeFormationSlotIds` is already known) and before `openRequiredSlots` is
+built, runs every protected assignment whose slot is in `freeFormationSlotIds` through this same
+function with `targetRole: null` — one integrity/eligibility implementation, reused, not a second
+one. Results are exposed on the new `ProposalValidationOutcome.freeSlotProtectedAssignments: SlotValidationResult[]`
+field, deliberately excluded from `requiredExactSlotCount`/`coveredSimultaneously`/
+`unresolvedSlotCount`/`slotResults` — a `FREE` slot was never part of exact coverage and this
+round does not change that. New UI component `E08FreeSlotAssignments` (`e08-proposal-panel.tsx`)
+renders these, reusing the existing `PROTECTED_STATUS_TONE`/`PROTECTED_STATUS_EXPLANATION` maps
+from Round 3's `E08ExactSlotValidation` work; wired into all three views that can show protected
+assignments (`valid`, `invalid`, `existing`). Eight regression tests added
+(`e08-validation.test.ts`, "E08-R11" describe block, R11.1–R11.8), covering: unavailable (blocks),
+unknown participant (blocks without throwing), same-round conflict (blocks), League ineligibility
+(blocks), Event ineligibility (blocks), a genuinely valid manual placement (preserved,
+`MANUAL_OVERRIDE_AUTHORISED`, `tier: null`), a mixed exact+FREE formation still resolving
+`VALID_ALTERNATIVE` when both halves are legitimately clean, and duplicate protected ownership
+spanning an exact slot and a `FREE` slot together (both instances raise
+`DUPLICATE_PROTECTED_ASSIGNMENT`, consistent with the existing multi-exact-slot case). Five
+component tests added (`e08-proposal-panel.test.tsx`, new file) proving `E08FreeSlotAssignments`
+itself renders nothing when there is no such assignment, and renders the valid/invalid cases with
+the correct status text — since none of the four shipped candidates currently exercise a `FREE`-
+slot protected assignment, these exercise the UI directly against real computed
+`ProposalValidationOutcome`s rather than leaving the new component unverified.
+
+### E08-R12 — MAJOR, fixed: `ALTERNATIVE_TO` structural validity did not prove the replacement
+actually happened
+
+Round 4's E08-R10 fix proved an `ALTERNATIVE_TO` intention names a real, unprotected, unambiguous
+existing assignment — it never checked that the matcher's actual resolution *honoured* that
+request. Both the proposer and the original target remain ordinary eligible candidates to
+`matchSlotsToCandidates()`, which is free to leave the original assignee in place (a stronger
+suitability tier can legitimately win the slot back) or place the proposer in a completely
+different slot — either way, the proposal could still reach `VALID_ALTERNATIVE` despite the
+specific substitution it explicitly asked for never occurring, with no disclosure that it didn't
+happen. Reproduced directly: an `ALTERNATIVE_TO` intention from a `PLAUSIBLE`-tier proposer
+targeting a `NATURAL`-tier unprotected incumbent at `CM`, where the incumbent legitimately keeps
+the slot via the real suitability tiering, returned `VALID_ALTERNATIVE` with no issue mentioning
+the rejected substitution at all.
+
+**Fix applied:** a new check, run once `slotResults` is fully built (after the per-slot matching
+loop, before the disposition is computed), walks every surviving `ALTERNATIVE_TO` intention,
+resolves the target's real slot from the existing-assignment graph (never a slot invented from the
+proposer's own broad, unsided `roleIntention`), and compares it against that slot's actual
+`resolvedPlayerRef`. A match (the proposer now occupies the target slot) is the only fulfilled
+case; anything else raises a new blocking issue, `ALTERNATIVE_TARGET_NOT_REPLACED`, with a specific,
+honest reason selected from: proposer ineligible, target slot not an automatically resolvable
+exact slot (e.g. the target's assignment sits on a `FREE` slot — manual-only, never auto-matched,
+so this kind of `ALTERNATIVE_TO` can structurally never be fulfilled by this validator, and is
+always and correctly reported as such), proposer below the automatic-suitability threshold, the
+original incumbent's assignment retained, a different player occupying the slot instead, the
+proposer assigned elsewhere instead, or the slot simply remaining unresolved. Nine regression
+tests added (`e08-validation.test.ts`, "E08-R12" describe block, R12.1–R12.10, two combined into
+one test): fulfilled replacement (deterministic via tier dominance — a `PLAUSIBLE`-tier incumbent
+vs. a `NATURAL`-tier replacement, not the `fnv1a` tie-break hash), replacement landing in a
+different slot entirely, the original retained via tier dominance, insufficient suitability,
+regression checks for the three structurally-rejected target cases (protected / unknown-or-
+not-assigned / self-replacement), multiple conflicting alternatives targeting the same incumbent,
+ordinary `INCLUDE` intentions unaffected, and confirmation that provider-claimed
+`claimedEligible`/`claimedReadyToApply`/`claimedFormationCoverage` fields cannot override the real
+check. Five component tests added (`e08-proposal-panel.test.tsx`) proving `E08ProposedChanges`
+renders "Requested replacement of X" with either "Replacement fulfilled — now occupies `<slot>`."
+or the specific unfulfilled reason text, against real computed outcomes for both the fulfilled and
+unfulfilled cases (deterministic via the same tier-dominance technique).
+
+### Fresh independent final review (post-implementation, before this record was written)
+
+Per the brief's explicit requirement, a fresh read of the final `e08-validation.ts` was performed
+after implementing both fixes — not merely trusting the green regression suite — focused on
+whether the central invariant holds across combinations of: protected vs. unprotected assignment,
+exact vs. `FREE` formation slot, valid vs. invalid match eligibility, `INCLUDE` vs.
+`ALTERNATIVE_TO`, and structural proposal validity vs. actual matching result. No additional path
+to a false `VALID_ALTERNATIVE` was found. Specifically checked and confirmed safe:
+
+- A protected assignment on a slot that is itself invalid geometry or a duplicate slot id (neither
+  `FREE` nor in `requiredSlots`) never reaches `validateProtectedAssignment()` at all — but this is
+  provably harmless, because `INVALID_FORMATION_SLOT_GEOMETRY`/`DUPLICATE_FORMATION_SLOT_ID` are
+  pushed unconditionally for that slot regardless of what sits on it, so the proposal is already
+  blocked and can never reach `VALID_ALTERNATIVE` through that gap.
+- `deriveExactTargetRole()` returns `null` for `roleType === "FREE"` unconditionally (line 75, not
+  conditional on grid coordinates) — so a slot can never be classified as both a `FREE` slot and a
+  member of `requiredSlots`, ruling out the hypothesised edge case of a protected `FREE`-slot
+  assignment being validated twice (once as exact, once as `FREE`) and producing two independent,
+  possibly-inconsistent results.
+- An `ALTERNATIVE_TO` target whose real existing assignment sits on a `FREE` slot structurally can
+  never resolve "fulfilled" — `slotResults` never contains a `FREE` slot id (only `requiredSlots`
+  populate it), so `resolvedOccupant` is always `null` and `targetRequiredSlot` is always
+  `undefined` for such a target, deterministically producing the "not an automatically resolvable
+  exact slot" blocking reason on every such attempt. Safe-direction (always blocks, never passes),
+  confirmed not a gap.
+- Unprotected existing assignments sitting on a `FREE` slot are unaffected by, and do not need,
+  this round's new `FREE`-slot stage: `ineligibleExistingAssigneeRefs` already checks every
+  unprotected existing assignment's eligibility regardless of which slot it occupies (this predates
+  Round 5), so an ineligible unprotected assignee on a `FREE` slot was already correctly blocked
+  before this round.
+
+Two disclosed, non-blocking observations from this review are recorded in `BLOCKERS.md` rather
+than fixed in this round, because neither affects whether the central invariant holds (both are
+safe-direction or cosmetic, and fixing either would expand this round's scope beyond E08-R11/R12
+as briefed):
+
+1. An unprotected existing assignment occupying a `FREE` slot is eligibility-checked (as above) but
+   never surfaced in any per-slot output structure (`slotResults` is exact-slot-only;
+   `freeSlotProtectedAssignments` is protected-only) — a UI completeness gap, not a safety gap.
+2. When an `ALTERNATIVE_TO` proposer is already ineligible for the match, both the existing L2
+   eligibility check and the new E08-R12 fulfillment check independently raise a blocking issue for
+   the same root cause (`NOT_ELIGIBLE_FOR_MATCH` and `ALTERNATIVE_TARGET_NOT_REPLACED`) — a
+   redundant message, not a correctness defect; the proposal is correctly blocked either way.
+
+### Verification after Round 5's fixes
+
+- `npx vitest run .../e08-validation.test.ts .../e08-fixture-data.test.ts` — 135/135 passed (117
+  before this round + 17 new: eight E08-R11, nine E08-R12/R12-combined).
+- `npx vitest run src/app/dev/ui-lab/gate-e/e08-squad-proposal/ --config
+  vitest.config.components.ts` — 22/22 passed (17 before this round + 5 new, in the new
+  `e08-proposal-panel.test.tsx`).
+- `NODE_OPTIONS=--max-old-space-size=6144 npx tsc --noEmit` — clean, zero errors.
+- `npm run lint` — 0 errors, same 3 pre-existing unrelated warnings as every prior round.
+- `npm run terminology:check` — no violations.
+- `npm test` (full project) — 646 node test files / 7130 tests passed (up from 7112); 222 component
+  test files / 1446 tests passed (up from 1441).
+- `npm run validate -- --fast` — all 13 steps passed (the arm64 policy-verify Wasm-hash DRIFT line
+  is the known, documented ARR-0037 cross-architecture advisory, not a failure — `validate`'s own
+  summary reports `PASSED`).
+- Real local dev server + `npx playwright test e2e/ui-lab-gate-e.spec.ts --project=ui-lab-gate-e`:
+  full Gate E suite, 159 passed / 1 failed — the failure is the same pre-existing, independently
+  reproduced, unrelated E02 "version staleness" link failure disclosed in `BLOCKERS.md` since
+  Round 2; all 18 E08 Playwright tests pass, unchanged.
+- No fixture source data changed this round (`e08-fixture-data.ts` is untouched — confirmed by
+  diff), so `fixtureSha256` is unchanged from Round 3/4's value.
+- Diff scope independently re-verified: `git diff --name-only` against this PR's base is confined
+  to `e08-validation.ts`, `e08-fixture-types.ts`, `e08-proposal-panel.tsx`, the three view files
+  (`valid`/`invalid`/`existing`), `e08-validation.test.ts`, the new `e08-proposal-panel.test.tsx`,
+  and this round's documentation updates — no production domain, Event, League, selection, or
+  position-domain source file touched.
+
+No BLOCKING or MAJOR finding remains open as of this round's commit.

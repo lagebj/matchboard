@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { E08PageShell, E08PreviewOnlyBanner } from "../shared/e08-page-shell";
-import { E08ContextHeader, E08ProposalSummary, E08ProposedChanges, E08ExactSlotValidation, E08IssueList, E08DecisionReview } from "../shared/e08-proposal-panel";
+import { E08ContextHeader, E08ProposalSummary, E08ProposedChanges, E08ExactSlotValidation, E08FreeSlotAssignments, E08IssueList, E08DecisionReview } from "../shared/e08-proposal-panel";
 import { validateSquadProposal } from "../shared/e08-validation";
 import { INVALID_SCENARIOS } from "../shared/e08-fixture-data";
 
@@ -38,6 +38,7 @@ export function E08InvalidView() {
       <E08IssueList title="Warnings" issues={outcome.warnings} tone="attention" />
       <E08ProposedChanges match={scenario.match} proposal={scenario.proposal} outcome={outcome} />
       <E08ExactSlotValidation match={scenario.match} outcome={outcome} />
+      <E08FreeSlotAssignments match={scenario.match} outcome={outcome} />
       <E08DecisionReview outcome={outcome} />
     </E08PageShell>
   );

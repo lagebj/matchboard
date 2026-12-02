@@ -106,6 +106,27 @@ docs/ui-lab/gate-e-w7-candidates/CHANGED_FILES.md               — this section
 No fixture source data changed in Round 4 (`e08-fixture-data.ts` untouched) — `fixtureSha256` is
 unchanged from Round 3 and `candidate_manifest.json`'s hash fields were not re-edited this round.
 
+## Modified — PR #867 remediation round (E08-R11 and E08-R12; see REVIEW_RECORD.md "Round 5")
+
+```
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-validation.ts     — E08-R11: validateProtectedAssignment()'s targetRole parameter is now CanonicalTacticalPosition | null; new FREE-slot protected-assignment validation stage producing freeSlotProtectedAssignments; E08-R12: new ALTERNATIVE_TO fulfillment check run once slotResults is built, comparing the target slot's real resolvedPlayerRef against the proposer, producing ALTERNATIVE_TARGET_NOT_REPLACED with a specific reason
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-fixture-types.ts  — new freeSlotProtectedAssignments: SlotValidationResult[] field on ProposalValidationOutcome
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-proposal-panel.tsx — new E08FreeSlotAssignments component (reuses PROTECTED_STATUS_TONE/PROTECTED_STATUS_EXPLANATION); E08ProposedChanges now shows "Requested replacement of X" plus fulfilled/unfulfilled status with the specific reason for ALTERNATIVE_TO intentions
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/valid/e08-valid-view.tsx     — renders E08FreeSlotAssignments
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/invalid/e08-invalid-view.tsx — renders E08FreeSlotAssignments
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/existing/e08-existing-view.tsx — renders E08FreeSlotAssignments
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/__tests__/e08-validation.test.ts — 17 new tests: eight E08-R11 (R11.1–R11.8), nine E08-R12 (R12.1–R12.10, two combined)
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/__tests__/e08-proposal-panel.test.tsx — new file, 5 component tests proving E08FreeSlotAssignments and the ALTERNATIVE_TO fulfilled/unfulfilled UI render correctly against real computed outcomes
+docs/ui-lab/gate-e-w7-candidates/REVIEW_RECORD.md               — appended "Round 5" section, including the brief's required fresh independent final review (previous rounds preserved verbatim)
+docs/ui-lab/gate-e-w7-candidates/BLOCKERS.md                    — review-round count updated to five; three new disclosed, non-blocking observations from the fresh final review
+docs/ui-lab/gate-e-w7-candidates/PROPOSAL_AND_VALIDATION_CONTRACT.md — pipeline description extended with the FREE-slot protected-assignment stage and the ALTERNATIVE_TO fulfillment check
+docs/ui-lab/gate-e-w7-candidates/EXISTING_ASSIGNMENT_PRESERVATION.md — documented the FREE-slot fix (Round 5)
+docs/ui-lab/gate-e-w7-candidates/CHANGED_FILES.md               — this section
+```
+
+No fixture source data changed in Round 5 (`e08-fixture-data.ts` untouched) — `fixtureSha256` is
+unchanged from Round 3/4 and `candidate_manifest.json`'s hash fields were not re-edited this round.
+
 ## Not touched
 
 No production Event, League, selection, AI, or position-domain source file was modified. No

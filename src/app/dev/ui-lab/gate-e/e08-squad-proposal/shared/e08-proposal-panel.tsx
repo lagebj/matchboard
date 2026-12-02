@@ -92,12 +92,18 @@ export function E08ProposedChanges({ match, proposal, outcome }: { match: Fixtur
           const participant = participants.get(intention.playerRef);
           const rejected = outcome.rejectedIntentions.find((r) => r.playerRef === intention.playerRef);
           const notSelectedThisRound = outcome.benchedProposedPlayerRefs.includes(intention.playerRef);
+          // PR #867 remediation (E08-R12) — a requested replacement vs. the actual resolved
+          // assignment are two different facts; neither "named in the proposal" nor "eligible"
+          // proves the requested substitution actually happened.
+          const isAlternative = intention.requestedAction === "ALTERNATIVE_TO";
+          const unfulfilled = isAlternative ? outcome.blockingIssues.find((i) => i.code === "ALTERNATIVE_TARGET_NOT_REPLACED" && i.playerRef === intention.playerRef) : undefined;
+          const actualSlot = outcome.slotResults.find((s) => s.resolvedPlayerRef === intention.playerRef);
           return (
             <li key={`${intention.playerRef}-${index}`} className="rounded-lg border border-[var(--border-soft)] px-3 py-2 text-[13px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-[var(--foreground)]">{participant?.displayName ?? intention.playerRef}</span>
                 <span className="text-[11px] text-[var(--text-muted)]">
-                  {intention.requestedAction === "ALTERNATIVE_TO" ? `Alternative to ${intention.alternativeToPlayerRef}` : "Suggested inclusion"} &middot; role intent: {intention.roleIntention}
+                  {isAlternative ? `Requested replacement of ${intention.alternativeToPlayerRef}` : "Suggested inclusion"} &middot; role intent: {intention.roleIntention}
                 </span>
               </div>
               <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">{intention.rationale}</p>
@@ -106,7 +112,16 @@ export function E08ProposedChanges({ match, proposal, outcome }: { match: Fixtur
                   Not considered: {rejected.reason}
                 </p>
               )}
-              {notSelectedThisRound && !rejected && (
+              {!rejected && isAlternative && (
+                <p className={`mt-1 text-[12px] ${unfulfilled ? "text-[var(--danger)]" : "text-[var(--foreground)]"}`} role={unfulfilled ? "alert" : undefined}>
+                  {unfulfilled
+                    ? `Replacement not fulfilled: ${unfulfilled.message}`
+                    : actualSlot
+                      ? `Replacement fulfilled — now occupies ${actualSlot.slotId}.`
+                      : "Actual resolved assignment: none yet determined."}
+                </p>
+              )}
+              {notSelectedThisRound && !rejected && !isAlternative && (
                 <p className="mt-1 text-[12px] text-[var(--warning)]">
                   Eligible, but not automatically assigned to any slot in this resolution.
                 </p>
@@ -184,6 +199,38 @@ export function E08ExactSlotValidation({ match, outcome }: { match: FixtureMatch
           })}
         </ul>
       </div>
+    </Surface>
+  );
+}
+
+/** PR #867 remediation (E08-R11) — protected assignments on a `FREE` (manual-only) slot are
+ * validated (see `e08-validation.ts`) but deliberately excluded from `outcome.slotResults`/the
+ * exact-slot pitch view, since `FREE` carries no exact coverage. They still need to be visible
+ * in the review — a coach must never have to infer "is my FREE-slot protected player still
+ * eligible?" from the absence of a result. */
+export function E08FreeSlotAssignments({ match, outcome }: { match: FixtureMatchContext; outcome: ProposalValidationOutcome }) {
+  if (outcome.freeSlotProtectedAssignments.length === 0) return null;
+  const participants = participantMap(match);
+  return (
+    <Surface variant="default" padding="md" className="mb-4">
+      <SectionHeader eyebrow="Manual-only slots" title="Protected assignments outside exact coverage" description="FREE slots derive no exact target role — these assignments are validated for eligibility only, never for positional suitability." />
+      <ul className="mt-3 flex flex-col gap-2">
+        {outcome.freeSlotProtectedAssignments.map((slot) => {
+          const resolvedParticipant = slot.resolvedPlayerRef ? participants.get(slot.resolvedPlayerRef) : null;
+          const tone = slot.protectedAssignmentStatus ? PROTECTED_STATUS_TONE[slot.protectedAssignmentStatus] : "danger";
+          return (
+            <li key={slot.slotId} className="rounded-lg border border-[var(--border-soft)] px-3 py-2 text-[13px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-[var(--foreground)]">{resolvedParticipant?.displayName ?? slot.resolvedPlayerRef}</span>
+                <StatusText tone={tone} dot>
+                  {slot.slotId}
+                </StatusText>
+              </div>
+              {slot.protectedAssignmentStatus && <p className="mt-1 text-[12px] text-[var(--text-muted)]">{PROTECTED_STATUS_EXPLANATION[slot.protectedAssignmentStatus]}</p>}
+            </li>
+          );
+        })}
+      </ul>
     </Surface>
   );
 }

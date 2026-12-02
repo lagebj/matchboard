@@ -193,6 +193,17 @@ export interface ProposalValidationOutcome {
   /** PR #867 remediation (E08-R3) — deliberate manual-only slots (`roleType === "FREE"`), excluded
    * from `requiredExactSlotCount`/exact coverage but never reported as an error. */
   freeFormationSlotIds: string[];
+  /** PR #867 remediation (E08-R11) — protected assignments occupying a `FREE` (manual-only)
+   * formation slot. Validated for integrity and match eligibility exactly like any other
+   * protected assignment (unknown-participant/duplicate/`matchEligibilityFor()` checks), but
+   * NEVER exact-positional suitability — `FREE` derives no target role, so there is nothing to
+   * classify. `protectedAssignmentStatus` is `MANUAL_OVERRIDE_AUTHORISED` when integrity/
+   * eligibility pass (a `FREE` placement is always manual by construction — there is no
+   * suitability question to ask, so none is asked), `INVALID`/`UNVERIFIABLE` otherwise.
+   * Deliberately excluded from `requiredExactSlotCount`/`coveredSimultaneously`/
+   * `unresolvedSlotCount`/`slotResults`, which remain scoped to real exact slots only — see
+   * `EXISTING_ASSIGNMENT_PRESERVATION.md`. */
+  freeSlotProtectedAssignments: SlotValidationResult[];
 }
 
 export type ProviderFailureStatus = "NOT_CONFIGURED" | "UNAVAILABLE" | "TIMEOUT" | "INVALID_OUTPUT" | "STALE";

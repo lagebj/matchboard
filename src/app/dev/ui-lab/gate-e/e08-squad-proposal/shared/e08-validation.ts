@@ -184,11 +184,23 @@ type ProtectedAssignmentValidation = {
  * and no confirmation requirement; `UNSUPPORTED` requires the fixture's own explicit
  * `positionalOverrideConfirmed` evidence — never invented here — or it is reported as invalid
  * rather than falsely described as automatically eligible.
+ *
+ * PR #867 remediation (E08-R11) — `targetRole` is `null` for a protected assignment occupying a
+ * `FREE` slot: integrity and match eligibility (unknown participant, duplicate, availability/
+ * same-round-conflict/League-or-Event eligibility) are validated identically regardless of
+ * whether an exact target role exists, because none of those checks depend on one. Only the
+ * positional-suitability classification below is conditional on a real `targetRole` — a `FREE`
+ * slot has no suitability question to ask, so it is never asked, and the placement resolves
+ * `MANUAL_OVERRIDE_AUTHORISED` once integrity/eligibility pass (never `VALID`, which this
+ * contract reserves for an actual automatic-eligibility classification). Previously, this
+ * function was only ever called from the per-slot loop over `requiredSlots` — which excludes
+ * `FREE` slots by construction — so a protected assignment on a `FREE` slot never ran through
+ * eligibility at all.
  */
 function validateProtectedAssignment(
   match: FixtureMatchContext,
   assignment: FixtureExistingAssignment,
-  targetRole: CanonicalTacticalPosition,
+  targetRole: CanonicalTacticalPosition | null,
   participantByRef: Map<string, FixtureParticipant>,
   duplicateProtectedPlayerRefs: Set<string>,
 ): ProtectedAssignmentValidation {
@@ -243,6 +255,13 @@ function validateProtectedAssignment(
         },
       ],
     };
+  }
+
+  if (targetRole === null) {
+    // FREE slot: integrity and match eligibility already passed above; there is no exact target
+    // role to classify suitability against, and none is invented. A legitimate manual-only
+    // placement, never an automatic positional claim.
+    return { status: "MANUAL_OVERRIDE_AUTHORISED", tier: null, automaticallyEligible: false, issues: [] };
   }
 
   const classification = classifyExactSuitability(declaredPositionsOf(participant), targetRole);
@@ -300,6 +319,7 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
       benchedProposedPlayerRefs: [],
       invalidFormationSlotIds: [],
       freeFormationSlotIds: [],
+      freeSlotProtectedAssignments: [],
     };
   }
 
@@ -615,6 +635,30 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
     blockingIssues.push({ code: "NO_EXACT_FORMATION_CONTEXT", message: "This match's formation carries no derivable exact slot geometry — automatic validation cannot proceed.", blocking: true });
   }
 
+  // PR #867 remediation (E08-R11, BLOCKING): a protected assignment occupying a FREE slot was
+  // never visited by the per-slot result loop below (it only iterates `requiredSlots`, which
+  // excludes FREE by construction) — its eligibility was never actually checked. Validated here,
+  // independently of the exact-slot loop, using the exact same `validateProtectedAssignment()`
+  // authority with `targetRole: null` so there is exactly one integrity/eligibility
+  // implementation, not two. Deliberately excluded from `requiredExactSlotCount`/
+  // `coveredSimultaneously`/`unresolvedSlotCount` — a FREE slot was never part of exact coverage.
+  const freeSlotProtectedAssignments: SlotValidationResult[] = [];
+  for (const assignment of protectedAssignments) {
+    if (!freeFormationSlotIds.includes(assignment.slotId)) continue;
+    const validation = validateProtectedAssignment(match, assignment, null, participantByRef, duplicateProtectedPlayerRefs);
+    blockingIssues.push(...validation.issues);
+    freeSlotProtectedAssignments.push({
+      slotId: assignment.slotId,
+      targetRole: "FREE",
+      resolvedPlayerRef: assignment.playerRef,
+      tier: validation.tier,
+      automaticallyEligible: validation.automaticallyEligible,
+      proposedPlayerRef: null,
+      protectedAssignment: true,
+      protectedAssignmentStatus: validation.status,
+    });
+  }
+
   // PR #867 remediation (E08-R8): a slot with conflicting existing-assignment ownership is
   // excluded from automatic matching too — the matcher must never silently "resolve" a slot
   // whose real existing ownership is itself unverified.
@@ -727,6 +771,51 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
     warnings.push({ code: "PROPOSED_PLAYER_NOT_ASSIGNED", message: `${participant.displayName} was proposed but is not automatically assigned to any slot.`, playerRef: ref, blocking: false });
   }
 
+  // PR #867 remediation (E08-R12, MAJOR): structural target validation (above) proves an
+  // `ALTERNATIVE_TO` intention NAMES a real, unprotected, unambiguous existing assignment — it
+  // does not prove the requested replacement actually happened. Both the proposer and the
+  // original target remain ordinary eligible candidates to the matcher below, which is free to
+  // leave the original in place (unchanged) or place the proposer in a completely different
+  // slot — either way the proposal could otherwise still reach VALID_ALTERNATIVE despite the
+  // specific substitution it asked for never occurring. Checked here, once resolution is known,
+  // against the real resolved slot the target's assignment occupies (never a slot invented from
+  // the proposer's own broad, unsided `roleIntention`).
+  for (const intention of survivingIntentions) {
+    if (intention.requestedAction !== "ALTERNATIVE_TO") continue;
+    const targetAssignments = assignmentsByPlayerRef.get(intention.alternativeToPlayerRef!) ?? [];
+    if (targetAssignments.length !== 1) continue; // structurally invalid target — already blocked above
+    const targetSlotId = targetAssignments[0]!.slotId;
+    const resolvedOccupant = slotResults.find((s) => s.slotId === targetSlotId)?.resolvedPlayerRef ?? null;
+    if (resolvedOccupant === intention.playerRef) continue; // fulfilled — the proposer now occupies the target slot
+
+    const proposerName = participantByRef.get(intention.playerRef)?.displayName ?? intention.playerRef;
+    const targetRequiredSlot = requiredSlots.find((s) => s.slotId === targetSlotId);
+    let reason: string;
+    if (!eligiblePlayerRefs.has(intention.playerRef)) {
+      reason = `${proposerName} is not eligible for this match.`;
+    } else if (!targetRequiredSlot) {
+      reason = `Slot ${targetSlotId} is not an automatically resolvable exact slot.`;
+    } else if (!classifyExactSuitability(declaredPositionsOf(participantByRef.get(intention.playerRef)!), targetRequiredSlot.targetRole).automaticallyEligible) {
+      reason = `${proposerName} does not meet the automatic positional-suitability threshold for the ${targetRequiredSlot.targetRole} slot.`;
+    } else if (resolvedOccupant === intention.alternativeToPlayerRef) {
+      reason = `${participantByRef.get(intention.alternativeToPlayerRef!)?.displayName ?? intention.alternativeToPlayerRef}'s original assignment at ${targetSlotId} was retained.`;
+    } else if (resolvedOccupant !== null) {
+      reason = `${participantByRef.get(resolvedOccupant)?.displayName ?? resolvedOccupant} occupies ${targetSlotId} instead.`;
+    } else {
+      const proposerElsewhere = slotResults.find((s) => s.resolvedPlayerRef === intention.playerRef);
+      reason = proposerElsewhere
+        ? `${proposerName} was assigned to ${proposerElsewhere.slotId} instead of ${targetSlotId}.`
+        : `${targetSlotId} remains unresolved.`;
+    }
+    blockingIssues.push({
+      code: "ALTERNATIVE_TARGET_NOT_REPLACED",
+      message: `${proposerName}'s proposed replacement at ${targetSlotId} was not fulfilled: ${reason}`,
+      playerRef: intention.playerRef,
+      slotId: targetSlotId,
+      blocking: true,
+    });
+  }
+
   const unresolvedSlotCount = slotResults.filter((s) => s.resolvedPlayerRef === null).length;
   const coveredSimultaneously = unresolvedSlotCount === 0 && requiredSlots.length > 0;
 
@@ -754,5 +843,6 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
     benchedProposedPlayerRefs,
     invalidFormationSlotIds,
     freeFormationSlotIds,
+    freeSlotProtectedAssignments,
   };
 }

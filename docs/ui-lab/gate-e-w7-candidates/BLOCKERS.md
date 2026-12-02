@@ -1,14 +1,16 @@
 # Gate E W7 (E08) — Blockers and known limitations
 
-Four independent review rounds found findings, all fixed before the current commit — see
+Five independent review rounds found findings, all fixed before the current commit — see
 `REVIEW_RECORD.md` for the full account, including a self-correction of this file's own earlier
 (premature) "nothing blocking" and "typecheck clean" claims (Round 2), Round 3's six findings
 (E08-R1 BLOCKING, E08-R2/R3/R4/R5 MAJOR, E08-R6 MINOR) on validation completeness and fixture
-provenance, and Round 4's four findings (E08-R7/R8 BLOCKING, E08-R9/R10 MAJOR) on
+provenance, Round 4's four findings (E08-R7/R8 BLOCKING, E08-R9/R10 MAJOR) on
 existing-assignment-graph integrity (player/slot uniqueness, referential integrity, and
-`ALTERNATIVE_TO` target resolution across the complete protected-plus-unprotected graph). No
-BLOCKING or MAJOR finding remains open as of the current commit. The items below are disclosed
-scope decisions and known gaps, not defects.
+`ALTERNATIVE_TO` target resolution across the complete protected-plus-unprotected graph), and
+Round 5's two findings (E08-R11 BLOCKING, E08-R12 MAJOR) on protected assignments occupying `FREE`
+slots and on `ALTERNATIVE_TO` requests whose requested substitution was never actually proven to
+have happened. No BLOCKING or MAJOR finding remains open as of the current commit. The items below
+are disclosed scope decisions and known gaps, not defects.
 
 ## Disclosed gaps
 
@@ -32,6 +34,27 @@ scope decisions and known gaps, not defects.
 4. **No dedicated 320px check.** E08's layout is a single column of cards at every width tested
    (390px, 1440px) with no dense multi-column grid, so 390px is the binding responsive constraint
    this wave's own layout introduces; a 320px check was not added. See `VISUAL_VS_CURRENT.md`.
+5. **An unprotected existing assignment on a `FREE` slot is eligibility-checked but not rendered
+   as its own output row.** (Found during Round 5's fresh independent final review.)
+   `ineligibleExistingAssigneeRefs` already checks every unprotected existing assignee's
+   eligibility regardless of which slot it occupies, so an ineligible one on a `FREE` slot is
+   correctly blocked — but no per-slot output structure (`slotResults` is exact-slot-only;
+   `freeSlotProtectedAssignments`, new in Round 5, is protected-only) ever shows it as a distinct
+   row the way a protected `FREE`-slot assignment now does. A UI completeness gap, not a safety
+   gap — the disposition is never wrong, just the display is incomplete for this one combination.
+6. **`ALTERNATIVE_TO` targeting an existing unprotected assignment that sits on a `FREE` slot can
+   structurally never be marked fulfilled.** (Also found during Round 5's review.) `FREE` slots are
+   excluded from automatic matching entirely, so `ALTERNATIVE_TARGET_NOT_REPLACED`'s "not an
+   automatically resolvable exact slot" reason always fires for this combination — safe-direction
+   (the proposal is always and correctly blocked, never falsely passed), but means this specific
+   kind of replacement request can never be automatically honoured by this validator. Disclosed,
+   not fixed, since fixing it would require inventing a manual-only "replacement" semantics this
+   wave's contract does not define.
+7. **A proposer ineligible for the match who also proposes `ALTERNATIVE_TO` produces two blocking
+   issues for the same root cause.** (Also found during Round 5's review.) The existing L2
+   eligibility check (`NOT_ELIGIBLE_FOR_MATCH`) and the new E08-R12 fulfillment check
+   (`ALTERNATIVE_TARGET_NOT_REPLACED`) both fire independently. Redundant messaging, not a
+   correctness defect — the proposal is correctly blocked either way.
 
 ## Capability preservation (section 23)
 

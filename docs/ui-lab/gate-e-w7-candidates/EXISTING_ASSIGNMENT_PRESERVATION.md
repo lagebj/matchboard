@@ -54,6 +54,21 @@ integrity contract:
 See `REVIEW_RECORD.md`'s "Round 4" entry and `e08-validation.test.ts`'s `E08-R7`/`E08-R8`/`E08-R9`/
 `E08-R10`/"assignment-graph invariants" describe blocks for the full account and regression tests.
 
+## Round 5 (PR #867, E08-R11): protected assignments on `FREE` slots were never validated
+
+A protected assignment can legitimately occupy a `FREE` slot (manual-only — no exact target role
+exists for it), but the per-slot loop that runs `validateProtectedAssignment()` only ever iterates
+`requiredSlots`, which excludes `FREE` by construction. The result: a protected assignment on a
+`FREE` slot was **preserved correctly but never validated at all** — not for availability, not for
+same-round conflict, not for League/Event eligibility, not for an unknown participant, not for
+duplicate protected ownership. Fixed with a dedicated stage that runs every such assignment through
+the exact same `validateProtectedAssignment()` authority with `targetRole: null` — one
+integrity/eligibility implementation, not two — skipping only the positional-suitability
+classification a manual-only slot has no use for. Results land on the new
+`freeSlotProtectedAssignments` field, rendered by the new `E08FreeSlotAssignments` component. See
+`REVIEW_RECORD.md`'s "Round 5" entry (E08-R11) for the full account, reproduction, and regression
+tests.
+
 ## `GATE-E-W7-E08-EXISTING` scenario
 
 `buildExistingSquadScenario(context)` builds a fuller plan than the base match: `GK`/`RB` protected
