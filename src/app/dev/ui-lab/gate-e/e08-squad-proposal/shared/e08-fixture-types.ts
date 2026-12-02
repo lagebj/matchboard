@@ -63,6 +63,12 @@ export interface FixtureExistingAssignment {
   /** A protected assignment may never be silently reassigned by the validator (section 15). */
   protected: boolean;
   source: AssignmentSource;
+  /** PR #867 remediation (E08-R1) — meaningful only for a `protected` assignment whose classified
+   * tier is `UNSUPPORTED` (ADR-0129): explicit fixture-local evidence that the coach confirmed
+   * this placement despite unsupported canonical suitability. Never inferred — its absence means
+   * the validator must report a blocking issue rather than invent a confirmation that was never
+   * recorded. `DEVELOPMENTAL` tier needs no such confirmation (a neutral manual annotation). */
+  positionalOverrideConfirmed?: boolean;
 }
 
 export interface FixtureMatchContext {
@@ -149,7 +155,25 @@ export interface SlotValidationResult {
    * was not used," at the proposal level rather than a fabricated per-slot comparison. */
   proposedPlayerRef: PlayerRef | null;
   protectedAssignment: boolean;
+  /** PR #867 remediation (E08-R1) — `null` when `protectedAssignment` is false. Preservation
+   * (never automatically reassigned) is a separate concern from validation (still eligible and
+   * positionally consistent): a protected assignment is an existing coach decision, not a source
+   * of canonical positional eligibility, and this field is how the validator reports the
+   * difference instead of silently treating "preserved" as "valid". */
+  protectedAssignmentStatus: ProtectedAssignmentStatus | null;
 }
+
+/**
+ * PR #867 remediation (E08-R1) — see `SlotValidationResult.protectedAssignmentStatus`.
+ * `VALID`: automatically eligible (NATURAL/STRONG/PLAUSIBLE) and passes match eligibility.
+ * `MANUAL_OVERRIDE_AUTHORISED`: not automatically eligible, but either a `DEVELOPMENTAL` tier
+ * (ADR-0129 neutral manual annotation, no confirmation required) or an `UNSUPPORTED` tier with
+ * the fixture's own `positionalOverrideConfirmed: true`.
+ * `INVALID`: fails match eligibility, is duplicated across protected slots, or is `UNSUPPORTED`
+ * with no confirmed override.
+ * `UNVERIFIABLE`: the assignment references an unknown participant.
+ */
+export type ProtectedAssignmentStatus = "VALID" | "MANUAL_OVERRIDE_AUTHORISED" | "INVALID" | "UNVERIFIABLE";
 
 export interface ProposalValidationOutcome {
   disposition: ProposalDisposition;
@@ -162,6 +186,13 @@ export interface ProposalValidationOutcome {
   requiredExactSlotCount: number;
   coveredSimultaneously: boolean;
   benchedProposedPlayerRefs: PlayerRef[];
+  /** PR #867 remediation (E08-R3) — non-`FREE` slots whose `roleType`/grid-coordinate combination
+   * does not derive a valid canonical position. Never silently dropped from the result; each one
+   * also carries a blocking `INVALID_FORMATION_SLOT_GEOMETRY` issue. */
+  invalidFormationSlotIds: string[];
+  /** PR #867 remediation (E08-R3) — deliberate manual-only slots (`roleType === "FREE"`), excluded
+   * from `requiredExactSlotCount`/exact coverage but never reported as an error. */
+  freeFormationSlotIds: string[];
 }
 
 export type ProviderFailureStatus = "NOT_CONFIGURED" | "UNAVAILABLE" | "TIMEOUT" | "INVALID_OUTPUT" | "STALE";

@@ -51,11 +51,22 @@ live by `classifyExactSuitability()` from these raw declared positions.
 
 ## Fixture integrity
 
-`computeFixtureFingerprint()` (`e08-validation.ts`) hashes every material fact: match identity,
-context, team, editability, every slot's id/roleType/grid, every participant's declared positions/
-best side/availability/core team/non-rotatable flag, every existing assignment, every rotation
-path, and every same-round conflict. `e08-validation.test.ts`'s "recomputes the fixture fingerprint
-independently and detects a real material change" test proves a single availability flip changes
-the hash. Every proposal's `inputFingerprint` is computed from the live match object at fixture-
-build time (`buildProposal()`), never hand-typed, so a valid scenario's proposal is always
-internally consistent by construction; the `STALE` test deliberately overrides it.
+`computeFixtureFingerprint()` (`e08-validation.ts`, `v2:` prefix as of PR #867 remediation E08-R5)
+hashes every material fact: match identity, context, team, **target team** (`targetTeamRef` —
+previously omitted, distinct from `teamRef`), editability, every slot's id/roleType/grid, every
+participant's declared positions/best side/availability/core team/non-rotatable flag/**kind**/
+**Event membership** (the last two previously omitted), every existing assignment (including the
+new `positionalOverrideConfirmed` flag), every rotation path, and every same-round conflict.
+`e08-validation.test.ts`'s "E08-R5" describe block proves fourteen distinct material changes each
+independently flip the hash (plus that reordering logically-equivalent records does not). Every
+proposal's `inputFingerprint` is computed from the live match object at fixture-build time
+(`buildProposal()`), never hand-typed, so a valid scenario's proposal is always internally
+consistent by construction; the `STALE` tests deliberately override or go stale by construction.
+
+`fixtureSha256` (`e08-fixture-data.ts`) hashes the fixture's complete provenance (PR #867
+remediation, E08-R6): every exported constant above, PLUS the full `match`/`proposal` content
+(minus each proposal's own *derived* `inputFingerprint`, which would make the hash circular) of
+both valid proposals, all ten invalid scenarios, and both League/Event existing-squad scenarios —
+not, as before, only the ten invalid scenarios' id strings. `e08-fixture-data.test.ts` rebuilds this
+structure independently of the exported `rawRecordsForHash` object and proves six distinct mutations
+each change the hash.

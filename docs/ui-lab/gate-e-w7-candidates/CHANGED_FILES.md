@@ -69,6 +69,27 @@ docs/ui-lab/gate-e-w7-candidates/BLOCKERS.md         — corrected the premature
 docs/ui-lab/gate-e-w7-candidates/candidate_manifest.json — corrected the top-level note to reflect both review passes and their fixes
 ```
 
+## Modified — PR #867 remediation round (E08-R1 through E08-R6; see REVIEW_RECORD.md "Round 3")
+
+```
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-validation.ts     — E08-R1: new validateProtectedAssignment() + matchEligibilityFor() reused for protected assignments; E08-R2: every L1 structural rejection now also pushes a blocking issue; new requestedAction/role-vocabulary/alternative-reference checks; E08-R3: duplicate/invalid/FREE formation slots classified explicitly before matching; E08-R4: eventEligibility() rewritten as a positive allowlist; E08-R5: computeFixtureFingerprint() now covers eventMembership/kind/targetTeamRef/positionalOverrideConfirmed, bumped to v2:
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-fixture-types.ts  — new positionalOverrideConfirmed on FixtureExistingAssignment; new ProtectedAssignmentStatus type + protectedAssignmentStatus on SlotValidationResult; new invalidFormationSlotIds/freeFormationSlotIds on ProposalValidationOutcome
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-fixture-data.ts   — E08-R6: rawRecordsForHash now includes full valid/invalid/existing-squad match+proposal source content (proposal content minus its own derived inputFingerprint), not just the ten invalid-scenario ids
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/shared/e08-proposal-panel.tsx — protected-slot tone/explanation now distinguishes VALID/MANUAL_OVERRIDE_AUTHORISED/INVALID/UNVERIFIABLE instead of collapsing every non-automatically-eligible protected slot into the same "danger" presentation
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/__tests__/e08-validation.test.ts — 53 new tests: nine E08-R1, nine E08-R2, seven E08-R3, seven E08-R4, fourteen E08-R5, one central-invariant test, plus two existing tests strengthened (ten-code set, protected-assignment status)
+src/app/dev/ui-lab/gate-e/e08-squad-proposal/__tests__/e08-fixture-data.test.ts — rewritten to construct an independent copy of the hash input (never reusing rawRecordsForHash) and verify six distinct material changes each flip fixtureSha256
+e2e/ui-lab-gate-e.spec.ts — one new E08-EXISTING test demonstrating a previously-valid result replaced by an invalid one when switching to the rejected alternative (section 12's required browser-level transition proof)
+docs/ui-lab/gate-e-w7-candidates/REVIEW_RECORD.md               — appended "Round 3" section (previous rounds preserved verbatim)
+docs/ui-lab/gate-e-w7-candidates/BLOCKERS.md                    — review-round count updated
+docs/ui-lab/gate-e-w7-candidates/ELIGIBILITY_AUTHORITY_MATRIX.md — documented the E08-R1/R4 fixes
+docs/ui-lab/gate-e-w7-candidates/EXACT_SLOT_VALIDATION_MATRIX.md — documented the E08-R3 fix
+docs/ui-lab/gate-e-w7-candidates/EXISTING_ASSIGNMENT_PRESERVATION.md — corrected the "purely for display" claim; documented E08-R1
+docs/ui-lab/gate-e-w7-candidates/PROPOSAL_AND_VALIDATION_CONTRACT.md — L1–L4 pipeline description rewritten for E08-R1/R2/R3/R4
+docs/ui-lab/gate-e-w7-candidates/DATA_TRUTH_AND_FIXTURES.md      — documented the E08-R5/R6 fixes
+docs/ui-lab/gate-e-w7-candidates/INTERACTION_AND_STATE_AUDIT.md  — corrected the stale "27 Vitest node tests" count to 92
+docs/ui-lab/gate-e-w7-candidates/candidate_manifest.json         — fixtureSha256 updated (new value, all four candidates); note describes Round 3
+```
+
 ## Not touched
 
 No production Event, League, selection, AI, or position-domain source file was modified. No

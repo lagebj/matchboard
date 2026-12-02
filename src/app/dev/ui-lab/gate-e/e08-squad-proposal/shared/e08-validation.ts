@@ -18,14 +18,16 @@
 import { deriveExactTargetRole } from "@/domain/positions/slot-target";
 import { classifyExactSuitability, type DeclaredPositions } from "@/domain/positions/suitability";
 import { matchSlotsToCandidates, type SafeMatchCandidate, type SafeMatchSlot } from "@/domain/positions/matching";
-import type { CanonicalTacticalPosition } from "@/domain/positions/roles";
+import { isSourceRole, type CanonicalTacticalPosition } from "@/domain/positions/roles";
 import { getTargetTeamEligibility } from "@/lib/selection/get-target-team-eligibility";
 import { canMoveForRole, type RotationPathEdge } from "@/lib/selection/rotation-path-policy";
 import type {
+  FixtureExistingAssignment,
   FixtureMatchContext,
   FixtureParticipant,
   ProposalDisposition,
   ProposalValidationOutcome,
+  ProtectedAssignmentStatus,
   SlotValidationResult,
   SquadProposalPayload,
   ValidationIssue,
@@ -41,23 +43,38 @@ function fnv1a(input: string): string {
 }
 
 /** Deterministic hash over every raw fact that materially affects validation outcome. Changing
- * any of these must change the fingerprint (section 16) — recomputed independently in tests. */
+ * any of these must change the fingerprint (section 16) — recomputed independently in tests.
+ *
+ * PR #867 remediation (E08-R5): a dependency audit against every field the validator actually
+ * reads found three omissions — `eventMembership` and `kind` (both read by `eventEligibility()`/
+ * guest handling) and `targetTeamRef` (read by `leagueEligibility()`, and distinct from `teamRef`
+ * when a match's own team differs from the League target team). Bumped to `v2:` since the
+ * composition changed — there is no external consumer or persisted `v1:` fingerprint anywhere in
+ * this fixture family (every proposal is built fresh by `buildProposal()` calling this same
+ * function), so the bump is purely a documentation signal, not a migration. */
 export function computeFixtureFingerprint(match: FixtureMatchContext): string {
   const parts = [
     match.matchRef,
     match.context,
     match.teamRef,
+    match.targetTeamRef ?? "",
     match.editable ? "1" : "0",
     match.slots.map((s) => `${s.slotId}:${s.roleType}:${s.gridX}:${s.gridY}`).join(","),
     match.participants
-      .map((p) => `${p.ref}:${p.primaryPosition ?? ""}:${p.secondaryPosition ?? ""}:${p.tertiaryPosition ?? ""}:${p.bestSide ?? ""}:${p.availableForMatch}:${p.coreTeamRef ?? ""}:${p.nonRotatable ?? false}`)
+      .map(
+        (p) =>
+          `${p.ref}:${p.kind}:${p.primaryPosition ?? ""}:${p.secondaryPosition ?? ""}:${p.tertiaryPosition ?? ""}:${p.bestSide ?? ""}:${p.availableForMatch}:${p.coreTeamRef ?? ""}:${p.nonRotatable ?? false}:${p.eventMembership ?? ""}`,
+      )
       .sort()
       .join(","),
-    match.existingAssignments.map((a) => `${a.slotId}:${a.playerRef}:${a.protected}:${a.source}`).sort().join(","),
+    match.existingAssignments
+      .map((a) => `${a.slotId}:${a.playerRef}:${a.protected}:${a.source}:${a.positionalOverrideConfirmed ?? false}`)
+      .sort()
+      .join(","),
     (match.rotationPaths ?? []).map((r) => `${r.fromTeamRef}>${r.toTeamRef}:${r.role}:${r.active}`).sort().join(","),
     (match.sameRoundConflicts ?? []).map((c) => `${c.playerRef}@${c.conflictingMatchRef}`).sort().join(","),
   ];
-  return `v1:${fnv1a(parts.join("|"))}`;
+  return `v2:${fnv1a(parts.join("|"))}`;
 }
 
 function declaredPositionsOf(p: FixtureParticipant): DeclaredPositions {
@@ -94,10 +111,19 @@ function leagueEligibility(match: FixtureMatchContext, participant: FixtureParti
 function eventEligibility(participant: FixtureParticipant): { allowed: boolean; reason: string } {
   // Fixture-local reproduction of assertEligibleEventMatchPlayer()'s decision rule: in the
   // squad, or an approved support/helper assignment. See file header.
-  if (participant.eventMembership === "NONE") {
-    return { allowed: false, reason: "Participant is not in the squad and is not a support helper for this match." };
+  //
+  // PR #867 remediation (E08-R4): this was a negative check (`=== "NONE"` → reject, else allow),
+  // which fails OPEN for `undefined`/`null`/any unrecognised value — `eventMembership` is an
+  // OPTIONAL field on `FixtureParticipant`, so a participant with no membership fact at all was
+  // being silently granted eligibility. A positive allowlist — only an explicit, recognised value
+  // ever grants participation — closes this regardless of what the field actually contains.
+  if (participant.eventMembership === "SQUAD") {
+    return { allowed: true, reason: "Eligible as a squad member for this match." };
   }
-  return { allowed: true, reason: participant.eventMembership === "HELPER" ? "Eligible as a support helper for this match." : "Eligible as a squad member for this match." };
+  if (participant.eventMembership === "HELPER") {
+    return { allowed: true, reason: "Eligible as a support helper for this match." };
+  }
+  return { allowed: false, reason: "Participant is not in the squad and is not a support helper for this match." };
 }
 
 type MatchEligibilityResult = { allowed: true; message: string } | { allowed: false; code: string; message: string };
@@ -124,11 +150,121 @@ function matchEligibilityFor(match: FixtureMatchContext, participant: FixturePar
   return { allowed: true, message: eligibility.reason };
 }
 
+type ProtectedAssignmentValidation = {
+  status: ProtectedAssignmentStatus;
+  tier: SlotValidationResult["tier"];
+  automaticallyEligible: boolean;
+  issues: ValidationIssue[];
+};
+
+/**
+ * PR #867 remediation (E08-R1) — a protected assignment is an existing coach decision: it must
+ * never be automatically reassigned (preservation), but that is a completely separate question
+ * from whether it is still eligible, consistent, and positionally defensible (validation). The
+ * previous implementation only ever computed a positional classification for display and never
+ * let an invalid classification, an unavailable/ineligible player, or a duplicate assignment
+ * affect the proposal's disposition at all.
+ *
+ * ADR-0129's manual-override ladder is preserved, not collapsed: `NATURAL`/`STRONG`/`PLAUSIBLE`
+ * need nothing extra; `DEVELOPMENTAL` is a legitimate manual placement with a neutral annotation
+ * and no confirmation requirement; `UNSUPPORTED` requires the fixture's own explicit
+ * `positionalOverrideConfirmed` evidence — never invented here — or it is reported as invalid
+ * rather than falsely described as automatically eligible.
+ */
+function validateProtectedAssignment(
+  match: FixtureMatchContext,
+  assignment: FixtureExistingAssignment,
+  targetRole: CanonicalTacticalPosition,
+  participantByRef: Map<string, FixtureParticipant>,
+  duplicateProtectedPlayerRefs: Set<string>,
+): ProtectedAssignmentValidation {
+  const participant = participantByRef.get(assignment.playerRef);
+  if (!participant) {
+    return {
+      status: "UNVERIFIABLE",
+      tier: null,
+      automaticallyEligible: false,
+      issues: [
+        {
+          code: "UNKNOWN_PROTECTED_PLAYER",
+          message: `The protected assignment for ${assignment.slotId} references an unknown player (${assignment.playerRef}).`,
+          slotId: assignment.slotId,
+          playerRef: assignment.playerRef,
+          blocking: true,
+        },
+      ],
+    };
+  }
+
+  if (duplicateProtectedPlayerRefs.has(assignment.playerRef)) {
+    return {
+      status: "INVALID",
+      tier: null,
+      automaticallyEligible: false,
+      issues: [
+        {
+          code: "DUPLICATE_PROTECTED_ASSIGNMENT",
+          message: `${participant.displayName} is protected-assigned to more than one exact match slot (including ${assignment.slotId}).`,
+          slotId: assignment.slotId,
+          playerRef: assignment.playerRef,
+          blocking: true,
+        },
+      ],
+    };
+  }
+
+  const eligibility = matchEligibilityFor(match, participant);
+  if (!eligibility.allowed) {
+    return {
+      status: "INVALID",
+      tier: null,
+      automaticallyEligible: false,
+      issues: [
+        {
+          code: "PROTECTED_ASSIGNMENT_INELIGIBLE",
+          message: `${participant.displayName}'s protected assignment (${assignment.slotId}) is no longer valid: ${eligibility.message}`,
+          slotId: assignment.slotId,
+          playerRef: assignment.playerRef,
+          blocking: true,
+        },
+      ],
+    };
+  }
+
+  const classification = classifyExactSuitability(declaredPositionsOf(participant), targetRole);
+  if (classification.automaticallyEligible) {
+    return { status: "VALID", tier: classification.tier, automaticallyEligible: true, issues: [] };
+  }
+  if (classification.tier === "DEVELOPMENTAL") {
+    return { status: "MANUAL_OVERRIDE_AUTHORISED", tier: classification.tier, automaticallyEligible: false, issues: [] };
+  }
+  if (assignment.positionalOverrideConfirmed) {
+    return { status: "MANUAL_OVERRIDE_AUTHORISED", tier: classification.tier, automaticallyEligible: false, issues: [] };
+  }
+  return {
+    status: "INVALID",
+    tier: classification.tier,
+    automaticallyEligible: false,
+    issues: [
+      {
+        code: "PROTECTED_ASSIGNMENT_UNSUPPORTED_POSITION",
+        message: `${participant.displayName}'s protected assignment (${assignment.slotId}) has unsupported positional suitability for ${targetRole} and no confirmed manual override.`,
+        slotId: assignment.slotId,
+        playerRef: assignment.playerRef,
+        blocking: true,
+      },
+    ],
+  };
+}
+
 export function validateSquadProposal(match: FixtureMatchContext, proposal: SquadProposalPayload): ProposalValidationOutcome {
   const participantByRef = new Map(match.participants.map((p) => [p.ref, p]));
   const protectedAssignments = match.existingAssignments.filter((a) => a.protected);
   const protectedSlotByRef = new Map(protectedAssignments.map((a) => [a.playerRef, a.slotId]));
   const protectedPlayerRefs = new Set(protectedAssignments.map((a) => a.playerRef));
+  const protectedPlayerCounts = new Map<string, number>();
+  for (const a of protectedAssignments) protectedPlayerCounts.set(a.playerRef, (protectedPlayerCounts.get(a.playerRef) ?? 0) + 1);
+  const duplicateProtectedPlayerRefs = new Set([...protectedPlayerCounts.entries()].filter(([, count]) => count > 1).map(([ref]) => ref));
 
   const blockingIssues: ValidationIssue[] = [];
   const warnings: ValidationIssue[] = [];
@@ -148,6 +284,8 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
       requiredExactSlotCount: 0,
       coveredSimultaneously: false,
       benchedProposedPlayerRefs: [],
+      invalidFormationSlotIds: [],
+      freeFormationSlotIds: [],
     };
   }
 
@@ -158,14 +296,36 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
   }
 
   // ── L1: proposal structure ────────────────────────────────────────
+  //
+  // PR #867 remediation (E08-R2): every structural rejection below now ALSO pushes a blocking
+  // issue, not merely a `rejectedIntentions` entry — previously, an unknown reference or a
+  // missing required field was recorded for display but did not itself prevent VALID_ALTERNATIVE
+  // when the remaining, structurally-sound intentions happened to still cover every slot. A
+  // structurally invalid proposal is never a fully valid alternative, regardless of how much of
+  // the rest of it happens to be usable. Also new: requested-action and role-vocabulary
+  // validation (neither existed before) and a required `alternativeToPlayerRef` check for
+  // `ALTERNATIVE_TO` (previously treated as "just an ordinary alternative" when absent, which
+  // cannot be right — there is nothing to be an alternative TO).
   const seenRefs = new Set<string>();
   const survivingIntentions = proposal.intentions.filter((intention) => {
     if (!intention.playerRef || !intention.roleIntention) {
       rejectedIntentions.push({ playerRef: intention.playerRef || "(missing)", reason: "Missing required field." });
+      blockingIssues.push({
+        code: "MISSING_REQUIRED_FIELD",
+        message: `A proposed intention is missing a required field (player reference or role intention).`,
+        playerRef: intention.playerRef || undefined,
+        blocking: true,
+      });
       return false;
     }
     if (!participantByRef.has(intention.playerRef)) {
       rejectedIntentions.push({ playerRef: intention.playerRef, reason: "Unknown player reference." });
+      blockingIssues.push({
+        code: "UNKNOWN_PLAYER_REFERENCE",
+        message: `Proposed player ${intention.playerRef} is not a known participant for this match.`,
+        playerRef: intention.playerRef,
+        blocking: true,
+      });
       return false;
     }
     if (seenRefs.has(intention.playerRef)) {
@@ -175,11 +335,40 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
     }
     seenRefs.add(intention.playerRef);
 
+    if (intention.requestedAction !== "INCLUDE" && intention.requestedAction !== "ALTERNATIVE_TO") {
+      rejectedIntentions.push({ playerRef: intention.playerRef, reason: "Invalid requested-action value." });
+      blockingIssues.push({
+        code: "INVALID_REQUESTED_ACTION",
+        message: `${intention.playerRef}'s requested action ("${String(intention.requestedAction)}") is not recognised.`,
+        playerRef: intention.playerRef,
+        blocking: true,
+      });
+      return false;
+    }
+
+    if (!isSourceRole(intention.roleIntention)) {
+      rejectedIntentions.push({ playerRef: intention.playerRef, reason: "Unsupported role intention." });
+      blockingIssues.push({
+        code: "UNSUPPORTED_ROLE_INTENTION",
+        message: `${intention.playerRef}'s proposed role ("${intention.roleIntention}") is not a recognised source-role vocabulary value.`,
+        playerRef: intention.playerRef,
+        blocking: true,
+      });
+      return false;
+    }
+
     if (intention.requestedAction === "ALTERNATIVE_TO") {
-      if (!intention.alternativeToPlayerRef || !protectedSlotByRef.has(intention.alternativeToPlayerRef)) {
-        // ALTERNATIVE_TO naming a non-protected / non-existent assignment is not a violation —
-        // it is just an ordinary alternative for an open slot once resolved below.
-      } else {
+      if (!intention.alternativeToPlayerRef) {
+        rejectedIntentions.push({ playerRef: intention.playerRef, reason: "Missing required alternative reference." });
+        blockingIssues.push({
+          code: "MISSING_ALTERNATIVE_REFERENCE",
+          message: `${intention.playerRef}'s alternative proposal does not name which existing assignment it replaces.`,
+          playerRef: intention.playerRef,
+          blocking: true,
+        });
+        return false;
+      }
+      if (protectedSlotByRef.has(intention.alternativeToPlayerRef)) {
         blockingIssues.push({
           code: "PROTECTED_ASSIGNMENT_VIOLATION",
           message: `${intention.playerRef} is proposed as an alternative to ${intention.alternativeToPlayerRef}, an existing protected assignment.`,
@@ -189,6 +378,8 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
         rejectedIntentions.push({ playerRef: intention.playerRef, reason: "Targets a protected assignment." });
         return false;
       }
+      // ALTERNATIVE_TO naming a non-protected / non-existent assignment is not a violation —
+      // it is just an ordinary alternative for an open slot once resolved below.
     }
 
     if (!intention.evidenceRef && !intention.rationale) {
@@ -233,9 +424,42 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
   }
 
   // ── L3/L4: exact positional eligibility + deterministic simultaneous coverage ────────────
-  const requiredSlots = match.slots
+  //
+  // PR #867 remediation (E08-R3): previously, any slot whose roleType/grid-coordinate combination
+  // didn't derive a target role simply vanished from `requiredSlots` — indistinguishable from a
+  // deliberate `FREE` slot, and only caught at all when EVERY slot was like that. A single
+  // invalid slot among several valid ones produced no issue, let the remaining slots "complete"
+  // coverage, and could still reach VALID_ALTERNATIVE. Every slot is now classified explicitly:
+  // a genuinely duplicate slot id, a deliberate FREE (manual-only, never an error), a derivable
+  // exact slot, or an invalid one — and an invalid slot always raises its own blocking issue
+  // rather than being silently excluded.
+  const slotIdCounts = new Map<string, number>();
+  for (const s of match.slots) slotIdCounts.set(s.slotId, (slotIdCounts.get(s.slotId) ?? 0) + 1);
+  const duplicateSlotIds = new Set([...slotIdCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id));
+  for (const slotId of duplicateSlotIds) {
+    blockingIssues.push({ code: "DUPLICATE_FORMATION_SLOT_ID", message: `Slot id ${slotId} appears more than once in this match's formation.`, slotId, blocking: true });
+  }
+  const distinctSlots = match.slots.filter((s) => !duplicateSlotIds.has(s.slotId));
+
+  const freeFormationSlotIds = distinctSlots.filter((s) => s.roleType === "FREE").map((s) => s.slotId);
+  const invalidFormationSlotIds: string[] = [];
+  const requiredSlots = distinctSlots
     .map((slot) => ({ slotId: slot.slotId, targetRole: deriveExactTargetRole(slot.roleType, slot.gridX, slot.gridY) }))
-    .filter((s): s is { slotId: string; targetRole: CanonicalTacticalPosition } => s.targetRole !== null);
+    .filter((s): s is { slotId: string; targetRole: CanonicalTacticalPosition } => {
+      if (s.targetRole !== null) return true;
+      if (freeFormationSlotIds.includes(s.slotId)) return false; // deliberate manual-only, not an error
+      invalidFormationSlotIds.push(s.slotId);
+      return false;
+    });
+
+  for (const slotId of invalidFormationSlotIds) {
+    blockingIssues.push({
+      code: "INVALID_FORMATION_SLOT_GEOMETRY",
+      message: `Slot ${slotId} has a role type/grid-coordinate combination that does not derive a valid canonical position.`,
+      slotId,
+      blocking: true,
+    });
+  }
 
   if (requiredSlots.length === 0 && match.slots.length > 0) {
     blockingIssues.push({ code: "NO_EXACT_FORMATION_CONTEXT", message: "This match's formation carries no derivable exact slot geometry — automatic validation cannot proceed.", blocking: true });
@@ -267,16 +491,17 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
   for (const slot of requiredSlots) {
     const protectedFor = protectedAssignments.find((a) => a.slotId === slot.slotId);
     if (protectedFor) {
-      const participant = participantByRef.get(protectedFor.playerRef);
-      const classification = participant ? classifyExactSuitability(declaredPositionsOf(participant), slot.targetRole) : null;
+      const validation = validateProtectedAssignment(match, protectedFor, slot.targetRole, participantByRef, duplicateProtectedPlayerRefs);
+      blockingIssues.push(...validation.issues);
       slotResults.push({
         slotId: slot.slotId,
         targetRole: slot.targetRole,
         resolvedPlayerRef: protectedFor.playerRef,
-        tier: classification?.tier ?? null,
-        automaticallyEligible: classification?.automaticallyEligible ?? false,
+        tier: validation.tier,
+        automaticallyEligible: validation.automaticallyEligible,
         proposedPlayerRef: null,
         protectedAssignment: true,
+        protectedAssignmentStatus: validation.status,
       });
       continue;
     }
@@ -292,6 +517,7 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
         automaticallyEligible: true,
         proposedPlayerRef: explicitlyProposedForThisPlayer ? assignment.candidateId : null,
         protectedAssignment: false,
+        protectedAssignmentStatus: null,
       });
     } else {
       // No automatically eligible candidate — show the strongest non-eligible contender for
@@ -323,6 +549,7 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
         automaticallyEligible: false,
         proposedPlayerRef: bestRef,
         protectedAssignment: false,
+        protectedAssignmentStatus: null,
       });
     }
   }
@@ -360,5 +587,7 @@ export function validateSquadProposal(match: FixtureMatchContext, proposal: Squa
     requiredExactSlotCount: requiredSlots.length,
     coveredSimultaneously,
     benchedProposedPlayerRefs,
+    invalidFormationSlotIds,
+    freeFormationSlotIds,
   };
 }

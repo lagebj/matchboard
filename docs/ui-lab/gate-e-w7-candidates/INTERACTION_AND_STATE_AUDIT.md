@@ -31,8 +31,9 @@ save-state design.
 - `e2e/ui-lab-gate-e.spec.ts`'s E08 suite intercepts every `POST` request carrying a `next-action`
   header and every `/api/ai/` request across all four candidates and asserts both lists are empty.
 - `validateSquadProposal()` is a pure function: `(FixtureMatchContext, SquadProposalPayload) =>
-  ProposalValidationOutcome`, no side effects, verified directly by 27 Vitest node tests with no
-  mocks.
+  ProposalValidationOutcome`, no side effects, verified directly by 92 Vitest node tests with no
+  mocks (39 after the independent-review fixes; +53 from the PR #867 remediation round, E08-R1
+  through E08-R6 — see `REVIEW_RECORD.md`).
 
 ## Browser Back / direct load
 

@@ -163,3 +163,132 @@ file existed:
   Corrected in this commit to reflect both passes and the fixes.
 - `CHANGED_FILES.md` did not yet list the files this record's fixes touched. Corrected in this
   commit.
+
+## Round 3 — PR #867 remediation: E08-R1 through E08-R6
+
+A fresh-context independent source review of commit `93938df3bec7296b03e5d7f896a8f48f71b06e80`
+(the reviewed HEAD after Round 2, with technical CI, Security, the production build, and all 159
+Gate E browser tests already green) found six further findings. The essential invariant this round
+enforces: **a proposal must never receive `VALID_ALTERNATIVE` while any required match condition,
+structural requirement, or exact-slot validation remains unverified or invalid.**
+
+### E08-R1 — BLOCKING, fixed: protected assignments bypassed eligibility, suitability, and
+assignment-integrity checks entirely
+
+The protected-assignment branch in `validateSquadProposal()` computed a positional classification
+for display only — it never let an unavailable/ineligible protected player, a duplicate protected
+assignment (one player protected into two exact slots), an unknown protected player reference, or
+an `UNSUPPORTED`-tier positional fit with no confirmed override affect `blockingIssues` or
+`disposition` at all. Reproduced directly: patching the protected goalkeeper (`P01`) to
+`availableForMatch: false` against an otherwise-valid League proposal still returned
+`VALID_ALTERNATIVE`.
+
+**Fix:** extracted `validateProtectedAssignment()` — preservation (never automatically reassigned)
+and validation (still eligible, non-duplicate, positionally defensible) are now separate concerns.
+Every protected assignment is run through the same `matchEligibilityFor()` gate as a newly
+proposed player, checked for an unknown participant, checked against every other protected
+assignment for the same player, and classified against ADR-0129's manual-override ladder:
+`NATURAL`/`STRONG`/`PLAUSIBLE` need nothing extra; `DEVELOPMENTAL` is a legitimate manual placement
+with a neutral annotation (no confirmation required); `UNSUPPORTED` requires the fixture's own new
+`positionalOverrideConfirmed` evidence on `FixtureExistingAssignment` — never invented — or the
+assignment is reported `INVALID` with a `PROTECTED_ASSIGNMENT_UNSUPPORTED_POSITION` blocking issue.
+New `ProtectedAssignmentStatus` (`VALID`/`MANUAL_OVERRIDE_AUTHORISED`/`INVALID`/`UNVERIFIABLE`) is
+exposed on `SlotValidationResult.protectedAssignmentStatus` and surfaced in
+`E08ExactSlotValidation` with a distinct tone and explanation per status, so a legitimate manual
+placement no longer renders identically to a genuinely invalid one. New blocking codes:
+`UNKNOWN_PROTECTED_PLAYER`, `DUPLICATE_PROTECTED_ASSIGNMENT`, `PROTECTED_ASSIGNMENT_INELIGIBLE`,
+`PROTECTED_ASSIGNMENT_UNSUPPORTED_POSITION`. Nine regression tests added
+(`e08-validation.test.ts`, "E08-R1" describe block).
+
+### E08-R2 — MAJOR, fixed: a structurally rejected proposal entry could coexist with
+`VALID_ALTERNATIVE`
+
+A missing required field or an unknown player reference was recorded in `rejectedIntentions` but
+never pushed a `blockingIssues` entry — if the remaining, structurally-sound intentions still
+covered every slot, the proposal could still reach `VALID_ALTERNATIVE`. There was also no
+validation at all of `requestedAction` (any string was accepted) or of `roleIntention` against the
+canonical source-role vocabulary, and an `ALTERNATIVE_TO` intention with no
+`alternativeToPlayerRef` was treated as "just an ordinary alternative" rather than rejected.
+
+**Fix:** every structural rejection now also pushes a blocking issue
+(`MISSING_REQUIRED_FIELD`, `UNKNOWN_PLAYER_REFERENCE`, `INVALID_REQUESTED_ACTION`,
+`UNSUPPORTED_ROLE_INTENTION`, `MISSING_ALTERNATIVE_REFERENCE`), validated via the real
+`isSourceRole()` from `@/domain/positions/roles` (never a reinvented taxonomy — `"W"` remains
+valid). The existing `MISSING_EVIDENCE` non-blocking warning is unchanged — missing advisory
+evidence still never becomes a fabricated domain error. Nine regression tests added (`e08-
+validation.test.ts`, "E08-R2" describe block), each starting from an otherwise-complete valid
+proposal per the brief's explicit requirement, not merely a proposal already missing players.
+
+### E08-R3 — MAJOR, fixed: an invalid formation slot could disappear from required-slot validation
+
+Any slot whose `roleType`/grid-coordinate combination didn't derive a target role was dropped from
+`requiredSlots` with no distinction from a deliberate `FREE` slot, and `NO_EXACT_FORMATION_CONTEXT`
+only fired when *every* slot was like that — six valid slots plus one contradictory one produced no
+issue at all for the dropped slot and could still reach `VALID_ALTERNATIVE` via the remaining six.
+
+**Fix:** every slot is now classified explicitly — duplicate slot id, deliberate `FREE`
+(manual-only, never an error), valid exact slot, or invalid (contradictory roleType/geometry or an
+out-of-range coordinate) — before building the matching input. An invalid slot always raises its
+own `INVALID_FORMATION_SLOT_GEOMETRY` blocking issue; a duplicate slot id raises
+`DUPLICATE_FORMATION_SLOT_ID`. Two new outcome fields, `invalidFormationSlotIds` and
+`freeFormationSlotIds`, make the distinction visible to callers/tests without redefining
+`coveredSimultaneously`'s existing meaning. Seven regression tests added.
+
+### E08-R4 — MAJOR, fixed: missing Event membership could be treated as eligible (fail-open)
+
+`eventEligibility()` was a negative check (`=== "NONE"` → reject, else allow) against an *optional*
+field — a participant with `eventMembership: undefined` (or any unrecognised value) was silently
+granted eligibility.
+
+**Fix:** rewritten as a positive allowlist — only `"SQUAD"` or `"HELPER"` ever grants
+participation; `undefined`, `null`, `"NONE"`, and any unrecognised value are all rejected
+identically. A guest's Event participation (membership) remains distinct from their positional
+suitability (still correctly unresolved with no declared position — unaffected by this fix).
+Seven regression tests added.
+
+### E08-R5 — MAJOR, fixed: the input fingerprint omitted material eligibility/context facts
+
+`computeFixtureFingerprint()` omitted `eventMembership`, participant `kind`, and `targetTeamRef` —
+a material change to any of these would not make an existing proposal `STALE`.
+
+**Fix:** all three added to the hashed parts; `positionalOverrideConfirmed` also added (new on
+`FixtureExistingAssignment` from E08-R1). Bumped to a `v2:` prefix as a documentation signal only —
+no external consumer or persisted `v1:` fingerprint exists in this fixture family. Fourteen
+regression tests added, covering every field the validator reads (including that reordering
+logically-equivalent records does *not* change the fingerprint, and that a provider cannot clear
+staleness by simply re-asserting the original fingerprint value).
+
+### E08-R6 — MINOR, fixed: the fixture provenance hash excluded complete scenario source records
+
+`rawRecordsForHash` hashed `INVALID_SCENARIOS.map((s) => s.id)` — the ten scenario *labels*, not
+their match/proposal content. A scenario's facts could change completely without changing
+`fixtureSha256`.
+
+**Fix:** every scenario's full `match` and `proposal` (minus the proposal's own *derived*
+`inputFingerprint` — hashing that would make the fixture hash partly depend on its own validator's
+output, the circularity the brief explicitly forbids) is now included, alongside the
+previously-absent valid-proposal and existing-squad fixtures. `e08-fixture-data.test.ts` was
+rewritten to construct its own independent copy of this structure from the exported
+builders/constants (never reusing `rawRecordsForHash` itself) and verify six distinct material
+changes each actually change the hash.
+
+### Verification after Round 3's fixes
+
+- `npx vitest run .../e08-validation.test.ts .../e08-fixture-data.test.ts` — 92/92 passed (39
+  before this round + 53 new).
+- `npx vitest run src/app/dev/ui-lab/gate-e/e08-squad-proposal/ --config
+  vitest.config.components.ts` — 17/17 passed, unchanged.
+- `NODE_OPTIONS=--max-old-space-size=6144 npx tsc --noEmit` — clean, zero errors.
+- `npm run lint` — 0 errors, same 3 pre-existing unrelated warnings as Round 2.
+- Real local dev server + `npx playwright test e2e/ui-lab-gate-e.spec.ts --project=ui-lab-gate-e`:
+  full Gate E suite, 159 passed / 1 failed — the failure is the same pre-existing, independently
+  reproduced, unrelated E02 "version staleness" link failure disclosed in `BLOCKERS.md` since
+  Round 2; all 18 E08 tests (17 existing + 1 new, covering the "valid alternative replaced by an
+  invalid one when a material fact changes" requirement via the EXISTING candidate's real
+  Alternative control) pass.
+- `fixtureSha256` recomputed and updated in `candidate_manifest.json` for all four candidates
+  (new value: `4756462ab02785a247fa21783de3ad6e6611c9357d2d825c3544be7cfd20cedf`) — the fixture's
+  own authored facts are unchanged; only what is hashed became complete.
+
+No BLOCKING or MAJOR finding remains open as of commit `93938df3bec7296b03e5d7f896a8f48f71b06e80`'s
+remediation.

@@ -4,7 +4,7 @@ import { Surface } from "@/components/ui/surface";
 import { SectionHeader } from "@/components/ui/section-header";
 import { StatusText, type StatusTone } from "@/components/touchline";
 import { E08PitchView } from "./e08-pitch-view";
-import type { FixtureMatchContext, FixtureParticipant, ProposalValidationOutcome, SquadProposalPayload } from "./e08-fixture-types";
+import type { FixtureMatchContext, FixtureParticipant, ProposalValidationOutcome, SlotValidationResult, SquadProposalPayload } from "./e08-fixture-types";
 
 const DISPOSITION_LABEL: Record<ProposalValidationOutcome["disposition"], string> = {
   VALID_ALTERNATIVE: "Valid alternative",
@@ -119,6 +119,23 @@ export function E08ProposedChanges({ match, proposal, outcome }: { match: Fixtur
   );
 }
 
+/** PR #867 remediation (E08-R1) — a protected slot's tone/explanation must distinguish a
+ * legitimate ADR-0129 manual placement from a genuinely invalid one; both previously rendered
+ * identically (danger tone, no explanation) whenever `automaticallyEligible` was false. */
+const PROTECTED_STATUS_TONE: Record<NonNullable<SlotValidationResult["protectedAssignmentStatus"]>, StatusTone> = {
+  VALID: "accent",
+  MANUAL_OVERRIDE_AUTHORISED: "attention",
+  INVALID: "danger",
+  UNVERIFIABLE: "danger",
+};
+
+const PROTECTED_STATUS_EXPLANATION: Record<NonNullable<SlotValidationResult["protectedAssignmentStatus"]>, string> = {
+  VALID: "Protected assignment — still eligible and positionally valid.",
+  MANUAL_OVERRIDE_AUTHORISED: "Protected assignment — a manual placement below the automatic threshold, authorised per the team's position rules.",
+  INVALID: "Protected assignment — requires manual review. It is preserved here, but is no longer eligible or positionally supportable as-is.",
+  UNVERIFIABLE: "Protected assignment — cannot be verified against this match's known participants.",
+};
+
 export function E08ExactSlotValidation({ match, outcome }: { match: FixtureMatchContext; outcome: ProposalValidationOutcome }) {
   const participants = participantMap(match);
   return (
@@ -129,25 +146,31 @@ export function E08ExactSlotValidation({ match, outcome }: { match: FixtureMatch
         <ul className="flex flex-col gap-2">
           {outcome.slotResults.map((slot) => {
             const resolvedParticipant = slot.resolvedPlayerRef ? participants.get(slot.resolvedPlayerRef) : null;
+            const tone: StatusTone = slot.protectedAssignmentStatus
+              ? PROTECTED_STATUS_TONE[slot.protectedAssignmentStatus]
+              : slot.resolvedPlayerRef
+                ? slot.automaticallyEligible ? "accent" : "danger"
+                : "danger";
             return (
               <li key={slot.slotId}>
-                <details className="rounded-lg border border-[var(--border-soft)] px-3 py-2 text-[13px]" open={!slot.resolvedPlayerRef}>
+                <details className="rounded-lg border border-[var(--border-soft)] px-3 py-2 text-[13px]" open={!slot.resolvedPlayerRef || slot.protectedAssignmentStatus === "INVALID" || slot.protectedAssignmentStatus === "UNVERIFIABLE"}>
                   <summary className="flex cursor-pointer items-center justify-between gap-2 font-medium text-[var(--foreground)]">
                     <span>
                       {slot.targetRole} slot {slot.protectedAssignment ? "(protected)" : ""}
                     </span>
-                    <StatusText tone={slot.resolvedPlayerRef ? (slot.automaticallyEligible ? "accent" : "danger") : "danger"} dot>
+                    <StatusText tone={tone} dot>
                       {resolvedParticipant ? resolvedParticipant.displayName : "Unresolved"}
                     </StatusText>
                   </summary>
                   <div className="mt-1.5 text-[12px] text-[var(--text-muted)]">
+                    {slot.protectedAssignmentStatus && <p>{PROTECTED_STATUS_EXPLANATION[slot.protectedAssignmentStatus]}</p>}
                     {slot.tier ? (
-                      <p>
+                      <p className="mt-1">
                         Positional fit tier: <span className="font-medium text-[var(--foreground)]">{slot.tier}</span>
                         {!slot.automaticallyEligible && " — below the automatic-eligibility threshold."}
                       </p>
                     ) : (
-                      <p>No declared-position evidence is available for this slot.</p>
+                      <p className="mt-1">No declared-position evidence is available for this slot.</p>
                     )}
                     {!slot.resolvedPlayerRef && (
                       <p className="mt-1 text-[var(--danger)]" role="alert">

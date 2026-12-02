@@ -372,8 +372,32 @@ export function buildProviderFailureMatch(context: PlanningContext): FixtureMatc
 
 // ── Fixture integrity ─────────────────────────────────────────────────
 
-/** Every raw source record that materially affects a candidate outcome (section 16) — changing
- * any of these must change `fixtureSha256`. Recomputed independently in `e08-fixture-data.test.ts`. */
+/** Strips a proposal's own `inputFingerprint` before hashing — PR #867 remediation (E08-R6): the
+ * fingerprint is a DERIVED value (computed from a match by `computeFixtureFingerprint()`), never
+ * a raw source fact, so including it would make `fixtureSha256` partly depend on its own
+ * validator's output rather than purely on synthetic source data (the circularity section 16
+ * explicitly forbids). Every other field on a proposal — `intentions` above all — is a genuine
+ * authored source record and stays. */
+function sourceFactsOf(proposalPayload: SquadProposalPayload): Omit<SquadProposalPayload, "inputFingerprint"> {
+  const { inputFingerprint: _inputFingerprint, ...sourceFacts } = proposalPayload;
+  return sourceFacts;
+}
+
+const validLeagueForHash = buildValidLeagueProposal();
+const validEventForHash = buildValidEventProposal();
+const existingSquadLeagueForHash = buildExistingSquadScenario("LEAGUE");
+const existingSquadEventForHash = buildExistingSquadScenario("EVENT");
+
+/**
+ * Every raw source record that materially affects a candidate outcome (section 16) — changing
+ * any of these must change `fixtureSha256`. Recomputed independently in `e08-fixture-data.test.ts`
+ * from copies this module did not itself build (PR #867 remediation (E08-R6) — the previous
+ * version here hashed only `INVALID_SCENARIOS.map((s) => s.id)`, i.e. the ten scenario labels, not
+ * their actual match/proposal content — a scenario's facts could change completely without
+ * changing `fixtureSha256` at all, which is the opposite of provenance. Every scenario's full
+ * match and proposal source data (proposal content minus its own derived fingerprint, per
+ * `sourceFactsOf` above) is included now, alongside the valid-proposal and existing-squad
+ * fixtures that were previously absent entirely. */
 export const rawRecordsForHash = {
   FIXTURE_IDENTITY,
   PARTICIPANTS,
@@ -381,7 +405,15 @@ export const rawRecordsForHash = {
   NO_EXACT_CONTEXT_SLOTS,
   ROTATION_PATHS,
   PROTECTED_BASE_ASSIGNMENTS,
-  invalidScenarioIds: INVALID_SCENARIOS.map((s) => s.id),
+  validLeagueProposal: sourceFactsOf(validLeagueForHash.proposal),
+  validEventProposal: sourceFactsOf(validEventForHash.proposal),
+  invalidScenarios: INVALID_SCENARIOS.map((s) => ({ id: s.id, context: s.context, match: s.match, proposal: sourceFactsOf(s.proposal) })),
+  existingSquadLeagueMatch: existingSquadLeagueForHash.match,
+  existingSquadLeagueAdditionProposal: sourceFactsOf(existingSquadLeagueForHash.additionProposal),
+  existingSquadLeagueRejectedProposal: sourceFactsOf(existingSquadLeagueForHash.rejectedAlternativeProposal),
+  existingSquadEventMatch: existingSquadEventForHash.match,
+  existingSquadEventAdditionProposal: sourceFactsOf(existingSquadEventForHash.additionProposal),
+  existingSquadEventRejectedProposal: sourceFactsOf(existingSquadEventForHash.rejectedAlternativeProposal),
 };
 
 export const fixtureSha256 = createHash("sha256").update(JSON.stringify(rawRecordsForHash)).digest("hex");

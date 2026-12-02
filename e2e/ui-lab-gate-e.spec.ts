@@ -1637,6 +1637,29 @@ test.describe("E08-EXISTING — existing squads", () => {
     await expect(page.getByText("Invalid alternative")).toBeVisible();
     await expect(page.getByText("Theodor Berg").first()).toBeVisible();
   });
+
+  // PR #867 remediation (section 12: "at least one browser test must demonstrate that a candidate
+  // previously considered valid changes to an invalid state when a material fact changes"). This
+  // uses the real, already-existing Alternative control — no debug-only control was added.
+  test("switching from a valid alternative to an invalid one replaces the previous valid result, keeps Apply disabled, and mutates nothing", async ({ page }) => {
+    // Exact text match throughout — "Invalid alternative" case-insensitive-substring-contains
+    // "valid alternative", a known Playwright getByText ambiguity trap (see this repo's own
+    // Gate E lessons); without `exact: true`, a toHaveCount(0) assertion for "Valid alternative"
+    // would incorrectly match the "Invalid alternative" element too.
+    const { serverActions, aiCalls } = e08NoMutations(page);
+    await page.goto(`${E08}/existing`);
+    await expect(page.getByText("Valid alternative", { exact: true })).toBeVisible();
+    await expect(page.getByText("Invalid alternative", { exact: true })).toHaveCount(0);
+
+    await page.getByLabel("Alternative").selectOption("rejected");
+
+    await expect(page.getByText("Invalid alternative", { exact: true })).toBeVisible();
+    await expect(page.getByText("Valid alternative", { exact: true })).toHaveCount(0); // the stale valid result is gone, not merely joined by a new one
+    await expect(page.getByText(/existing protected assignment/i).first()).toBeVisible(); // the new blocking issue is shown
+    await expect(page.getByRole("button", { name: "Apply proposal" })).toBeDisabled();
+    expect(serverActions).toEqual([]);
+    expect(aiCalls).toEqual([]);
+  });
 });
 
 test.describe("E08-PROVIDER-FAILURE — provider failure", () => {

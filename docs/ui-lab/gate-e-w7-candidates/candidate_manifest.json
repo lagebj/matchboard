@@ -2,14 +2,14 @@
   "programmeRevision": "0.169.25",
   "baseCommitSha": "8528a733bcbaa3c2d8938871334e60130315b5de",
   "authority": "UI_LAB_DESIGN_REFERENCE_ONLY — dev-only, production-disabled candidate presentation under src/app/dev/ui-lab/gate-e/e08-squad-proposal/. Not a production implementation, not an authorization, not a security proof. Scope and authority sources: docs/ui-lab/gate-e-w7-candidates/SOURCE_RECONCILIATION.md.",
-  "note": "Gate E W7 — E08 (Structured squad proposal and exact-slot validation, register row E08, XR-P02). E08 is the final outstanding scenario in the official Gate E register; all four official register rows (E01-E08) now have directional UI Lab candidates. Four child candidates (valid, invalid, existing, provider-failure) share one fixture family (gate-e-w7-e08-structured-squad-proposal v1, fictional organisation Nordlia IF, Event Høstcup, 16 ephemeral players, one 7-a-side formation) and real routes under /dev/ui-lab/gate-e/e08-squad-proposal/. VALID and EXISTING demonstrate a live Event/League context switch; INVALID demonstrates all ten required invalid-case facts (section 9) against the League context, with the rationale for not duplicating them against Event documented in SCENARIO_REGISTER.md; PROVIDER-FAILURE demonstrates five distinct failure classes (not configured, unavailable, timeout, invalid output, stale) with no fabricated advice and deterministic facts remaining visible throughout. Every exact-slot decision calls the real, unmodified canonical functions in src/domain/positions/ (classifyExactSuitability, deriveExactTargetRole, matchSlotsToCandidates, computeExactFormationCoverage); League eligibility calls the real, unmodified pure functions getTargetTeamEligibility/canMoveForRole/isPlanningBoundaryClosed; Event match eligibility is a documented fixture-local reproduction of assertEligibleEventMatchPlayer()'s decision rule, since that function is DB-backed and cannot run from a UI Lab fixture (see ELIGIBILITY_AUTHORITY_MATRIX.md). No production Event, League, selection, AI, or position-domain source file was modified, and no Selection/MatchLineup/EventSquadPlayer record is ever written. The 'Apply proposal' control is permanently disabled on every candidate. The Gate E index (src/app/dev/ui-lab/gate-e/page.tsx) was updated to add the E08 link and correct the previously-accurate 'E08 remains deferred' copy, with the existing discoverability regression (e2e/ui-lab-gate-e.spec.ts) extended to cover it. All four candidates are CANDIDATE, pending owner review — none approved, none merged, none self-approved. Two independent review passes ran before this PR was opened; see REVIEW_RECORD.md for the full account (one BLOCKING finding — an unprotected existing assignee bypassed match eligibility — and one BLOCKING pre-existing typecheck error, plus several MAJOR/MINOR findings, all fixed) and BLOCKERS.md for disclosed scope decisions and known gaps. No BLOCKING or MAJOR finding remains open as of the current commit.",
+  "note": "Gate E W7 — E08 (Structured squad proposal and exact-slot validation, register row E08, XR-P02). E08 is the final outstanding scenario in the official Gate E register; all four official register rows (E01-E08) now have directional UI Lab candidates. Four child candidates (valid, invalid, existing, provider-failure) share one fixture family (gate-e-w7-e08-structured-squad-proposal v1, fictional organisation Nordlia IF, Event Høstcup, 16 ephemeral players, one 7-a-side formation) and real routes under /dev/ui-lab/gate-e/e08-squad-proposal/. VALID and EXISTING demonstrate a live Event/League context switch; INVALID demonstrates all ten required invalid-case facts (section 9) against the League context, with the rationale for not duplicating them against Event documented in SCENARIO_REGISTER.md; PROVIDER-FAILURE demonstrates five distinct failure classes (not configured, unavailable, timeout, invalid output, stale) with no fabricated advice and deterministic facts remaining visible throughout. Every exact-slot decision calls the real, unmodified canonical functions in src/domain/positions/ (classifyExactSuitability, deriveExactTargetRole, matchSlotsToCandidates, computeExactFormationCoverage); League eligibility calls the real, unmodified pure functions getTargetTeamEligibility/canMoveForRole/isPlanningBoundaryClosed; Event match eligibility is a documented fixture-local reproduction of assertEligibleEventMatchPlayer()'s decision rule, since that function is DB-backed and cannot run from a UI Lab fixture (see ELIGIBILITY_AUTHORITY_MATRIX.md). No production Event, League, selection, AI, or position-domain source file was modified, and no Selection/MatchLineup/EventSquadPlayer record is ever written. The 'Apply proposal' control is permanently disabled on every candidate. The Gate E index (src/app/dev/ui-lab/gate-e/page.tsx) was updated to add the E08 link and correct the previously-accurate 'E08 remains deferred' copy, with the existing discoverability regression (e2e/ui-lab-gate-e.spec.ts) extended to cover it. All four candidates are CANDIDATE, pending owner review — none approved, none merged, none self-approved. Three independent review rounds ran before this PR reached its current commit; see REVIEW_RECORD.md for the full account. Round 3 (PR #867 remediation, E08-R1 through E08-R6) fixed: protected assignments now run the same eligibility/duplicate/positional-suitability checks as any other assignment instead of being preserved-and-unvalidated (E08-R1); every structural rejection (unknown reference, missing field, unsupported role, invalid requested-action, missing alternative reference) now blocks the disposition instead of only being recorded for display (E08-R2); a formation slot with contradictory roleType/geometry or an out-of-range coordinate is now reported with its own blocking issue instead of silently vanishing from required-slot coverage, and duplicate slot ids are rejected (E08-R3); Event eligibility is now a positive allowlist (SQUAD/HELPER only) instead of a negative check against NONE that failed open for an undefined/unrecognised membership value (E08-R4); the input fingerprint now also covers eventMembership, participant kind, and targetTeamRef (E08-R5); and fixtureSha256 now hashes every scenario's full match/proposal source content (minus each proposal's own derived fingerprint) instead of only the ten invalid-scenario ids (E08-R6). fixtureSha256 changed accordingly (see fixtureVersion 1, same fixture family). This round's fixtureVersion is still 1 — the fixture's own authored facts are unchanged; only the completeness of what is hashed and validated changed. No BLOCKING or MAJOR finding remains open as of the current commit.",
   "candidates": [
     {
       "scenarioId": "GATE-E-W7-E08-VALID",
       "status": "CANDIDATE",
       "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
       "fixtureVersion": 1,
-      "fixtureSha256": "3b805e2ed2b8309d1837eaee8493731156493ad06b114afc4d377eb5983e96df",
+      "fixtureSha256": "4756462ab02785a247fa21783de3ad6e6611c9357d2d825c3544be7cfd20cedf",
       "componentOwners": [
         "src/domain/positions/suitability.ts",
         "src/domain/positions/slot-target.ts",
@@ -44,7 +44,7 @@
       "status": "CANDIDATE",
       "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
       "fixtureVersion": 1,
-      "fixtureSha256": "3b805e2ed2b8309d1837eaee8493731156493ad06b114afc4d377eb5983e96df",
+      "fixtureSha256": "4756462ab02785a247fa21783de3ad6e6611c9357d2d825c3544be7cfd20cedf",
       "componentOwners": [
         "src/domain/positions/suitability.ts",
         "src/domain/positions/slot-target.ts",
@@ -78,7 +78,7 @@
       "status": "CANDIDATE",
       "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
       "fixtureVersion": 1,
-      "fixtureSha256": "3b805e2ed2b8309d1837eaee8493731156493ad06b114afc4d377eb5983e96df",
+      "fixtureSha256": "4756462ab02785a247fa21783de3ad6e6611c9357d2d825c3544be7cfd20cedf",
       "componentOwners": [
         "src/domain/positions/suitability.ts",
         "src/domain/positions/slot-target.ts",
@@ -113,7 +113,7 @@
       "status": "CANDIDATE",
       "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
       "fixtureVersion": 1,
-      "fixtureSha256": "3b805e2ed2b8309d1837eaee8493731156493ad06b114afc4d377eb5983e96df",
+      "fixtureSha256": "4756462ab02785a247fa21783de3ad6e6611c9357d2d825c3544be7cfd20cedf",
       "componentOwners": [
         "src/domain/positions/formation-coverage.ts",
         "src/components/ui/surface.tsx",

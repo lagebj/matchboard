@@ -9,8 +9,17 @@ Protected slots are:
    never even sees them as available.
 2. Removed from the eligible candidate pool (`protectedPlayerRefs`) — a protected player can never
    be picked for a *different* open slot either.
-3. Rendered in `SlotValidationResult` with `protectedAssignment: true` and their own
-   `classifyExactSuitability()` tier, purely for display — never re-decided.
+3. Rendered in `SlotValidationResult` with `protectedAssignment: true`, their own
+   `classifyExactSuitability()` tier, and (PR #867 remediation, E08-R1) a `protectedAssignmentStatus`
+   — **never re-assigned, but genuinely validated**: `validateProtectedAssignment()` runs the exact
+   same `matchEligibilityFor()` gate as a newly proposed player, checks for an unknown participant
+   and for a duplicate protected assignment (one player protected into two slots), and applies
+   ADR-0129's manual-override ladder to the suitability tier. Preservation (point 1/2 above) and
+   validation are deliberately separate concerns — a protected assignment that fails validation is
+   still never reassigned (it remains visible, unchanged, in the output), but it now also raises a
+   blocking issue and prevents `VALID_ALTERNATIVE`. Before this fix, step 3 really was display-only
+   and could not affect the disposition at all — an unavailable or duplicated protected player
+   still resolved `VALID_ALTERNATIVE`. See `REVIEW_RECORD.md`'s "E08-R1" entry.
 
 An `ALTERNATIVE_TO` intention naming a protected player's ref is rejected at L1
 (`PROTECTED_ASSIGNMENT_VIOLATION`), before eligibility or suitability ever runs — a protected
