@@ -31,7 +31,7 @@ describe("decideRecovery", () => {
     expect(result.outcome).toBe("proceed");
   });
 
-  it("5. is unknown when the ownership record is entirely empty/default but still internally null (ownership cannot be established beyond 'released') — still safe to proceed, not a Case D by itself", () => {
+  it("5. proceeds when the ownership record is entirely empty/default (prNumber absent, not merely null) — an absent field is treated the same as an explicit released state, not as an unestablishable Case D", () => {
     const result = decideRecovery(868, {}, null);
     expect(result.outcome).toBe("proceed");
   });
