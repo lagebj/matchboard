@@ -375,6 +375,225 @@ fi
     expect(posted).toContain("manual intervention required");
     expect(posted).toContain("also failed");
   });
+
+  // Round 6 (2026-12-03, R868-14) — when MUTATION_PHASE is absent entirely (as in every test
+  // above, matching test-acceptance.yml's own catch-all workflow step, which never sets it), the
+  // full restore path above remains the correct default. These two tests confirm the OTHER side:
+  // deploy.sh's own trap DOES set MUTATION_PHASE, and when it names an early phase, this script
+  // delegates to the lightweight reconciliation path instead of unconditionally restoring.
+  // Needed only by the two MUTATION_PHASE tests below: reconcile-ownership-after-early-failure.sh
+  // (unlike restore-baseline-alias.sh's own best-effort ownership clear) checks its ownership-cli
+  // call's own success, so it needs a real fake here rather than relying on a missing `node`
+  // silently no-opping.
+  function reconcileNodeBin(): FakeBin {
+    return {
+      name: "node",
+      body: `
+if [[ "$1" == *ownership-cli.mjs ]]; then
+  echo "ownership-cli:$2" >> "$GH_FAKE_LOG"
+  exit 0
+else
+  exec /usr/local/bin/node "$@"
+fi
+`,
+    };
+  }
+
+  it("(R868-14) delegates to the lightweight reconciliation path (never runs the full restore) when MUTATION_PHASE is BEFORE_SHARED_MUTATION", () => {
+    const dir = path.dirname(logPath);
+    const ownershipStatePath = path.join(dir, "ownership-state.json");
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), curlBin(true), vercelBin(), reconcileNodeBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, {
+      ...baseEnv(),
+      MUTATION_PHASE: "BEFORE_SHARED_MUTATION",
+      PREVIOUS_OWNERSHIP_JSON: '{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"workflowRunAttempt":null,"status":"released","claimedAt":null}',
+      OWNERSHIP_STATE_PATH: ownershipStatePath,
+    });
+    expect(result.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+    expect(readBody(lastBodyPath)).toContain("never modified; no restoration was necessary");
+  });
+
+  it("(R868-14) delegates to the lightweight reconciliation path when MUTATION_PHASE is TRANSITION_CLAIMED", () => {
+    const dir = path.dirname(logPath);
+    const ownershipStatePath = path.join(dir, "ownership-state-2.json");
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), curlBin(true), vercelBin(), reconcileNodeBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, {
+      ...baseEnv(),
+      MUTATION_PHASE: "TRANSITION_CLAIMED",
+      PREVIOUS_OWNERSHIP_JSON: '{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"workflowRunAttempt":null,"status":"released","claimedAt":null}',
+      OWNERSHIP_STATE_PATH: ownershipStatePath,
+    });
+    expect(result.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+  });
+
+  it("(R868-14) still runs the FULL restore path when MUTATION_PHASE is PARTIAL_SHARED_MUTATION or later — a genuinely broken hybrid state needs the verified restore, not the lightweight path", () => {
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), curlBin(true), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, {
+      ...baseEnv(),
+      MUTATION_PHASE: "PARTIAL_SHARED_MUTATION",
+    });
+    expect(result.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("vercel") && l.includes("alias set") && l.includes("baseline-deploy.vercel.app"))).toBe(true);
+  });
+});
+
+// Round 6 (2026-12-03, R868-14) — reconcile-ownership-after-early-failure.sh's own direct
+// coverage: the narrow recovery action for a failure before any shared Vercel/Neon mutation.
+// Called only via handle-acceptance-failure.sh in practice, but tested directly here for clearer
+// scenario-to-assertion mapping (the 12 scenarios the R868-14 brief itself enumerates).
+describe("reconcile-ownership-after-early-failure.sh — R868-14", () => {
+  let fakeBinDir: string;
+  let logPath: string;
+  let commentsJsonPath: string;
+  let lastBodyPath: string;
+  let ownershipStatePath: string;
+
+  beforeEach(() => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acceptance-reconcile-"));
+    logPath = path.join(dir, "calls.log");
+    commentsJsonPath = path.join(dir, "comments.json");
+    lastBodyPath = path.join(dir, "last-body.txt");
+    ownershipStatePath = path.join(dir, "ownership-state.json");
+    writeFileSync(commentsJsonPath, "[]");
+  });
+
+  afterEach(() => {
+    rmSync(fakeBinDir, { recursive: true, force: true });
+  });
+
+  function nodeBin(): FakeBin {
+    return {
+      name: "node",
+      body: `
+if [[ "$1" == *ownership-cli.mjs ]]; then
+  COMMAND="$2"
+  echo "ownership-cli:\${COMMAND}" >> "$GH_FAKE_LOG"
+  case "$COMMAND" in
+    set)
+      echo "$3" > "$OWNERSHIP_STATE_PATH"
+      ;;
+    clear)
+      echo '{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"workflowRunAttempt":null,"status":"released","claimedAt":null}' > "$OWNERSHIP_STATE_PATH"
+      ;;
+  esac
+  exit 0
+else
+  exec /usr/local/bin/node "$@"
+fi
+`,
+    };
+  }
+
+  // Only the alias's own /v13/deployments lookup — this script never queries custom-environments
+  // or env vars at all (it is deliberately read-only against Vercel; it never calls
+  // upsert_test_env_var or `vercel alias set`).
+  function curlBin(aliasCommitSha: string | null): FakeBin {
+    return {
+      name: "curl",
+      body: `
+URL="$(echo "$*" | grep -o 'https://[^ ]*' | head -n1)"
+echo "curl \${URL}" >> "$GH_FAKE_LOG"
+if echo "$URL" | grep -q "/v13/deployments"; then
+  ${aliasCommitSha === null ? "exit 1" : `echo '{"meta":{"githubCommitSha":"${aliasCommitSha}"}}'`}
+else
+  echo "unexpected fake curl call: \${URL}" >&2
+  exit 1
+fi
+`,
+    };
+  }
+
+  function baseEnv(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      PR_NUMBER: "868",
+      GH_TOKEN: "fake-token",
+      GITHUB_REPOSITORY: "lagebj/matchboard",
+      VERCEL_TOKEN: "fake-vercel-token",
+      VERCEL_ORG_ID: "fake-org",
+      VERCEL_PROJECT_ID: "fake-project",
+      GH_FAKE_LOG: logPath,
+      GH_FAKE_COMMENTS_JSON_PATH: commentsJsonPath,
+      GH_FAKE_LAST_BODY_PATH: lastBodyPath,
+      OWNERSHIP_STATE_PATH: ownershipStatePath,
+      ...extra,
+    };
+  }
+
+  it("1. no previous owner recorded -> reconciles to released, reports success, never touches the alias", () => {
+    const env = baseEnv({
+      PREVIOUS_OWNERSHIP_JSON: '{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"workflowRunAttempt":null,"status":"released","claimedAt":null}',
+    });
+    fakeBinDir = makeFakeBinDir([ghBin(), nodeBin(), curlBin("irrelevant-sha")]);
+    const result = runScript(path.join(SCRIPT_DIR, "reconcile-ownership-after-early-failure.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    expect(readLog(logPath)).toContain("ownership-cli:clear");
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+  });
+
+  it("2. a verified previous owner (alias still matches) -> reconciles ownership back to that owner, reports success, never touches the alias", () => {
+    const prev = { prNumber: 900, commitSha: "sha-900", deploymentUrl: "https://fake-900.vercel.app", workflowRunId: "500", workflowRunAttempt: "1", status: "owned", claimedAt: "2026-12-01T00:00:00Z" };
+    const env = baseEnv({ PREVIOUS_OWNERSHIP_JSON: JSON.stringify(prev) });
+    fakeBinDir = makeFakeBinDir([ghBin(), nodeBin(), curlBin("sha-900")]);
+    const result = runScript(path.join(SCRIPT_DIR, "reconcile-ownership-after-early-failure.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+    const setCall = readLog(logPath).find((l) => l.startsWith("ownership-cli:set"));
+    expect(setCall).toBeDefined();
+    expect(JSON.parse(readFileSync(ownershipStatePath, "utf8")).prNumber).toBe(900);
+    expect(readBody(lastBodyPath)).toContain("still correctly serves PR #900");
+  });
+
+  it("3. a previous owner whose record is not itself 'owned' (e.g. was only ever 'transitioning') -> refuses to reconcile, reports an explicit recovery-required condition", () => {
+    const prev = { prNumber: 900, commitSha: null, deploymentUrl: null, workflowRunId: "500", workflowRunAttempt: "1", status: "transitioning", claimedAt: "2026-12-01T00:00:00Z" };
+    const env = baseEnv({ PREVIOUS_OWNERSHIP_JSON: JSON.stringify(prev) });
+    fakeBinDir = makeFakeBinDir([ghBin(), nodeBin(), curlBin("whatever")]);
+    const result = runScript(path.join(SCRIPT_DIR, "reconcile-ownership-after-early-failure.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+    expect(readBody(lastBodyPath)).toContain("not itself in a verified state");
+  });
+
+  it("4. the previous owner's claimed commit no longer matches what the alias currently serves -> refuses to guess, reports uncertainty honestly (never falsely claims success)", () => {
+    const prev = { prNumber: 900, commitSha: "sha-900", deploymentUrl: "https://fake-900.vercel.app", workflowRunId: "500", workflowRunAttempt: "1", status: "owned", claimedAt: "2026-12-01T00:00:00Z" };
+    const env = baseEnv({ PREVIOUS_OWNERSHIP_JSON: JSON.stringify(prev) });
+    fakeBinDir = makeFakeBinDir([ghBin(), nodeBin(), curlBin("some-unrelated-commit")]);
+    const result = runScript(path.join(SCRIPT_DIR, "reconcile-ownership-after-early-failure.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+    expect(readBody(lastBodyPath)).toContain("no longer verifiably matches the previously recorded owner");
+  });
+
+  it("5. the alias lookup itself fails (Vercel unavailable) -> refuses to guess, reports uncertainty, never claims the previous owner was restored", () => {
+    const prev = { prNumber: 900, commitSha: "sha-900", deploymentUrl: "https://fake-900.vercel.app", workflowRunId: "500", workflowRunAttempt: "1", status: "owned", claimedAt: "2026-12-01T00:00:00Z" };
+    const env = baseEnv({ PREVIOUS_OWNERSHIP_JSON: JSON.stringify(prev) });
+    fakeBinDir = makeFakeBinDir([ghBin(), nodeBin(), curlBin(null)]);
+    const result = runScript(path.join(SCRIPT_DIR, "reconcile-ownership-after-early-failure.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+  });
+
+  it("6. no PREVIOUS_OWNERSHIP_JSON was provided at all (should not happen outside deploy.sh's own trap) -> refuses to guess rather than assuming nobody owned the slot", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([ghBin(), nodeBin(), curlBin("whatever")]);
+    const result = runScript(path.join(SCRIPT_DIR, "reconcile-ownership-after-early-failure.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+    expect(readLog(logPath)).not.toContain("ownership-cli:clear");
+    expect(readBody(lastBodyPath)).toContain("previous Test-slot owner's state was not captured");
+  });
+
+  it("7. repeated reconciliation for the same verified-previous-owner scenario is idempotent", () => {
+    const prev = { prNumber: 900, commitSha: "sha-900", deploymentUrl: "https://fake-900.vercel.app", workflowRunId: "500", workflowRunAttempt: "1", status: "owned", claimedAt: "2026-12-01T00:00:00Z" };
+    const env = baseEnv({ PREVIOUS_OWNERSHIP_JSON: JSON.stringify(prev) });
+    fakeBinDir = makeFakeBinDir([ghBin(), nodeBin(), curlBin("sha-900")]);
+    const first = runScript(path.join(SCRIPT_DIR, "reconcile-ownership-after-early-failure.sh"), fakeBinDir, env);
+    const second = runScript(path.join(SCRIPT_DIR, "reconcile-ownership-after-early-failure.sh"), fakeBinDir, env);
+    expect(first.status).toBe(0);
+    expect(second.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+  });
 });
 
 // Test Acceptance Recovery, Round 2 (2026-12-03, R868-3) — verify-revision.sh is a small, pure
@@ -567,7 +786,14 @@ exit 0
     expect(readBody(lastBodyPath)).toContain("Acceptance failed");
   });
 
-  it("(R868-2) a SIGTERM delivered to the whole process group mid-deploy (simulating a cancelled GitHub Actions run) still restores the baseline and reports a status", async () => {
+  it("(R868-2, updated R868-14) a SIGTERM delivered to the whole process group mid-deploy (simulating a cancelled GitHub Actions run), BEFORE any shared mutation, reconciles ownership WITHOUT touching the shared alias", async () => {
+    // Round 6 (2026-12-03, R868-14): the hang point (neonctl's first "branches get" call) is
+    // reached only AFTER Phase 1's ownership claim has already succeeded — MUTATION_PHASE is
+    // "TRANSITION_CLAIMED" at the moment of this signal, and no Neon/Vercel resource shared with
+    // other PRs has been touched at all (the Neon branch this hang is inside creating/reusing is
+    // this PR's own isolated branch). No previous owner was seeded in this test (ownership starts
+    // released), so the correct recovery is exactly "reconcile ownership to released" — it
+    // already was — with NO alias/env-var mutation, not the old unconditional full restore.
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([
       ghBin(),
@@ -599,12 +825,66 @@ exit 0
     process.kill(-child.pid!, "SIGTERM");
 
     const exitCode = await exitPromise;
+    // deploy.sh's own on_failure() always exits 1 after delegating to the failure handler,
+    // regardless of that handler's own outcome — this assertion is unaffected by R868-14.
     expect(exitCode).not.toBe(0);
 
     const log = readLog(logPath);
-    expect(log.some((l) => l.includes("alias set") && l.includes("baseline-deploy"))).toBe(true);
+    // The critical R868-14 assertion: NO shared alias mutation occurred — neither this PR's own
+    // deployment (never reached) NOR a baseline restore (unnecessary, since nothing shared was
+    // ever touched and there was no previous owner's deployment to protect or restore).
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+    expect(log).toContain("ownership-cli:clear");
     expect(log).toContain("CALL:POST");
-    expect(readBody(lastBodyPath)).toContain("Acceptance failed");
+    expect(readBody(lastBodyPath)).toContain("never modified; no restoration was necessary");
+  }, 10000);
+
+  it("(R868-14) the SAME cancellation, but with a verified PREVIOUS owner recorded, reconciles ownership back to that owner WITHOUT touching the shared alias (the previous owner's deployment is preserved, not evicted)", async () => {
+    // Confirmed R868-14 failure scenario: PR A owns Test with a passed, accepted deployment; PR B
+    // starts a deploy; PR B is interrupted before any shared Vercel/Neon mutation. The OLD,
+    // unconditional restore path would have reassigned the alias away from PR A's still-entirely-
+    // valid deployment for no reason — "the failure belongs to PR B; it does not justify
+    // modifying PR A's deployment."
+    writeFileSync(
+      ownershipStatePath,
+      JSON.stringify({ prNumber: 900, commitSha: "sha-900", deploymentUrl: "https://fake-900.vercel.app", workflowRunId: "500", workflowRunAttempt: "1", status: "owned", claimedAt: "2026-12-01T00:00:00Z" }),
+    );
+    const env = baseEnv();
+    // curlBin's own /v13/deployments fake returns a FIXED commit for every lookup, including the
+    // alias check reconcile-ownership-after-early-failure.sh performs — set it to PR 900's own
+    // recorded commit so that independent verification succeeds (confirming Test still genuinely
+    // serves PR 900's deployment, not merely trusting the ownership record on its own).
+    fakeBinDir = makeFakeBinDir([
+      ghBin(),
+      neonctlBin({ hangOnBranchesGet: true }),
+      npxBin(),
+      curlBin({ deployedCommitSha: "sha-900" }),
+      vercelBin(),
+      nodeBin(),
+    ]);
+
+    const child = spawn("bash", [path.join(SCRIPT_DIR, "deploy.sh")], {
+      env: { ...env, PATH: `${fakeBinDir}:/usr/bin:/bin`, NODE_ENV: process.env.NODE_ENV ?? "test", NEONCTL_MARKER_PATH: markerPath },
+      detached: true,
+    });
+    const exitPromise = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+    const deadline = Date.now() + 5000;
+    while (!existsSync(markerPath)) {
+      if (Date.now() > deadline) throw new Error("fake neonctl never reached its hang point — test setup is broken");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    process.kill(-child.pid!, "SIGTERM");
+    const exitCode = await exitPromise;
+    expect(exitCode).not.toBe(0);
+
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+    expect(readBody(lastBodyPath)).toContain("still correctly serves PR #900");
+    // The ownership record is reconciled back to PR 900, the genuinely previous and still-valid
+    // owner — never silently released, which would make it look like nobody owns Test anymore.
+    const finalState = JSON.parse(readFileSync(ownershipStatePath, "utf8"));
+    expect(finalState.prNumber).toBe(900);
+    expect(finalState.status).toBe("owned");
   }, 10000);
 
   it("(R868-2) restore-baseline-alias.sh is naturally idempotent — a second, repeated cleanup attempt is still safe and does not error", () => {
@@ -696,23 +976,26 @@ fi
     expect(JSON.parse(readFileSync(ownershipStatePath, "utf8")).prNumber).toBeNull();
   });
 
-  it("(R868-7) a deploy FAILS CLOSED and restores the baseline when the ownership record cannot be established at all — no longer best-effort", () => {
+  it("(R868-7, updated R868-14) a deploy FAILS CLOSED when the ownership record cannot be established at all — no longer best-effort, and (R868-14) no shared mutation is performed since this failure occurred before any happened", () => {
     const env = baseEnv();
-    // No `node` fake at all here — the real node binary isn't on this restricted PATH, so the
-    // Phase 1 ownership claim fails exactly like a real permission/API error would. A successful
-    // deployment must not silently proceed as if ownership were established (R868-7's own
-    // completion criterion) — this is the inverse of Round 3's old best-effort assertion.
+    // No `node` fake at all here — the real node binary isn't on this restricted PATH, so even
+    // the PREVIOUS_OWNERSHIP_JSON capture (the very first line that invokes it, before Phase 1)
+    // fails exactly like a real permission/API error would — MUTATION_PHASE is still
+    // BEFORE_SHARED_MUTATION, and PREVIOUS_OWNERSHIP_JSON was never captured at all. R868-14:
+    // with no evidence of what, if anything, this attempt displaced, the correct action is to
+    // report an explicit recovery-required condition — never to guess by either restoring a
+    // baseline that might not need restoring, or leaving a stray claim unreconciled.
     fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin()]);
     const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
     expect(result.status).not.toBe(0);
     const log = readLog(logPath);
-    // Never aliases the shared Test slot when ownership can't be established up front.
-    expect(log.some((l) => l.includes("alias set") && l.includes("fake-deploy-12345"))).toBe(false);
-    expect(log.some((l) => l.includes("alias set") && l.includes("baseline-deploy"))).toBe(true);
-    expect(readBody(lastBodyPath)).toContain("Acceptance failed");
+    // Never aliases the shared Test slot when ownership can't be established up front — and, per
+    // R868-14, never unnecessarily aliases the BASELINE either, since nothing shared was touched.
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+    expect(readBody(lastBodyPath)).toContain("previous Test-slot owner's state was not captured");
   });
 
-  it("(R868-7) a deploy FAILS CLOSED and restores the baseline when the ownership write succeeds but read-back verification disagrees", () => {
+  it("(R868-7, updated R868-14) a deploy FAILS CLOSED when the ownership write succeeds but read-back verification disagrees, and (R868-14) no shared mutation is performed, since Phase 1 (the only thing that failed) never touches shared Vercel/Neon resources", () => {
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([
       ghBin(),
@@ -725,10 +1008,19 @@ fi
     const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
     expect(result.status).not.toBe(0);
     const log = readLog(logPath);
-    // The deployment itself was never aliased for real acceptance once ownership couldn't be verified.
-    expect(log.some((l) => l.includes("alias set") && l.includes("fake-deploy-12345"))).toBe(false);
-    expect(log.some((l) => l.includes("alias set") && l.includes("baseline-deploy"))).toBe(true);
-    expect(readBody(lastBodyPath)).toContain("Acceptance failed");
+    // The deployment itself was never aliased for real acceptance once ownership couldn't be
+    // verified — and the baseline was never aliased either, since MUTATION_PHASE is still
+    // BEFORE_SHARED_MUTATION at the point this specific failure occurs (Phase 1's own
+    // write-then-read-back check, before any Neon/Vercel resource is touched).
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+    // nodeBin's corruptReadback fake returns the SAME corrupted record (PR 999999, "owned") for
+    // every `get` call, including the very first one (PREVIOUS_OWNERSHIP_JSON, captured before
+    // Phase 1 ever runs) — so this is actually exercising "the previous-owner record exists but
+    // cannot be independently verified against what Test's alias currently serves" (curlBin's
+    // fixed /v13/deployments response never matches PR 999999's claimed commit), not the
+    // "no previous owner" case. reconcile-ownership-after-early-failure.sh correctly refuses to
+    // guess rather than writing back an unverified record.
+    expect(readBody(lastBodyPath)).toContain("no longer verifiably matches the previously recorded owner");
   });
 
   it("(R868-12) a verified ownership transfer marks the PREVIOUS owner's deployment as superseded, preserving its own historical facts", () => {
@@ -996,6 +1288,80 @@ fi
     ]);
     const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
     expect(result.status).toBe(1);
+  });
+
+  // Round 6 (2026-12-03, R868-13/15) — stdout now carries THREE lines: the restore decision
+  // (line 1, unchanged), the Neon-branch-deletion decision (line 2), and the
+  // same-PR-different-attempt flag (line 3). These tests check lines 2/3 specifically, reusing
+  // scenarios above that already establish line 1's correctness.
+  function lines(stdout: string): string[] {
+    return stdout.trim().split("\n");
+  }
+
+  it("(R868-13) a PR-level-only request (cleanup.sh's own shape) whose own record is fully verified 'owned' reports IN_USE on line 2 — never implicitly authorizing deletion of an actively-serving branch", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"abc123","status":"owned"}}' }),
+      curlBin({ commitSha: "abc123", commitRef: "fix/some-pr-branch" }),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    expect(lines(result.stdout)[1]).toBe("IN_USE");
+  });
+
+  it("(R868-13) a different PR's record, still 'transitioning' (not yet verified) -> line 2 is UNKNOWN, not SAFE_TO_DELETE, even though line 1 is STALE", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":900,"commitSha":null,"status":"transitioning"}}' }),
+      curlBin({ commitSha: "sha-868", commitRef: "fix/pr-868" }), // alias still serves the CLOSING pr's own deployment
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    const [restoreLine, branchLine] = lines(result.stdout);
+    expect(restoreLine).toBe("STALE");
+    expect(branchLine).toBe("UNKNOWN");
+  });
+
+  it("(R868-13) a different PR's record, fully verified 'owned' -> line 2 is SAFE_TO_DELETE", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":900,"commitSha":"new-sha","status":"owned"}}' }),
+      curlBin({ commitSha: "new-sha", commitRef: "fix/pr-900-branch" }),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    expect(lines(result.stdout)[1]).toBe("SAFE_TO_DELETE");
+  });
+
+  it("(R868-15) an attempt-qualified request for the CURRENT, exact attempt -> line 3 is 'false' (safe to post to the main status comment)", () => {
+    const env = baseEnv({ WORKFLOW_RUN_ID: "100" });
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"sha-100","workflowRunId":"100","status":"owned"}}' }),
+      curlBin({ commitSha: "sha-100", commitRef: "fix/pr-868" }),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    expect(lines(result.stdout)[2]).toBe("false");
+  });
+
+  it("(R868-15) an attempt-qualified request for an OLDER run of the SAME PR after a newer run succeeded -> line 3 is 'true' (do not touch the main status comment)", () => {
+    const env = baseEnv({ WORKFLOW_RUN_ID: "100" });
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"same-sha","workflowRunId":"101","status":"owned"}}' }),
+      curlBin({ commitSha: "same-sha", commitRef: "fix/pr-868" }),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    const [restoreLine, , sameProtectedLine] = lines(result.stdout);
+    expect(restoreLine).toBe("STALE");
+    expect(sameProtectedLine).toBe("true");
+  });
+
+  it("(R868-15) a request targeting a genuinely DIFFERENT PR -> line 3 is 'false' even though line 1 is STALE (the requested PR's own comment has no newer same-PR status to protect)", () => {
+    const env = baseEnv({ WORKFLOW_RUN_ID: "100" });
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":900,"commitSha":"b-sha","workflowRunId":"200","status":"owned"}}' }),
+      curlBin({ commitSha: "b-sha", commitRef: "fix/pr-900" }),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    const [restoreLine, , sameProtectedLine] = lines(result.stdout);
+    expect(restoreLine).toBe("STALE");
+    expect(sameProtectedLine).toBe("false");
   });
 });
 
@@ -1267,5 +1633,92 @@ exit 0
     const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
     expect(result.status).not.toBe(0);
     expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+  });
+
+  // Round 6 (2026-12-03, R868-13) — "is it safe to restore the shared alias" (STALE/NO_OP/PROCEED
+  // above) and "is it safe to delete THIS PR's isolated Neon branch" are now two independent
+  // questions. These scenarios specifically exercise cases the OLD logic ("STALE always
+  // authorizes deletion") got wrong: a recorded owner that is still "transitioning" has not
+  // necessarily touched the shared environment at all yet, so the closing PR's own branch might
+  // still be exactly what Test serves.
+  function transitioningOwnedBy(prNumber: string): string {
+    return JSON.stringify({ prNumber: Number(prNumber), commitSha: null, deploymentUrl: null, workflowRunId: "2", workflowRunAttempt: null, status: "transitioning", claimedAt: "2026-12-03T00:00:00Z" });
+  }
+
+  it("R868-13.1 PR B records 'transitioning' but the alias still serves the closing PR A — A's branch is NOT deleted (the exact R868-13 failure scenario)", () => {
+    writeFileSync(ownershipStatePath, transitioningOwnedBy("900"));
+    const env = baseEnv({ PR_NUMBER: "868" });
+    // The alias still shows PR 868's own deployment — B's transition never got this far.
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin(), curlBin({ aliasCommitSha: "sha-868", aliasCommitRef: "fix/pr-868" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0); // STALE is not itself an error — just no destructive action
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("neonctl branches delete"))).toBe(false);
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+  });
+
+  it("R868-13.2 PR B's 'transitioning' claim, with the alias ALREADY mid-mutation toward B (an ambiguous partial state) — still not deleted, since B's own record is not yet 'owned'", () => {
+    writeFileSync(ownershipStatePath, transitioningOwnedBy("900"));
+    const env = baseEnv({ PR_NUMBER: "868" });
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin(), curlBin({ aliasCommitSha: "sha-900", aliasCommitRef: "fix/pr-900" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("neonctl branches delete"))).toBe(false);
+  });
+
+  it("R868-13.3 a FULLY verified ('owned', alias-matching) different owner DOES authorize deleting the closing PR's branch — not every STALE is refused, only an unverified one", () => {
+    writeFileSync(ownershipStatePath, ownedBy("900", "sha-900"));
+    const env = baseEnv({ PR_NUMBER: "868" });
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin(), curlBin({ aliasCommitSha: "sha-900", aliasCommitRef: "fix/pr-900" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("neonctl branches delete pr-868"))).toBe(true);
+  });
+
+  it("R868-13.4 the ownership record names a different owner, but the alias disagrees with THAT record's own commit — GitHub/Vercel inconsistency blocks deletion", () => {
+    writeFileSync(ownershipStatePath, ownedBy("900", "sha-900"));
+    const env = baseEnv({ PR_NUMBER: "868" });
+    // Alias serves neither A's (868) nor B's (900) recorded commit — an inconsistency.
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin(), curlBin({ aliasCommitSha: "something-else-entirely", aliasCommitRef: "fix/unexpected" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("neonctl branches delete"))).toBe(false);
+  });
+
+  it("R868-13.5 PR A's own branch is already absent when a verified different owner would otherwise authorize deletion — reports absence, does not error", () => {
+    writeFileSync(ownershipStatePath, ownedBy("900", "sha-900"));
+    const env = baseEnv({ PR_NUMBER: "868" });
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin({ branchExists: false }), curlBin({ aliasCommitSha: "sha-900", aliasCommitRef: "fix/pr-900" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("neonctl branches delete"))).toBe(false);
+  });
+
+  it("R868-13.6 repeated cleanup for the STALE-but-verified case remains idempotent (SAFE_TO_DELETE both times, never alias/env mutation)", () => {
+    writeFileSync(ownershipStatePath, ownedBy("900", "sha-900"));
+    const env = baseEnv({ PR_NUMBER: "868" });
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin({ branchExists: false }), curlBin({ aliasCommitSha: "sha-900", aliasCommitRef: "fix/pr-900" }), vercelBin()]);
+    const first = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    const second = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(first.status).toBe(0);
+    expect(second.status).toBe(0);
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+  });
+
+  // Known, acknowledged limitation (documented in docs/development/browser-acceptance-testing.md
+  // and not claimed as closed here): if the shared DATABASE_URL/DIRECT_URL were ever changed
+  // independently of the alias (violating the structural pairing every restore/deploy path in
+  // this repo currently maintains), this decision has no credential-free way to detect that —
+  // it relies on "the alias verifiably serves the baseline" implying "the env vars do too"
+  // because every known code path changes both together, never on reading the connection string
+  // itself (which would expose credentials, explicitly disallowed by the R868-13 brief).
+  it("R868-13.7 (documents a known limitation) a verified-released, verified-baseline state is treated as SAFE_TO_DELETE for any PR's branch, relying on the alias/env-var pairing invariant rather than reading the connection string", () => {
+    writeFileSync(ownershipStatePath, RELEASED);
+    const env = baseEnv({ PR_NUMBER: "868" });
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin(), curlBin({ aliasCommitSha: "baseline-sha-fixed", aliasCommitRef: "HEAD" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("neonctl branches delete pr-868"))).toBe(true);
   });
 });
