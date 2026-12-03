@@ -31,9 +31,14 @@ source "$SCRIPT_DIR/vercel-api.sh"
 # DATABASE_URL/DIRECT_URL override and the alias) to the persistent-branch baseline rather than
 # leaving the shared slot pointed at a broken/partial deployment or a soon-to-be-deleted Neon
 # branch. A failure before any of that happened is a no-op here either way.
+#
+# Test Acceptance Recovery (2026-12-03, Remediation D): delegates to the shared
+# handle-acceptance-failure.sh (restore, then an accurate FAILED_RESTORED/RESTORE_FAILED status
+# comment) instead of silently restoring with no PR-visible record — see that script's own doc
+# comment, and post-status-comment.sh's, for the full account of the incident this corrects.
 on_failure() {
   echo "Deploy failed — restoring the Test environment to the main baseline." >&2
-  "$SCRIPT_DIR/restore-baseline-alias.sh" || echo "Baseline restore also failed — manual intervention needed." >&2
+  "$SCRIPT_DIR/handle-acceptance-failure.sh"
 }
 trap on_failure ERR
 
@@ -80,17 +85,23 @@ echo "Deployment: ${DEPLOY_URL}"
 echo "== Aliasing test.matchboard.football -> this deployment =="
 vercel_ alias set "$DEPLOY_URL" test.matchboard.football
 
-COMMENT_BODY="Test slot now serves this PR: **https://test.matchboard.football**
+# Test Acceptance Recovery (2026-12-03, Remediation D): exported via GITHUB_ENV so the later
+# "functional acceptance passed" and failure/cancellation workflow steps (which run as separate
+# GitHub Actions steps, not this same bash process) can still report the real deployment/branch
+# in their own status comments.
+{
+  echo "DEPLOY_URL=${DEPLOY_URL}"
+  echo "NEON_BRANCH_NAME=${BRANCH_NAME}"
+} >> "$GITHUB_ENV"
 
-- Commit: \`${GITHUB_SHA:-unknown}\`
-- Deployment: ${DEPLOY_URL}
-- Neon branch: \`${BRANCH_NAME}\` (isolated, disposable — deleted on close)
+# Test Acceptance Recovery (2026-12-03, Remediation D): a successful deploy is NOT a successful
+# acceptance — functional acceptance hasn't run yet at this point in the pipeline. The old
+# "Test slot now serves this PR" comment here falsely implied a final, accepted result; it also
+# used ${GITHUB_SHA}, which collides with GitHub Actions' own *built-in* GITHUB_SHA (the synthetic
+# refs/pull/<PR>/merge commit for a pull_request event) rather than this workflow's job-level
+# PR_HEAD_SHA override — confirmed live: the incident's deployment comment reported the merge
+# commit, not the real PR HEAD. post-status-comment.sh reads PR_HEAD_SHA (a name with no built-in
+# collision) instead.
+"$SCRIPT_DIR/post-status-comment.sh" DEPLOYED_PENDING_ACCEPTANCE
 
-Slot returns to \`main\` + persistent Test automatically when this PR closes, or if new commits
-are pushed (the \`acceptance\` label is removed automatically on the next push — re-apply it to
-request acceptance again)."
-
-gh pr comment "$PR_NUMBER" --body "$COMMENT_BODY" --edit-last 2>/dev/null \
-  || gh pr comment "$PR_NUMBER" --body "$COMMENT_BODY"
-
-echo "== Deploy complete =="
+echo "== Deploy complete — functional acceptance still pending =="

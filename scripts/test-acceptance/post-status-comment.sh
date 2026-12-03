@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Test Acceptance Recovery (2026-12-03, Remediation D) — the single authoritative status comment
+# for a PR's acceptance lifecycle. Found-and-edited by a unique marker via the GitHub API, never
+# by `gh pr comment --edit-last` (which blindly edits whatever comment this bot identity posted
+# most recently on the PR — including an unrelated one, such as acceptance-invalidate's "new
+# commits were pushed" notice in test-acceptance.yml, which posts as the same actor). This keeps
+# exactly one authoritative comment per PR, updated in place through DEPLOYED_PENDING_ACCEPTANCE
+# -> ACCEPTED_ON_TEST or -> FAILED_RESTORED/RESTORE_FAILED, so a later attempt's state always
+# supersedes an earlier one's rather than leaving two contradictory comments.
+#
+# Root incident this corrects: deploy.sh previously posted "Test slot now serves this PR"
+# immediately after aliasing — before functional acceptance had even run — and nothing ever
+# updated that comment if acceptance later failed and the slot was restored to the main baseline.
+# A successful deployment is not a successful acceptance; this script's states keep that
+# distinction explicit and never let a stale "serves this PR" claim survive a restore.
+#
+# Usage: post-status-comment.sh <STATE> [DETAIL]
+#   STATE  DEPLOYED_PENDING_ACCEPTANCE | ACCEPTED_ON_TEST | FAILED_RESTORED | RESTORE_FAILED
+#   DETAIL optional extra line of context (e.g. the specific restore failure)
+#
+# Required env: PR_NUMBER, GH_TOKEN, GITHUB_REPOSITORY (all three are either job-level env already
+# set by test-acceptance.yml, or — GITHUB_REPOSITORY — a standard GitHub Actions built-in).
+# Optional env: PR_HEAD_SHA, DEPLOY_URL, NEON_BRANCH_NAME, GITHUB_RUN_ID — rendered as "unknown"
+# when absent rather than silently omitted, so a reader never mistakes a missing value for a real
+# one.
+#
+# Never fails the caller's job: every external call below is explicitly guarded, and the script
+# always exits 0 except for a genuine programmer error (an unrecognised STATE argument). Required
+# cleanup (restore-baseline-alias.sh) always runs before this script is ever called — see
+# handle-acceptance-failure.sh — and this script's own failures must never be mistaken for that
+# cleanup having failed.
+
+set -uo pipefail
+
+: "${PR_NUMBER:?PR_NUMBER is required}"
+: "${GH_TOKEN:?GH_TOKEN is required}"
+: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+
+STATE="${1:-}"
+DETAIL="${2:-}"
+
+if [ -z "$STATE" ]; then
+  echo "post-status-comment.sh: usage: post-status-comment.sh <STATE> [DETAIL]" >&2
+  exit 1
+fi
+
+MARKER="<!-- test-acceptance-status:do-not-remove -->"
+WORKFLOW_RUN_URL="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID:-unknown}"
+PR_HEAD_SHA_DISPLAY="${PR_HEAD_SHA:-unknown}"
+DEPLOY_URL_DISPLAY="${DEPLOY_URL:-unknown}"
+NEON_BRANCH_DISPLAY="${NEON_BRANCH_NAME:-unknown}"
+
+case "$STATE" in
+  DEPLOYED_PENDING_ACCEPTANCE)
+    TITLE="🟡 Deployed to Test — functional acceptance pending"
+    BODY="The exact PR commit is deployed and \`test.matchboard.football\` is aliased to it, but functional acceptance has not completed yet. **This is not an accepted result** — do not treat the Test slot as serving this PR until the status below changes to Accepted."
+    ;;
+  ACCEPTED_ON_TEST)
+    TITLE="✅ Accepted on Test"
+    BODY="All required functional acceptance checks passed, and \`test.matchboard.football\` still points at this commit's deployment."
+    ;;
+  FAILED_RESTORED)
+    TITLE="🔴 Acceptance failed — Test slot restored to the main baseline"
+    BODY="Functional acceptance did not pass (or the run was cancelled). \`test.matchboard.football\` has been restored to the \`main\` baseline — it no longer serves this PR."
+    ;;
+  RESTORE_FAILED)
+    TITLE="🚨 Acceptance failed AND restoring the Test slot also failed — manual intervention required"
+    BODY="Functional acceptance did not pass, and the automatic restore of \`test.matchboard.football\` to the \`main\` baseline **also failed**. The Test slot's current state is unverified until a maintainer intervenes manually (see docs/development/browser-acceptance-testing.md)."
+    ;;
+  *)
+    echo "post-status-comment.sh: unknown STATE '$STATE'" >&2
+    exit 1
+    ;;
+esac
+
+DETAIL_ROW=""
+if [ -n "$DETAIL" ]; then
+  DETAIL_ROW="$(printf '| Detail | %s |\n' "$DETAIL")"
+fi
+
+COMMENT_BODY="$(cat <<EOF
+${MARKER}
+### ${TITLE}
+
+${BODY}
+
+| | |
+|---|---|
+| PR | #${PR_NUMBER} |
+| Tested commit (PR HEAD) | \`${PR_HEAD_SHA_DISPLAY}\` |
+| Deployment | ${DEPLOY_URL_DISPLAY} |
+| Neon branch | \`${NEON_BRANCH_DISPLAY}\` |
+| Workflow run | ${WORKFLOW_RUN_URL} |
+${DETAIL_ROW}
+_Status as of $(date -u +%Y-%m-%dT%H:%M:%SZ). This comment is updated in place through this PR's acceptance lifecycle — it is always the authoritative, current Test-slot status for this PR, never a stale snapshot of an earlier attempt._
+EOF
+)"
+
+echo "== Posting/updating test-acceptance status comment: ${STATE} =="
+
+EXISTING_COMMENT_ID=""
+if COMMENTS_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate 2>&1)"; then
+  EXISTING_COMMENT_ID="$(echo "$COMMENTS_JSON" | jq -r "[.[] | select(.body | startswith(\"${MARKER}\"))][-1].id // empty" 2>/dev/null || true)"
+else
+  echo "post-status-comment.sh: could not list existing PR comments (${COMMENTS_JSON}) — will post a new status comment instead of updating one in place." >&2
+fi
+
+if [ -n "$EXISTING_COMMENT_ID" ]; then
+  if gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_COMMENT_ID}" -X PATCH -f body="$COMMENT_BODY" >/dev/null 2>&1; then
+    echo "Updated existing status comment (id ${EXISTING_COMMENT_ID})."
+    exit 0
+  fi
+  echo "post-status-comment.sh: failed to update existing status comment ${EXISTING_COMMENT_ID} — posting a new one instead." >&2
+fi
+
+if gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$COMMENT_BODY" >/dev/null 2>&1; then
+  echo "Posted a new status comment."
+else
+  echo "post-status-comment.sh: posting the status comment failed — status reporting is degraded for this attempt, but required cleanup already ran before this script was called." >&2
+fi
+
+exit 0

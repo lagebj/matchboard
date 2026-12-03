@@ -57,7 +57,14 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       PR_NUMBER: ${{ github.event.pull_request.number }}
-      GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
+      # Test Acceptance Recovery (2026-12-03, Remediation D): renamed from GITHUB_SHA. That name
+      # collides with GitHub Actions' own *built-in* GITHUB_SHA — for a pull_request event, the
+      # runner sets its built-in GITHUB_SHA to the synthetic refs/pull/<PR>/merge commit, not this
+      # PR's real head commit, and confirmed live (this incident) that built-in wins over a
+      # same-named job-level `env:` entry in practice: the deployment-success comment reported the
+      # merge commit, not the PR HEAD, despite this override already being present. A distinct
+      # name has no such collision to lose.
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
       NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -163,6 +170,11 @@ jobs:
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         run: npm install -g neonctl vercel
       - name: Deploy PR commit to isolated Test slot
+        # Test Acceptance Recovery (2026-12-03, Remediation D): `id` lets the later
+        # failure/cancellation step below distinguish "deploy.sh itself failed" (its own internal
+        # ERR trap already restored the baseline and posted a status comment — see deploy.sh) from
+        # "a step AFTER a successful deploy failed or was cancelled" (nothing has restored yet).
+        id: deploy
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         run: bash scripts/test-acceptance/deploy.sh
       # ADR-0112: the Worker serving realtime-test.matchboard.football otherwise always runs
@@ -191,6 +203,16 @@ jobs:
       - name: Functional acceptance (Playwright, against the aliased Test slot)
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         run: npm run test:e2e
+      # Test Acceptance Recovery (2026-12-03, Remediation D): this step only runs when every prior
+      # step — crucially, the Playwright run above — has already succeeded (GitHub Actions' default
+      # step condition). A successful deploy was previously, incorrectly, reported as if it were
+      # already a final, accepted result; this is the one and only place that status is actually
+      # earned, and it updates the SAME status comment deploy.sh already posted
+      # (DEPLOYED_PENDING_ACCEPTANCE -> ACCEPTED_ON_TEST), never leaving two contradictory PR
+      # comments behind.
+      - name: Mark Test-slot acceptance as passed
+        if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
+        run: bash scripts/test-acceptance/post-status-comment.sh ACCEPTED_ON_TEST
       # Without this, a Playwright failure's only diagnostic evidence is the console summary
       # (call log + surrounding source lines) — no screenshot, no DOM snapshot, no trace. This
       # gap materially slowed diagnosing a 2026-08-24 flaky-fixture failure (root cause required
@@ -213,9 +235,23 @@ jobs:
       # indefinitely (observed live: PR #306's Playwright step failed and the shared
       # test.matchboard.football slot stayed stuck on its deployment until manually restored).
       # `if: failure()` covers every prior step in the job, not just this one.
-      - name: On any failure, restore Test slot to main baseline
-        if: failure() && steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
-        run: bash scripts/test-acceptance/restore-baseline-alias.sh
+      #
+      # Test Acceptance Recovery (2026-12-03, Remediation D):
+      # - `|| cancelled()` added — a run cancelled after the alias was assigned previously left the
+      #   Test slot stuck exactly like the PR #306 incident above; GitHub Actions does not run
+      #   `failure()`-gated steps on cancellation, only `cancelled()`- or `always()`-gated ones.
+      # - `steps.deploy.outcome == 'success'` added — without it, a failure *inside* deploy.sh
+      #   itself (already fully handled by its own ERR trap: restored + a FAILED_RESTORED/
+      #   RESTORE_FAILED status comment posted) would also satisfy `failure()` here and run this
+      #   step a second, redundant time. Harmless (restore and status-posting are both idempotent)
+      #   but unnecessary; gating on the deploy step's own outcome keeps each failure handled in
+      #   exactly one place.
+      # - delegates to handle-acceptance-failure.sh (restore, then an accurate status comment)
+      #   instead of calling restore-baseline-alias.sh directly with no PR-visible record of the
+      #   outcome — see that script's own doc comment.
+      - name: On any later failure or cancellation, restore Test slot to main baseline
+        if: (failure() || cancelled()) && steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true' && steps.deploy.outcome == 'success'
+        run: bash scripts/test-acceptance/handle-acceptance-failure.sh
 
   acceptance-cleanup:
     name: Clean up PR's Test slot resources

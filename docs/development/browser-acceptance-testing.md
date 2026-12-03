@@ -354,3 +354,74 @@ causes — investigated and fixed separately rather than treated as one flake:
    `src/app/(app)/matches/__tests__/create-match-core.test.ts` (reproduces the exact boundary
    scenario against a real Postgres test DB, confirmed to fail against the pre-fix code and pass
    against the fix).
+
+#### Known incident: deployment-vs-acceptance status reporting, two strict-mode violations, and one flaky timeout (fixed 2026-12-03)
+
+PR #867's acceptance run (workflow run 47048997950) failed with 2 deterministic Playwright
+failures and 1 flaky one, then restored the Test slot to the main baseline — but the PR's
+deployment comment still read "Test slot now serves this PR" afterward, with no indication
+acceptance had failed or that the slot had been rolled back. Investigated and fixed as four
+separate issues, not one:
+
+1. **Deployment success was reported as if it were final acceptance, with no update on
+   failure.** `deploy.sh` posted its "now serves this PR" comment immediately after aliasing —
+   before Playwright even ran — and nothing ever revised it if acceptance later failed. Fixed by
+   introducing a single authoritative status comment per PR
+   (`scripts/test-acceptance/post-status-comment.sh`), found-and-edited in place via a hidden
+   marker (never `gh pr comment --edit-last`, which blindly edits whatever comment the bot
+   identity posted most recently — including an unrelated one, like
+   `acceptance-invalidate`'s "new commits were pushed" notice), moving through
+   `DEPLOYED_PENDING_ACCEPTANCE` -> `ACCEPTED_ON_TEST` or -> `FAILED_RESTORED`/`RESTORE_FAILED`.
+   `scripts/test-acceptance/handle-acceptance-failure.sh` is the shared failure/cancellation path
+   (restore first, always; the status comment reflects whether that restore itself succeeded) —
+   used by `deploy.sh`'s own `ERR` trap and by `test-acceptance.yml`'s own later catch-all step,
+   which now also fires on `cancelled()`, not only `failure()`.
+2. **The deployment comment's reported commit was GitHub's synthetic PR merge commit, not the
+   PR HEAD.** `test-acceptance.yml` set a job-level `env: GITHUB_SHA: ${{
+   github.event.pull_request.head.sha }}` specifically to override GitHub Actions' own *built-in*
+   `GITHUB_SHA` (which is the `refs/pull/<PR>/merge` commit for a `pull_request` event, not the
+   PR's real head) — but the built-in won in practice anyway; the real incident's comment reported
+   the merge commit. Renamed to `PR_HEAD_SHA`, a name with no built-in collision to lose.
+3. **`e2e/pwa-installability.spec.ts` and `e2e/authz-failure.spec.ts` each hit a genuine
+   `strict mode violation: ... resolved to 2 elements`** for a page-wide exact-text match
+   (`"Install Matchboard"`) and a bare `#name` CSS id locator respectively. Root-cause
+   investigation (SSR HTML from the actual failed run's own Playwright trace contained each
+   affected element exactly once in both cases, ruling out a persistent composition defect;
+   5 clean local reproduction attempts each; a real structural defect found along the way: both
+   pages sit under `/o/[orgSlug]/...`, where `(app)/layout.tsx` and the nested
+   `(app)/o/[orgSlug]/layout.tsx` each independently mount `OrgSlugCookieSetter`, firing a
+   cookie-mutating Server Action twice with an identical value for every single-organisation user
+   — each independently triggering Next.js's automatic post-action router refresh, a real,
+   confirmed race) points to a transient client-side double-render during that race as the most
+   likely cause, though it could not be conclusively reproduced locally (dev mode's near-zero
+   round-trip latency likely coalesces the race before any observable window; a local production
+   build was blocked by this sandbox's pre-existing `npm run build` memory limit). Fixed on both
+   fronts regardless: `src/components/shell/org-slug-cookie-setter.tsx` now deduplicates the
+   redundant Server Action call (module-scoped cache, shared across both render sites — see its
+   own doc comment for why this is safe for the multi-organisation-correction case too), and both
+   specs now use stable, semantic locators (`getByRole("heading", ...)`-scoped section,
+   `getByLabel("Team name")`) instead of page-wide text/DOM-position matches — never
+   `.first()`/`.nth()` suppression; either locator still correctly fails its own strict-mode
+   violation if its specific, intended section or form ever genuinely grows a second match.
+4. **`e2e/lineup-evidence.spec.ts` was flaky** ("element(s) not found", passed on retry). Two
+   real, independently-confirmed causes: (a) the only two assertions in the file with no explicit
+   timeout (silently falling back to the 5000ms global default, inconsistent with every other
+   real-data-dependent wait in the same test, 10,000-20,000ms) — fixed by matching that existing
+   pattern; (b) found while verifying fix (a) locally: the canonical seed roster names every A1
+   Blues player `Blues Player${i + 1}`, so an unanchored `new RegExp(evidencePlayerName)` against
+   `"Blues Player1"` also matches `"Blues Player10"`/`"Blues Player11"` — reproduced directly (a
+   genuine `strict mode violation: ... resolved to 3 elements`), fixed with a word-boundary-
+   anchored regex helper. A third, separate symptom (the specific candidate the seed endpoint
+   names sometimes shows no evidence caption at all) reproduced repeatedly during this
+   investigation but is consistent with — and not fixed by — this file's own already-documented,
+   already-accepted tradeoff: `seed-lineup-evidence-match` accumulates history matches on the
+   shared/persistent Test branch across repeated invocations rather than resetting per call (see
+   "Fast fixture setup for live-match specs" above); heavy local re-invocation during this
+   investigation reproduced the same accumulation characteristic the team already decided to
+   accept for CI's real, long-lived Test branch. Disclosed, not fixed here — a durable fix would
+   need the seed endpoint itself to become self-contained per invocation, a larger change than
+   this round's scope.
+
+See `scripts/test-acceptance/__tests__/acceptance-orchestration.test.ts` for regression coverage
+of (1) and (2) (fake `gh`/`neonctl`/`vercel`/`curl` executables on `PATH`, never a real API call),
+and `src/components/shell/__tests__/org-slug-cookie-setter.test.tsx` for (3)'s application fix.
