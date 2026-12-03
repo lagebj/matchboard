@@ -606,4 +606,174 @@ exit 0
     const result = runScript(path.join(SCRIPT_DIR, "restore-baseline-alias.sh"), fakeBinDir, env);
     expect(result.status).not.toBe(0);
   });
+
+  // Intercepts ownership-cli.mjs specifically (so the call is observable without any real GitHub
+  // API access); delegates every OTHER invocation (recovery-decision.mjs, which is pure/safe) to
+  // the real node binary, found at a fixed absolute path rather than via PATH search (PATH here
+  // is restricted to fakeBinDir:/usr/bin:/bin, which does not contain this devcontainer's real
+  // node — confirmed via `which node` -> /usr/local/bin/node).
+  function nodeBin(opts: { ownershipGetJson?: string; ownershipGetFails?: boolean } = {}): FakeBin {
+    const getJson =
+      opts.ownershipGetJson ??
+      '{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"status":"released","claimedAt":null}';
+    return {
+      name: "node",
+      body: `
+if [[ "$1" == *ownership-cli.mjs ]]; then
+  COMMAND="$2"
+  echo "ownership-cli:\${COMMAND}" >> "$GH_FAKE_LOG"
+  case "$COMMAND" in
+    get)
+      ${opts.ownershipGetFails ? "exit 1" : `echo '${getJson}'`}
+      ;;
+    set)
+      echo "ownership-cli:set:$3" >> "$GH_FAKE_LOG"
+      ;;
+    clear)
+      : # no-op; the call itself is already logged above
+      ;;
+  esac
+  exit 0
+else
+  exec /usr/local/bin/node "$@"
+fi
+`,
+    };
+  }
+
+  it("(R868-5) claims Test-slot ownership, naming this PR and the verified deployed commit, after a successful deploy", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin(), nodeBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    const log = readLog(logPath);
+    expect(log).toContain("ownership-cli:set");
+    const setCall = log.find((l) => l.startsWith("ownership-cli:set:"))!;
+    expect(setCall).toContain(`"prNumber":${env.PR_NUMBER}`);
+    expect(setCall).toContain(`"commitSha":"${env.PR_HEAD_SHA}"`);
+    expect(setCall).toContain(`"status":"owned"`);
+  });
+
+  it("(R868-5) clears Test-slot ownership after a successful restore to baseline", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin(), nodeBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "restore-baseline-alias.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    expect(readLog(logPath)).toContain("ownership-cli:clear");
+  });
+
+  it("(R868-5) a deploy still succeeds even if claiming ownership itself fails — the verified, aliased deployment is what matters, not the ownership record's own write", () => {
+    const env = baseEnv();
+    // No `node` fake at all here — the real node binary isn't on this restricted PATH, so the
+    // ownership-claim call fails exactly like a real transient failure would; deploy.sh's
+    // best-effort guard around that call must keep the script's own exit code at 0 regardless.
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+  });
+});
+
+describe("verify-recovery-ownership.sh — R868-5 integration (real recovery-decision.mjs, faked ownership/alias lookups)", () => {
+  let fakeBinDir: string;
+  let logPath: string;
+
+  beforeEach(() => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acceptance-recovery-"));
+    logPath = path.join(dir, "calls.log");
+  });
+
+  afterEach(() => {
+    rmSync(fakeBinDir, { recursive: true, force: true });
+  });
+
+  function nodeBin(opts: { ownershipGetJson?: string; ownershipGetFails?: boolean }): FakeBin {
+    const getJson = opts.ownershipGetJson ?? "{}";
+    return {
+      name: "node",
+      body: `
+if [[ "$1" == *ownership-cli.mjs ]]; then
+  echo "ownership-cli:$2" >> "$GH_FAKE_LOG"
+  ${opts.ownershipGetFails ? "exit 1" : `echo '${getJson}'`}
+  exit 0
+else
+  exec /usr/local/bin/node "$@"
+fi
+`,
+    };
+  }
+
+  function curlBin(aliasCommitSha: string | null): FakeBin {
+    return {
+      name: "curl",
+      body: `
+URL="$(echo "$*" | grep -o 'https://[^ ]*' | head -n1)"
+if echo "$URL" | grep -q "/v13/deployments"; then
+  ${aliasCommitSha === null ? "exit 1" : `echo '{"meta":{"githubCommitSha":"${aliasCommitSha}"}}'`}
+else
+  echo "unexpected fake curl call: \${URL}" >&2
+  exit 1
+fi
+`,
+    };
+  }
+
+  function baseEnv(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      PR_NUMBER: "868",
+      GH_TOKEN: "fake-token",
+      GITHUB_REPOSITORY: "lagebj/matchboard",
+      VERCEL_TOKEN: "fake-vercel-token",
+      VERCEL_ORG_ID: "fake-org",
+      VERCEL_PROJECT_ID: "fake-project",
+      GH_FAKE_LOG: logPath,
+      ...extra,
+    };
+  }
+
+  it("proceeds (exit 0) when this PR still owns the slot, matching Vercel's own alias metadata", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipGetJson: '{"prNumber":868,"commitSha":"abc123"}' }),
+      curlBin("abc123"),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("proceed");
+  });
+
+  it("proceeds (exit 0) when nobody currently owns the slot", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([nodeBin({ ownershipGetJson: "{}" }), curlBin("whatever-baseline-sha")]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+  });
+
+  it("is stale (exit 2) when a different, newer PR owns the slot — never touches Vercel/Neon beyond the read-only alias lookup", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipGetJson: '{"prNumber":900,"commitSha":"new-sha"}' }),
+      curlBin("new-sha"),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    expect(result.status).toBe(2);
+    expect(result.stdout).toContain("stale");
+  });
+
+  it("is unknown (exit 1) when the ownership record cannot be read at all", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([nodeBin({ ownershipGetFails: true }), curlBin("whatever")]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    expect(result.status).toBe(1);
+  });
+
+  it("is unknown (exit 1) when the ownership record disagrees with Vercel's own alias metadata", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipGetJson: '{"prNumber":868,"commitSha":"record-sha"}' }),
+      curlBin("different-alias-sha"),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("unknown");
+  });
 });
