@@ -21,6 +21,7 @@ set -euo pipefail
 : "${NEON_API_KEY:?NEON_API_KEY is required}"
 : "${NEON_PROJECT_ID:?NEON_PROJECT_ID is required}"
 : "${GH_TOKEN:?GH_TOKEN is required}"
+: "${PR_HEAD_SHA:?PR_HEAD_SHA is required (R868-3: must verify the deployed revision against it)}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./vercel-api.sh
@@ -36,11 +37,29 @@ source "$SCRIPT_DIR/vercel-api.sh"
 # handle-acceptance-failure.sh (restore, then an accurate FAILED_RESTORED/RESTORE_FAILED status
 # comment) instead of silently restoring with no PR-visible record — see that script's own doc
 # comment, and post-status-comment.sh's, for the full account of the incident this corrects.
+#
+# Round 2 (R868-2): a bare `trap ... ERR` only fires for a command inside THIS script returning
+# non-zero — it does not reliably fire if the whole process (and its process group, including any
+# in-flight `vercel`/`neonctl`/`curl` child) is killed by a signal, which is exactly what happens
+# when a GitHub Actions run is cancelled mid-step. `trap on_failure TERM INT` gives this script its
+# own best-effort chance to run the same restore-then-report path during the grace period GitHub
+# Actions allows before forcibly killing a cancelled job — not a guarantee (a sufficiently abrupt
+# termination, e.g. a runner/host failure, can still prevent ANY further code here from running at
+# all), which is exactly why test-acceptance.yml's own later catch-all step no longer gates on
+# this step's outcome being 'success' (see that workflow's comment), and why a separate,
+# concurrency-serialized `workflow_dispatch` recovery job exists for interruptions neither of those
+# in-job mechanisms can reach.
 on_failure() {
-  echo "Deploy failed — restoring the Test environment to the main baseline." >&2
+  # Explicit `exit` at the end matters for the TERM/INT path specifically: a signal trap that
+  # merely returns lets bash resume the script from wherever it was interrupted (set -e's ERR trap
+  # does not have this problem — the script is already on its way out), which here would mean
+  # attempting to continue the deploy immediately after this handler just restored the baseline.
+  echo "Deploy failed, was cancelled, or was interrupted — restoring the Test environment to the main baseline." >&2
   "$SCRIPT_DIR/handle-acceptance-failure.sh"
+  exit 1
 }
 trap on_failure ERR
+trap on_failure TERM INT
 
 NEON_PARENT_BRANCH="${NEON_PARENT_BRANCH:-test}"
 NEON_DATABASE_NAME="${NEON_DATABASE_NAME:-neondb}"
@@ -82,6 +101,19 @@ echo "== Deploying exact PR commit =="
 DEPLOY_URL="$(vercel_ deploy --target=test --project "$VERCEL_PROJECT_ID" --yes | tail -1)"
 echo "Deployment: ${DEPLOY_URL}"
 
+# Round 2 (R868-3): `ref: github.head_ref` (the workflow's checkout step) checks out a branch
+# NAME, not an immutable revision — if new commits land on this PR's branch between the
+# triggering event and that checkout, the deployment could silently serve a different commit than
+# the one PR_HEAD_SHA (and every status comment) claims. Verified here against Vercel's OWN
+# recorded metadata for the deployment that was actually just built — not merely re-asserting
+# whatever the checkout step happened to produce — and fails closed (the ERR trap above restores
+# the baseline and reports FAILED_RESTORED/RESTORE_FAILED) rather than aliasing or reporting
+# acceptance for an unverified revision. Shares verify-revision.sh with the workflow's own
+# post-checkout verification step (a different candidate value, the same fail-closed contract).
+echo "== Verifying the deployed revision matches the intended PR HEAD =="
+DEPLOYED_COMMIT_SHA="$(get_deployment_commit_sha "$DEPLOY_URL")"
+"$SCRIPT_DIR/verify-revision.sh" "$DEPLOYED_COMMIT_SHA" "$PR_HEAD_SHA" "deployed commit"
+
 echo "== Aliasing test.matchboard.football -> this deployment =="
 vercel_ alias set "$DEPLOY_URL" test.matchboard.football
 
@@ -92,6 +124,7 @@ vercel_ alias set "$DEPLOY_URL" test.matchboard.football
 {
   echo "DEPLOY_URL=${DEPLOY_URL}"
   echo "NEON_BRANCH_NAME=${BRANCH_NAME}"
+  echo "DEPLOY_VERIFIED_COMMIT_SHA=${DEPLOYED_COMMIT_SHA}"
 } >> "$GITHUB_ENV"
 
 # Test Acceptance Recovery (2026-12-03, Remediation D): a successful deploy is NOT a successful

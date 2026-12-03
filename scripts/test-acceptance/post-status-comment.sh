@@ -15,14 +15,18 @@
 # distinction explicit and never let a stale "serves this PR" claim survive a restore.
 #
 # Usage: post-status-comment.sh <STATE> [DETAIL]
-#   STATE  DEPLOYED_PENDING_ACCEPTANCE | ACCEPTED_ON_TEST | FAILED_RESTORED | RESTORE_FAILED
+#   STATE  DEPLOYED_PENDING_ACCEPTANCE | ACCEPTED_ON_TEST | FAILED_RESTORED | RESTORE_FAILED |
+#          RECOVERY_REQUIRED
 #   DETAIL optional extra line of context (e.g. the specific restore failure)
 #
 # Required env: PR_NUMBER, GH_TOKEN, GITHUB_REPOSITORY (all three are either job-level env already
 # set by test-acceptance.yml, or — GITHUB_REPOSITORY — a standard GitHub Actions built-in).
 # Optional env: PR_HEAD_SHA, DEPLOY_URL, NEON_BRANCH_NAME, GITHUB_RUN_ID — rendered as "unknown"
 # when absent rather than silently omitted, so a reader never mistakes a missing value for a real
-# one.
+# one. DEPLOY_VERIFIED_COMMIT_SHA (Round 2, R868-3) — set by deploy.sh only after it has confirmed,
+# against Vercel's own deployment metadata, that the deployment actually built and aliased serves
+# this exact commit — shown distinctly from PR_HEAD_SHA (the value an earlier event merely
+# asserted) so a reader sees *verified* identity, not just a claimed one.
 #
 # Never fails the caller's job: every external call below is explicitly guarded, and the script
 # always exits 0 except for a genuine programmer error (an unrecognised STATE argument). Required
@@ -49,6 +53,7 @@ WORKFLOW_RUN_URL="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_
 PR_HEAD_SHA_DISPLAY="${PR_HEAD_SHA:-unknown}"
 DEPLOY_URL_DISPLAY="${DEPLOY_URL:-unknown}"
 NEON_BRANCH_DISPLAY="${NEON_BRANCH_NAME:-unknown}"
+VERIFIED_COMMIT_DISPLAY="${DEPLOY_VERIFIED_COMMIT_SHA:-not yet verified}"
 
 case "$STATE" in
   DEPLOYED_PENDING_ACCEPTANCE)
@@ -57,7 +62,7 @@ case "$STATE" in
     ;;
   ACCEPTED_ON_TEST)
     TITLE="✅ Accepted on Test"
-    BODY="All required functional acceptance checks passed, and \`test.matchboard.football\` still points at this commit's deployment."
+    BODY="All required functional acceptance checks passed, and \`test.matchboard.football\` still points at this commit's deployment, verified against Vercel's own deployment metadata (not merely the commit an earlier event asserted)."
     ;;
   FAILED_RESTORED)
     TITLE="🔴 Acceptance failed — Test slot restored to the main baseline"
@@ -66,6 +71,10 @@ case "$STATE" in
   RESTORE_FAILED)
     TITLE="🚨 Acceptance failed AND restoring the Test slot also failed — manual intervention required"
     BODY="Functional acceptance did not pass, and the automatic restore of \`test.matchboard.football\` to the \`main\` baseline **also failed**. The Test slot's current state is unverified until a maintainer intervenes manually (see docs/development/browser-acceptance-testing.md)."
+    ;;
+  RECOVERY_REQUIRED)
+    TITLE="⚠️ Test-slot state uncertain — manual recovery in progress"
+    BODY="This acceptance attempt was interrupted severely enough (e.g. a cancelled or killed workflow run) that its own in-job cleanup may never have run at all. **The Test slot's actual state cannot be assumed from this PR's prior status comment** — a maintainer has triggered the independent recovery workflow to establish and restore it. This comment will be updated once that recovery concludes."
     ;;
   *)
     echo "post-status-comment.sh: unknown STATE '$STATE'" >&2
@@ -87,7 +96,8 @@ ${BODY}
 | | |
 |---|---|
 | PR | #${PR_NUMBER} |
-| Tested commit (PR HEAD) | \`${PR_HEAD_SHA_DISPLAY}\` |
+| Tested commit (PR HEAD, from the triggering event) | \`${PR_HEAD_SHA_DISPLAY}\` |
+| Verified deployed commit (from Vercel's own metadata) | \`${VERIFIED_COMMIT_DISPLAY}\` |
 | Deployment | ${DEPLOY_URL_DISPLAY} |
 | Neon branch | \`${NEON_BRANCH_DISPLAY}\` |
 | Workflow run | ${WORKFLOW_RUN_URL} |

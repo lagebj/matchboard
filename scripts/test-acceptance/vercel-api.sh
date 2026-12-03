@@ -89,6 +89,27 @@ resolve_test_baseline_deployment_url() {
     | jq -r '[.deployments[]? | select(.customEnvironment.slug == "test" and .meta.githubCommitRef == "HEAD")][0].url // empty'
 }
 
+# Test Acceptance Recovery, Round 2 (2026-12-03, R868-3) — resolves the commit SHA Vercel's own
+# Git-integration auto-detection recorded against a specific deployment (by its URL/hostname),
+# i.e. what was ACTUALLY built and deployed, independent of any value an earlier workflow step
+# merely asserted. `deploy.sh` uses this to verify the deployment it just created truly serves the
+# event's PR_HEAD_SHA before aliasing the shared Test slot to it or reporting any acceptance
+# state — `ref: github.head_ref` checks out a branch NAME, not an immutable revision, so new
+# commits landing on that branch between the triggering event and the checkout step could
+# otherwise silently deploy (and alias/report) a different commit than the one the status comment
+# claims. `meta.githubCommitSha` is the standard companion field to `meta.githubCommitRef` above
+# (both populated the same way, by the same Vercel Git-integration auto-detection this project's
+# `vercel deploy` invocations already rely on).
+get_deployment_commit_sha() {
+  # The Vercel REST API's idOrUrl path param wants the bare hostname, never a scheme — but
+  # `vercel deploy`'s own stdout (what callers here pass straight through) prints the full
+  # https:// URL, so strip it defensively rather than relying on every caller to remember to.
+  local deployment_url="${1#https://}"
+  deployment_url="${deployment_url#http://}"
+  vercel_api GET "/v13/deployments/${deployment_url}" \
+    | jq -r '.meta.githubCommitSha // empty'
+}
+
 # Upserts a `test`-Custom-Environment-scoped env var (sensitive type — these are always DB
 # connection strings carrying credentials). Environment-wide, not per-branch: Custom
 # Environments don't support the `gitBranch` env var scoping Preview deployments do (the REST

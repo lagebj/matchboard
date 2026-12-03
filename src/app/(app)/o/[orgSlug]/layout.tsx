@@ -1,5 +1,6 @@
 import { OrgSlugProvider } from "@/components/shell/org-slug-context";
 import { OrgSlugCookieSetter } from "@/components/shell/org-slug-cookie-setter";
+import { getOrgSlugFromCookie } from "@/lib/auth/org-slug-cookie";
 import { resolveOrganisationAccess } from "@/lib/organisations/organisation-resolver";
 import { runWithTenantOrganisationId } from "@/lib/tenancy/tenant-async-storage";
 
@@ -21,9 +22,16 @@ export default async function OrgLayout({
     // The page will handle auth errors
   }
 
+  // Test Acceptance Recovery, Round 2: read, never assume, the cookie's real current value — see
+  // org-slug-cookie-setter.tsx's doc comment for why this is what actually prevents an unbounded
+  // client-side refresh loop.
+  const currentOrgSlugCookie = await getOrgSlugFromCookie();
+
   const content = (
     <OrgSlugProvider orgSlug={orgSlug}>
-      <OrgSlugCookieSetter orgSlug={orgSlug} />
+      {/* Always authoritative here — `orgSlug` is this route's own `[orgSlug]` segment, never a
+          default/fallback. No `deferToNestedRoute` — see org-slug-cookie-setter.tsx's doc comment. */}
+      <OrgSlugCookieSetter orgSlug={orgSlug} currentCookieValue={currentOrgSlugCookie} />
       {children}
     </OrgSlugProvider>
   );

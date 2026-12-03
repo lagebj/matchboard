@@ -21,6 +21,22 @@ on:
   pull_request:
     types: [labeled, synchronize, closed]
     branches: [main]
+  # Test Acceptance Recovery, Round 2 (2026-12-03, R868-2): an independent recovery path for an
+  # interruption severe enough (host/runner failure, or a cancellation too abrupt for the
+  # in-job TERM/INT trap to complete — see deploy.sh's own comment) that neither deploy.sh's ERR
+  # trap nor acceptance-deploy's own later catch-all step ever got to run. Manually triggered only
+  # — never on a schedule, so it never races an active run on its own initiative — and placed in
+  # the SAME `test-slot` concurrency group as every other job here, which is what actually
+  # guarantees it never runs concurrently with (and so never overwrites) a genuinely still-active
+  # acceptance-deploy/cleanup run: GitHub Actions itself queues it behind any in-flight job in that
+  # group, exactly the "establish ownership before mutating" requirement this satisfies for free,
+  # with no new bespoke coordination logic.
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "PR number whose status comment should be updated once the Test slot is restored (required so the comment reflects reality, not a guess)."
+        required: true
+        type: number
 
 # Only one feature candidate may occupy the shared Test slot at a time (PROGRAMME.md §8).
 # cancel-in-progress: false is deliberate — a run already in flight (deploy or cleanup) must
@@ -159,6 +175,22 @@ jobs:
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         with:
           ref: ${{ github.head_ref }}
+      # Test Acceptance Recovery, Round 2 (2026-12-03, R868-3): `ref: github.head_ref` above checks
+      # out a branch NAME, not an immutable revision — switching to a raw SHA checkout here would
+      # fix that but silently break resolve_test_baseline_deployment_url's own baseline-vs-PR
+      # deployment classification (it depends on `vercel deploy`'s git-metadata auto-detection
+      # recording a REAL branch name for every PR deployment, which only happens with a real
+      # branch checked out — see vercel-api.sh's own comment and ARR-0024). Keeping the checkout
+      # mechanism unchanged and instead VERIFYING the result closes the actual gap: if new commits
+      # reached this branch between the labeling event and this checkout, PR_HEAD_SHA (captured at
+      # event time) and the commit actually checked out here would now differ, and every later
+      # step — including the deployment itself — would silently operate on the wrong revision.
+      # Failing fast here, before any Neon/Vercel resource is touched, is strictly cheaper than
+      # deploy.sh's own later, equivalent check against the actual Vercel deployment's metadata
+      # (which still runs too, as the authoritative final proof of what was actually built).
+      - name: Verify the checked-out commit matches the intended PR HEAD
+        if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
+        run: bash scripts/test-acceptance/verify-revision.sh "$(git rev-parse HEAD)" "$PR_HEAD_SHA" "checked-out commit"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         with:
@@ -170,10 +202,10 @@ jobs:
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         run: npm install -g neonctl vercel
       - name: Deploy PR commit to isolated Test slot
-        # Test Acceptance Recovery (2026-12-03, Remediation D): `id` lets the later
-        # failure/cancellation step below distinguish "deploy.sh itself failed" (its own internal
-        # ERR trap already restored the baseline and posted a status comment — see deploy.sh) from
-        # "a step AFTER a successful deploy failed or was cancelled" (nothing has restored yet).
+        # `id` kept for diagnostics/future use (e.g. a step summary distinguishing "deploy itself
+        # failed" from "a later step failed") — Round 2 (R868-2) removed the one place that used
+        # `steps.deploy.outcome` to gate the later catch-all step, since that gate was itself a
+        # safety gap (see that step's own comment).
         id: deploy
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         run: bash scripts/test-acceptance/deploy.sh
@@ -240,17 +272,27 @@ jobs:
       # - `|| cancelled()` added — a run cancelled after the alias was assigned previously left the
       #   Test slot stuck exactly like the PR #306 incident above; GitHub Actions does not run
       #   `failure()`-gated steps on cancellation, only `cancelled()`- or `always()`-gated ones.
-      # - `steps.deploy.outcome == 'success'` added — without it, a failure *inside* deploy.sh
-      #   itself (already fully handled by its own ERR trap: restored + a FAILED_RESTORED/
-      #   RESTORE_FAILED status comment posted) would also satisfy `failure()` here and run this
-      #   step a second, redundant time. Harmless (restore and status-posting are both idempotent)
-      #   but unnecessary; gating on the deploy step's own outcome keeps each failure handled in
-      #   exactly one place.
       # - delegates to handle-acceptance-failure.sh (restore, then an accurate status comment)
       #   instead of calling restore-baseline-alias.sh directly with no PR-visible record of the
       #   outcome — see that script's own doc comment.
-      - name: On any later failure or cancellation, restore Test slot to main baseline
-        if: (failure() || cancelled()) && steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true' && steps.deploy.outcome == 'success'
+      #
+      # Test Acceptance Recovery, Round 2 (2026-12-03, R868-2): Round 1 added
+      # `steps.deploy.outcome == 'success'` here specifically to avoid a harmless, redundant
+      # second restore+report when deploy.sh's OWN ERR trap had already handled a failure inside
+      # that one process. That gate is a real safety gap: a CANCELLED deploy step reports its
+      # outcome as `cancelled`, never `success` — so a run cancelled WHILE deploy.sh was mid-flight
+      # (after it had already created the Neon branch, pointed the Test environment's DATABASE_URL
+      # at it, and/or assigned the alias) skipped this step entirely, exactly the scenario this
+      # finding described. Removed: restore-baseline-alias.sh and post-status-comment.sh are both
+      # idempotent (re-asserting the same baseline, re-editing the same marked comment), so running
+      # this step unconditionally on every failure/cancellation — even when deploy.sh's own trap
+      # also ran — trades a harmless, occasional redundant call for never missing a required one.
+      # Neither this step nor deploy.sh's own TERM/INT trap is a *guarantee*: a sufficiently abrupt
+      # termination (a runner/host failure, or a kill too fast for either's grace period) can still
+      # leave nothing able to run at all — see the `acceptance-manual-recovery` job below, the
+      # independent path for exactly that remaining gap.
+      - name: On any failure or cancellation, restore Test slot to main baseline
+        if: (failure() || cancelled()) && steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         run: bash scripts/test-acceptance/handle-acceptance-failure.sh
 
   acceptance-cleanup:
@@ -301,3 +343,65 @@ jobs:
       - name: Restore Test slot to main baseline, delete isolated resources
         if: steps.check.outputs.configured == 'true'
         run: bash scripts/test-acceptance/cleanup.sh
+
+  # Test Acceptance Recovery, Round 2 (2026-12-03, R868-2) — independent recovery path for an
+  # interruption severe enough that neither deploy.sh's own TERM/INT trap nor acceptance-deploy's
+  # later catch-all step ever got to run (e.g. a runner/host failure, or a cancellation killed too
+  # abruptly for either's grace period). Manually triggered only (see the `workflow_dispatch`
+  # trigger's own comment for why this never needs, and must never gain, a schedule). The shared
+  # `test-slot` concurrency group is what actually makes this safe to run at all: GitHub Actions
+  # queues this job behind any genuinely still-active acceptance-deploy/cleanup run rather than
+  # letting it execute concurrently, so it can never race or overwrite a newer, valid Test-slot
+  # owner — the exact "establish ownership before mutating" requirement this satisfies, entirely
+  # through infrastructure this file already has, with no new bespoke coordination logic.
+  acceptance-manual-recovery:
+    name: Manually restore Test slot to main baseline (independent recovery)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: test-slot
+      cancel-in-progress: false
+    env:
+      PR_NUMBER: ${{ inputs.pr_number }}
+      NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+      NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: Check required secrets are configured
+        id: check
+        run: |
+          if [ -z "$NEON_API_KEY" ] || [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
+            echo "Required secrets not fully configured; cannot run recovery."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.check.outputs.configured == 'true'
+      # Posted BEFORE attempting anything, so there is an honest record that this PR's Test-slot
+      # state was uncertain and a maintainer intervened manually — even if this recovery attempt
+      # is itself then interrupted, the PR is left with "uncertain, recovery in progress" rather
+      # than whatever stale state its own run last managed to report (which could, in the worst
+      # case, have been a claimed ACCEPTED_ON_TEST that no longer reflects reality).
+      - name: Record that manual recovery is in progress
+        if: steps.check.outputs.configured == 'true'
+        run: bash scripts/test-acceptance/post-status-comment.sh RECOVERY_REQUIRED
+      - name: Install neonctl and vercel CLIs
+        if: steps.check.outputs.configured == 'true'
+        run: npm install -g neonctl vercel
+      - name: Restore Test slot to main baseline
+        if: steps.check.outputs.configured == 'true'
+        run: |
+          if bash scripts/test-acceptance/restore-baseline-alias.sh; then
+            bash scripts/test-acceptance/post-status-comment.sh FAILED_RESTORED \
+              "Restored via the independent manual-recovery workflow, not the automatic acceptance pipeline — the prior automatic status may have been stale."
+          else
+            echo "Manual recovery's own restore attempt failed." >&2
+            bash scripts/test-acceptance/post-status-comment.sh RESTORE_FAILED \
+              "Manual recovery's own restore attempt failed — see this workflow run's logs."
+            exit 1
+          fi
