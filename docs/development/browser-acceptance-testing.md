@@ -323,24 +323,68 @@ by construction of the concurrency lock serializing whole job runs, can only mea
 functional acceptance genuinely passed), its status comment is updated to `ACCEPTED_SUPERSEDED` —
 its historical acceptance result is preserved, but it no longer claims to be the current occupant.
 
-**Failure during the transfer is mutation-phase-aware, not a single blanket restore.** `deploy.sh`
-tracks, in a small, explicit `MUTATION_PHASE` variable (exported so its failure trap's child
-process can read it), how far a run actually got before failing:
-`BEFORE_SHARED_MUTATION` → `TRANSITION_CLAIMED` → `PARTIAL_SHARED_MUTATION` →
-`DEPLOYMENT_ALIASED` → `OWNERSHIP_VERIFIED`. A failure in either of the first two phases has, by
-construction, never touched the shared alias or env vars at all — only the (separate, per-PR)
-ownership record is at risk of being left in a stray state — so the failure handler delegates to
+**Before claiming anything, the existing ownership state must itself be trustworthy.** `deploy.sh`
+never captures "whatever `getOwnership()` happened to return" as the previous state — a read
+failure (a transient GitHub API error, a search-API denial, a malformed record) must never be
+mistaken for a verified empty slot, since both can otherwise look identical. Instead it runs the
+same ownership-diagnostic-plus-alias-metadata check `cleanup.sh` and manual recovery already rely
+on (`verify-recovery-ownership.sh` → `decideRestoreBaseline`, with a PR-level-only request for its
+own number) and only proceeds on a trustworthy outcome:
+
+- a **verified existing owner** (its own prior record, or a different PR's — either way, a real,
+  `"found"` record), captured as the previous state to protect;
+- a **verified unowned baseline** (no record, or an explicit release, independently confirmed
+  against Vercel's own alias metadata — never assumed from the ownership record alone); or
+- **unknown** — the read failed, is malformed, or disagrees with the observed environment. The
+  deployment refuses to claim ownership or mutate any shared resource on top of an untrustworthy
+  picture of what it would be displacing.
+
+**Failure during the transfer is mutation-phase-aware, not a single blanket restore, and that
+phase survives past this one process.** `deploy.sh` tracks, in a small, explicit `MUTATION_PHASE`
+value, how far a run actually got before failing: `BEFORE_SHARED_MUTATION` → `TRANSITION_CLAIMED`
+→ `PARTIAL_SHARED_MUTATION` → `DEPLOYMENT_ALIASED` → `OWNERSHIP_VERIFIED`. This is written to
+*both* the current shell's own exported environment (for its own failure trap's same-process
+child) *and* `$GITHUB_ENV`, the file GitHub Actions itself applies to every later step's
+environment in the same job — a plain `export` alone is invisible across that step boundary, and
+the acceptance-deploy job's own later catch-all step ("On any failure or cancellation, restore
+Test slot to main baseline") always runs whenever `deploy.sh`'s own step reports failure, which it
+always does once its trap fires, regardless of how that trap's own recovery went. Without this,
+the workflow's later step would always fall back to assuming full mutation had occurred, including
+right after the trap had already correctly preserved a previous owner — undoing that correct
+preservation moments later.
+
+A failure in `BEFORE_SHARED_MUTATION` or `TRANSITION_CLAIMED` has, by construction, never touched
+the shared alias or env vars at all — only the (separate, per-PR) ownership record is at risk of
+being left in a stray state — so the failure handler delegates to
 `reconcile-ownership-after-early-failure.sh` instead of running a full restore: it independently
 re-verifies, via Vercel's own deployment metadata for the alias (never a database connection
-string), that whatever `deploy.sh` captured as the genuinely previous owner (`PREVIOUS_OWNERSHIP_JSON`,
-read *before* the transitioning claim) still matches what Test actually serves, and only then
-writes that record back — reconciling this attempt's own stray claim without evicting a previous
-owner's still-valid deployment. If that verification cannot be made (no previous owner was
-captured, the previous owner's own record wasn't itself `"owned"`, or the alias no longer matches
-it), it reports an explicit, honest recovery-required condition rather than guessing — it never
-silently writes a `"released"` record over genuine uncertainty. A failure from
-`PARTIAL_SHARED_MUTATION` onward (the env vars and/or alias may already be mid-mutation, a
-genuinely broken hybrid state) still runs the full, verified restore-to-baseline path unchanged.
+string), that whatever `deploy.sh` captured as the genuinely previous owner
+(`PREVIOUS_OWNERSHIP_JSON`, read *before* the transitioning claim, also persisted via
+`$GITHUB_ENV`) still matches what Test actually serves, and only then writes that record back —
+reconciling this attempt's own stray claim without evicting a previous owner's still-valid
+deployment. Even the "nobody owned it" case is re-verified, not trusted from the snapshot alone:
+before clearing a stray claim, this script re-confirms Test's *current* alias still verifiably
+serves the baseline, since the snapshot that said "released" could itself have been an unreliable
+read rather than a genuinely verified empty slot. If verification cannot be made (no previous
+owner was captured, the previous owner's own record wasn't itself `"owned"`, the alias no longer
+matches it, or the "no owner" case's own re-check fails), it reports an explicit, honest
+recovery-required condition rather than guessing — it never silently writes a `"released"` record
+over genuine uncertainty, and never reports a restoration that did not happen (see "Distinct
+preservation and restoration statuses" below). A failure from `PARTIAL_SHARED_MUTATION` onward
+(the env vars and/or alias may already be mid-mutation, a genuinely broken hybrid state) still
+runs the full, verified restore-to-baseline path unchanged.
+
+**A second recovery attempt in the same job never repeats, or conflicts with, the first.**
+Alongside `MUTATION_PHASE`, a `RECOVERY_RESULT` value (`SUCCEEDED` or `FAILED`) is written to
+`$GITHUB_ENV` by whichever invocation actually completes a recovery action. The workflow's later
+catch-all step reads this first: `SUCCEEDED` means skip entirely (an earlier invocation — the
+deploy step's own trap — already established the right end state); anything else means still
+attempt recovery, using the SAME persisted `MUTATION_PHASE` to choose the right action, never a
+blind retry of a destructive default. `MUTATION_PHASE` being entirely absent from `$GITHUB_ENV` (never
+written at all) means `deploy.sh`'s own step never started running in the first place — an earlier
+job step (checkout, `npm ci`, the docs-only check) failed first, so nothing shared could possibly
+have been touched, and the correct action is to do nothing destructive at all, not fall back to a
+full restore.
 
 ### Safe deletion of a PR's isolated Neon branch
 
@@ -424,8 +468,7 @@ PR's own *current* attempt (the common case), or when a genuinely *different* PR
 deployment — this never changes retroactively) and the slot's *current* occupant (does
 `test.matchboard.football` still serve that commit right now). `ACCEPTED_SUPERSEDED` represents
 "both are true, but no longer currently" — a PR whose deployment was accepted and has since been
-replaced by a newer accepted deployment. It is distinct from `FAILED_RESTORED` (the PR's own
-acceptance did not pass, or was cancelled) and is never posted merely because another PR *began*
+replaced by a newer accepted deployment. It is never posted merely because another PR *began*
 deploying — only once that other PR's own ownership transfer is itself verified.
 
 Every status-comment write is best-effort and never retried in a loop against a possibly
@@ -434,6 +477,27 @@ unavailable GitHub API: `post-status-comment.sh`'s own contract is to never fail
 environment) always runs and is evaluated *before* any status comment is attempted — a reporting
 failure never bypasses or blocks that cleanup, and a cleanup failure is never masked by a
 status-reporting success.
+
+### Distinct preservation and restoration statuses
+
+A failed acceptance attempt's status must describe the *verified resulting environment*, not
+merely which recovery script happened to run — restoring the shared slot to the baseline and
+leaving it completely untouched are different outcomes and are reported differently:
+
+- **`FAILED_RESTORED`** — Test was *actually* restored to the `main` baseline; a real alias/env-var
+  mutation occurred.
+- **`FAILED_PREVIOUS_OWNER_PRESERVED`** — no shared mutation occurred at all. Either the failure
+  happened before any was attempted, or whatever this attempt may have displaced was independently
+  re-verified and reconciled back. Used both when `deploy.sh`'s own step never started at all, and
+  when the early-failure reconciliation above successfully protects a genuinely previous owner.
+- **`FAILED_ALREADY_BASELINE`** — Test already verifiably served the baseline before this attempt
+  started, and no shared mutation occurred, so none was needed.
+- **`RESTORE_FAILED`** — an attempted restoration, or a recovery verification, could not establish
+  a trustworthy outcome; manual investigation is required. Never posted as if it were a success.
+
+The distinction matters because a reconciliation or a "nothing to do" outcome is not a
+restoration, and claiming one when none happened would misrepresent what actually happened to the
+shared environment to anyone reading the PR's own status comment.
 
 ### Remaining limits
 
