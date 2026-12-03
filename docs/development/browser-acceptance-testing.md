@@ -597,12 +597,12 @@ A third independent review found three further gaps, all now fixed.
      metadata; nothing is touched, and `RECOVERY_UNKNOWN_STATE` asks a maintainer to investigate
      directly rather than guessing in either direction.
 
-   A transient failure to CLAIM or CLEAR the ownership record itself is treated as best-effort in
-   both `deploy.sh` and `restore-baseline-alias.sh` — it logs a warning but never fails an
-   otherwise-successful deploy or restore, since the record is a safety aid for a later recovery
-   decision, not proof that the deployment or restore itself was valid. A missed claim/clear only
-   ever makes a *later* recovery request for some *other* PR more cautious, never destructive,
-   since `recovery-decision.mjs`'s own disagreement case already fails closed.
+   **Corrected in Round 4 below (R868-7): claiming ownership in `deploy.sh` is no longer
+   best-effort** — see that section for why, and for the permission gap that made every real
+   claim fail silently until fixed. Clearing it in `restore-baseline-alias.sh` remains best-effort,
+   for the reason originally given here: a missed clear only makes a *later* recovery request for
+   some *other* PR more cautious, never destructive, since `recovery-decision.mjs`'s own
+   disagreement case already fails closed.
 
 3. **(R868-6) A duplicate, self-referential concurrency declaration.** `test-acceptance.yml`
    declared `concurrency: group: test-slot` at the workflow level (governing every job in every
@@ -628,3 +628,118 @@ for its bash-level integration (ownership claiming/clearing, `verify-recovery-ow
 codes) and (3) (`workflow-concurrency.test.ts`), and
 `src/components/shell/__tests__/org-slug-cookie-setter.test.tsx` plus the rewritten
 `e2e/org-slug-cookie-tabs.spec.ts` for (1).
+
+#### Known incident: missing ownership permissions, fail-open recovery, and an unexecuted browser test (fixed 2026-12-03, PR #868 Round 4)
+
+A fourth independent review found two further BLOCKING gaps and one MAJOR gap in work the
+previous three rounds had not actually run end-to-end.
+
+1. **(R868-7) Ownership writes had no permission to succeed, and deploy.sh didn't notice.**
+   `test-acceptance.yml`'s top-level `permissions:` block (`contents: read`, `pull-requests:
+   write`) has no `issues: write` — and job-level `permissions:` *replaces* the workflow-level
+   block for that job entirely, not merges with it. `acceptance-deploy` and
+   `acceptance-manual-recovery` had no job-level `permissions:` of their own, so both inherited
+   the workflow-level block verbatim: every real ownership-record write or read from either job
+   would have failed with `403`. Round 3's own design made deploy.sh's claim best-effort
+   specifically to avoid rolling back a good deployment over a *transient* failure — but this
+   wasn't transient, it was *total*: every single real acceptance deploy would have claimed
+   ownership, failed with 403, logged a warning, and reported itself accepted anyway, with no
+   ownership record ever actually existing. R868-8's entire fail-closed recovery design depends on
+   that record being reliably establishable; silently tolerating its total absence defeated it.
+
+   Fixed two ways:
+   - Added `issues: write` (restating `contents: read` and `pull-requests: write` alongside it, so
+     job-level permissions don't accidentally narrow what either job already relied on) to both
+     jobs' own `permissions:` blocks.
+   - **Claiming ownership in `deploy.sh` is no longer best-effort.** It now writes, then
+     immediately reads back, the record it just wrote, and fails closed (restores the baseline,
+     reports `FAILED_RESTORED`/`RESTORE_FAILED`) on any mismatch — proving the write actually
+     landed as intended, not just that the HTTP call returned success. This also moved to a
+     two-phase model: a `"transitioning"` claim is written *before* any shared resource (Neon
+     branch, env vars, alias) is touched at all, and only promoted to `"owned"` (with the real
+     commit/deployment identity) after the deploy is verified and aliased — closing the window
+     where Test already served a PR deployment with no ownership record reflecting that yet.
+     Clearing ownership in `restore-baseline-alias.sh` remains best-effort (unchanged from Round
+     3) — the Vercel/Neon restore itself is what that script's success actually depends on; a
+     missed clear only makes a *later*, unrelated recovery request more cautious, never
+     destructive.
+
+2. **(R868-8) Recovery failed open on missing or unreadable ownership data.** Two unsafe
+   assumptions in the Round 3 design: `getOwnership()` collapsed every failure mode (API
+   unavailable, access denied, malformed body, genuinely never-claimed) into the *same*
+   released-looking shape, and `decideRecovery()` treated "no owner recorded" as unconditionally
+   safe to restore — *without independently checking that Test actually serves the baseline*.
+   Combined with R868-7's permission gap, this was directly exploitable: a PR could deploy for
+   real (serving real traffic on the shared slot) while its *own* ownership write silently failed,
+   leaving the record looking exactly like "nobody owns this" — indistinguishable, in the old
+   design, from a genuinely idle slot a stale recovery request could safely restore over.
+
+   Fixed with a richer ownership-read result (`getOwnershipDiagnostic`/`ownership-cli.mjs
+   get-diagnostic`) distinguishing `found` / `not_found` / `malformed` / `api_unavailable` /
+   `api_denied`, and a Vercel alias lookup that also returns the deployment's git *ref*
+   (`get_deployment_meta`, not just the commit SHA) — `"HEAD"` marks a verified baseline deploy,
+   a real branch name marks some PR's own deploy, the same distinction
+   `resolve_test_baseline_deployment_url` already relies on. `decideRecovery()` now implements the
+   brief's full decision table exactly: a **missing** record is only safe to restore over when the
+   alias *independently, verifiably* already serves the baseline — never merely because no record
+   exists. Every other ambiguous combination (malformed record, unreadable API, alias lookup
+   failure, a disagreement between the record and the alias, an incomplete `"transitioning"`
+   record) resolves to **unknown**, which `verify-recovery-ownership.sh` and the manual-recovery
+   job never allow to mutate anything — only a verified match (same PR) or a verified baseline
+   (nobody's) reaches the actual restore step; a different, verified newer owner is reported as
+   stale and left untouched.
+
+   `restore-baseline-alias.sh` also now verifies the *actual* post-restore alias state (re-resolving
+   what `test.matchboard.football` serves after `vercel alias set` and comparing it against the
+   baseline deployment's own commit) rather than trusting that CLI call's exit code alone — a
+   successful exit proves the API request was accepted, not that the alias had actually finished
+   pointing where intended.
+
+3. **(R868-9) The Round 3 cross-organisation browser test had never been run, and its own
+   navigation targets didn't exist for its own persona.** `getOrgSlugForUser()`
+   (`src/lib/auth/resolve-org-slug.ts`) returns `null` for any user with more than one eligible
+   organisation — not route-aware, purely membership-count-based — and `(app)/layout.tsx` then
+   renders its minimal shell (no `SidebarNav`/`NavigationRail`/`MobileNav`) for *every* route that
+   user visits, including an explicit `/o/<slug>/...` one. Round 3's spec used SidebarNav link
+   text (`"Players"`, `"League"`, `"Today"`) that simply does not exist on the page for
+   `coach-multi-ab`. Confirmed live, against a real local dev server with the current seed data:
+   the rendered page for this persona on `/o/test-club-a/today` has exactly one link at all
+   (`/organisations`, the Settings icon).
+
+   Investigated rather than assumed: the Settings page's own content links
+   (`/o/<slug>/settings` → `/o/<slug>/groups` / `/o/<slug>/rules`) are genuinely, correctly
+   org-scoped and render regardless of organisation-membership count — confirmed as a real,
+   zero-full-reload client-side navigation (no `document`-type network request) via a live
+   Playwright session. The spec was rewritten around these, rather than inventing any new
+   test-only UI or touching production navigation, satisfying the brief's explicit preference for
+   "an existing legitimate client-side navigation path." (A separate, pre-existing, unrelated
+   defect was found along the way — a "View Fixtures" shortcut on the Today page's assistant card
+   uses a hardcoded, unscoped `/fixtures` href that resolves to `/organisations` instead of the
+   intended org-scoped fixtures page for a no-group-access user; filed as
+   [issue #870](https://github.com/lagebj/matchboard/issues/870), not fixed
+   here, since it is orthogonal to this remediation and the Settings-page path already gave this
+   spec everything it needed.)
+
+   **Executed for real, against a local dev server** (`PLAYWRIGHT_BASE_URL=http://localhost:3333
+   npx playwright test --project=chromium-multi-org e2e/org-slug-cookie-tabs.spec.ts`, plus the
+   `setup` project's auth steps) — not merely authored. All 4 spec tests (covering all 5 required
+   scenarios: cross-tab switching, cached-layout sibling-route navigation, bounded refresh-loop
+   prevention, failed-sync retry, and authorization-integrity content checks) passed, repeated 3
+   times for stability. The existing single-organisation specs (`authz-failure.spec.ts`,
+   `pwa-installability.spec.ts`) were also re-run against the same local server to confirm no
+   regression; all passed in isolation (a handful of unrelated transient failures appeared only
+   when run concurrently with several other spec files against one shared local dev server —
+   confirmed as resource contention, not a real regression, by re-running them alone).
+
+**Limitation carried forward honestly**: this round's browser verification used a local dev
+server, per the brief's own stated preference for an isolated, seeded local environment over the
+shared Test slot — it did not exercise a real GitHub Issue-backed ownership record or a real
+`workflow_dispatch` recovery run (both remain unit/integration-tested with faked I/O only, as in
+prior rounds).
+
+See `scripts/test-acceptance/__tests__/workflow-concurrency.test.ts` (permissions + step-ordering
+checks) and `acceptance-orchestration.test.ts` (deploy.sh's two-phase claim and fail-closed
+verification; `restore-baseline-alias.sh`'s post-restore check) for (1);
+`recovery-decision.test.ts` and `acceptance-ownership.test.ts` (the `getOwnershipDiagnostic`
+failure-mode tests specifically) for (2); the rewritten `e2e/org-slug-cookie-tabs.spec.ts` itself,
+actually executed, for (3).
