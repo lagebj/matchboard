@@ -466,6 +466,11 @@ A second independent review of PR #868 found three further gaps, all now fixed.
    real, fresh server read, not from any test asserting it directly; `e2e/org-slug-cookie-tabs.spec.ts`
    adds real two-tab, shared-cookie coverage on top of the component tests in
    `org-slug-cookie-setter.test.tsx`.
+   **This specific claim was itself still incomplete — see Round 3 below (R868-4): the
+   `currentCookieValue` server-side read could still be served from a stale, cached layout render
+   across certain client-side navigations, which this round's own two-tab spec did not exercise
+   (it only used one organisation). Round 3 replaced this design; do not rely on
+   `currentCookieValue` as a concept — it no longer exists.**
 
 2. **A cancelled run could bypass rollback.** The workflow's catch-all cleanup step required
    `steps.deploy.outcome == 'success'`, which is false when the deploy step itself was the one
@@ -524,4 +529,102 @@ See `scripts/test-acceptance/__tests__/acceptance-orchestration.test.ts` for reg
 of (2) and (3) (including a real `SIGTERM` delivered to `deploy.sh`'s process group mid-run, and
 `deploy.sh`'s fail-closed behaviour on a deliberate Vercel-metadata mismatch), and
 `src/components/shell/__tests__/org-slug-cookie-setter.test.tsx` plus
+`e2e/org-slug-cookie-tabs.spec.ts` for (1).
+
+#### Known incident: org-cookie stale-layout-cache, unverified manual recovery, and a duplicate concurrency lock (fixed 2026-12-03, PR #868 Round 3)
+
+A third independent review found three further gaps, all now fixed.
+
+1. **(R868-4) The `currentCookieValue` server-side comparison from Round 2 could still be stale.**
+   That design read the real cookie server-side and passed it down as a prop through each layout —
+   correct in principle, but Next.js's client Router Cache can reuse an already-rendered layout's
+   output across sibling client-side navigations within the same dynamic segment (e.g.
+   `/o/a/today -> /o/a/players`) without re-running the layout function server-side. If another
+   tab changed the real cookie in between, `currentCookieValue` could still be whatever it was the
+   last time the layout actually executed — a stale snapshot, not the current value.
+
+   Fixed by removing `currentCookieValue` (and the server-side read backing it) entirely, and
+   moving the compare-and-set itself into the Server Action
+   (`ensureOrgSlugCookieAction`, `src/app/(app)/o/[orgSlug]/org-slug-actions.ts`): a Server Action
+   always executes live on the server when called — never served from the Router Cache — so
+   reading the cookie immediately before comparing there is never stale. `OrgSlugCookieSetter`
+   itself now calls that action on every change to `usePathname()`'s value (not just on mount),
+   since that hook always reflects the browser's real, current URL regardless of whether the
+   server did fresh work for a given navigation. The action's own internal no-op (no
+   `cookies().set()` call when the value already matches) is what keeps this from reintroducing
+   the Round 2 refresh-loop regression — a refresh-triggered re-render has the same `pathname` and
+   `orgSlug`, so the effect's dependencies are unchanged and it never fires again.
+
+   **Do not describe the org-cookie sync as cross-tab-correct based on a single-organisation test.**
+   Round 2's `e2e/org-slug-cookie-tabs.spec.ts` used two tabs of the SAME single-organisation
+   persona and could not have caught this — the finding is specifically about a SECOND
+   organisation's concurrent write. Fixed by seeding a genuine two-organisation persona
+   (`coach-multi-ab`, COACH role in both Org A and Org B — see `scripts/seed-test-dataset.ts` and
+   `e2e/auth.setup.ts`) and rewriting the spec around it, run under its own
+   `chromium-multi-org` Playwright project (`playwright.config.ts`) so it never accidentally runs
+   under the single-organisation `coach-all-a` persona instead.
+
+2. **(R868-5) A manually-triggered recovery could overwrite a newer, legitimate owner.** The
+   `test-slot` concurrency group only proves no OTHER run is executing at the exact instant a
+   recovery job starts — it does not prove the PR number a human supplied to `workflow_dispatch`,
+   acted on at some arbitrary later time, still identifies the attempt that currently owns the
+   slot. A different, newer PR could have deployed and been accepted in the meantime and still
+   legitimately own it.
+
+   Fixed with a new, separate Test-slot **ownership record** — deliberately not a reuse of the
+   Visual Authority Gate's own Test-slot lease (`scripts/visual-authority/test-slot-lease.mjs`),
+   since that lease's lifecycle (who may currently run a `/visual-review deploy`) answers a
+   different question with a different lifecycle than "which PR's acceptance deployment is the
+   slot actually serving" — conflating them would make one feature's release look like the
+   other's. The new record (`scripts/test-acceptance/acceptance-ownership.mjs`, stored the same
+   way the lease is: one well-known, found-or-created GitHub Issue holding a fenced JSON block,
+   since `GITHUB_TOKEN` cannot write repository Variables at all — see that lease's own header
+   comment for the confirmed `403`) is claimed by `deploy.sh` immediately after a verified, aliased
+   deploy succeeds, and cleared by `restore-baseline-alias.sh` after every successful restore.
+
+   The manually-triggered `acceptance-manual-recovery` job now runs
+   `scripts/test-acceptance/verify-recovery-ownership.sh` before touching anything. That script
+   gathers the ownership record and Vercel's own recorded commit for whatever
+   `test.matchboard.football` currently aliases to (`get_deployment_commit_sha`, which also accepts
+   a bare alias hostname, not only a deployment URL), and hands both to the pure, directly
+   unit-tested decision function in `recovery-decision.mjs`:
+   - **Proceed** (exit 0) — this request's own PR still owns the slot, or nobody currently does
+     (already-baseline is always safe to re-restore, idempotently).
+   - **Stale/superseded** (exit 2) — a different PR owns the slot now; nothing is touched, and the
+     *requesting* PR's own status comment is updated to say so (`RECOVERY_STALE_SUPERSEDED`) — the
+     newer PR's own comment is never touched by this job at all.
+   - **Unknown** (exit 1) — the record couldn't be read, or disagrees with Vercel's own alias
+     metadata; nothing is touched, and `RECOVERY_UNKNOWN_STATE` asks a maintainer to investigate
+     directly rather than guessing in either direction.
+
+   A transient failure to CLAIM or CLEAR the ownership record itself is treated as best-effort in
+   both `deploy.sh` and `restore-baseline-alias.sh` — it logs a warning but never fails an
+   otherwise-successful deploy or restore, since the record is a safety aid for a later recovery
+   decision, not proof that the deployment or restore itself was valid. A missed claim/clear only
+   ever makes a *later* recovery request for some *other* PR more cautious, never destructive,
+   since `recovery-decision.mjs`'s own disagreement case already fails closed.
+
+3. **(R868-6) A duplicate, self-referential concurrency declaration.** `test-acceptance.yml`
+   declared `concurrency: group: test-slot` at the workflow level (governing every job in every
+   run of the file, already including `acceptance-manual-recovery`) and, redundantly, *again* at
+   the job level on that same job — a job asking to additionally acquire a lock the run containing
+   it already held. Fixed by removing the job-level duplicate; the other three files sharing this
+   exact group name (`test-db-migrate.yml`'s `deploy-test-baseline` job, `ci-checks.yml`'s `e2e`
+   job, `visual-review-deploy.yml`'s own workflow-level declaration) were each already the *only*
+   concurrency declaration in their file, so none of them had this problem.
+
+**Concurrency is not ownership verification — this is the central correction this round makes to
+the Round 2 write-up above.** Round 2's manual-recovery job description said the `test-slot`
+group "guarantees it never runs concurrently with... a genuinely still-active... run" and framed
+that as sufficient. It is sufficient for *that* property (no simultaneous mutation), but it says
+nothing about whether a request queued behind an old, dead attempt still targets the right PR by
+the time it actually executes — that is what the new ownership record and
+`verify-recovery-ownership.sh` establish, as a genuinely separate check layered on top of (not a
+replacement for) the existing concurrency serialization.
+
+See `scripts/test-acceptance/__tests__/recovery-decision.test.ts` and `acceptance-ownership.test.ts`
+for direct unit coverage of (2)'s decision logic and storage, `acceptance-orchestration.test.ts`
+for its bash-level integration (ownership claiming/clearing, `verify-recovery-ownership.sh`'s exit
+codes) and (3) (`workflow-concurrency.test.ts`), and
+`src/components/shell/__tests__/org-slug-cookie-setter.test.tsx` plus the rewritten
 `e2e/org-slug-cookie-tabs.spec.ts` for (1).
