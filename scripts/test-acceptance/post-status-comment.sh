@@ -16,7 +16,7 @@
 #
 # Usage: post-status-comment.sh <STATE> [DETAIL]
 #   STATE  DEPLOYED_PENDING_ACCEPTANCE | ACCEPTED_ON_TEST | FAILED_RESTORED | RESTORE_FAILED |
-#          RECOVERY_REQUIRED
+#          RECOVERY_REQUIRED | RECOVERY_STALE_SUPERSEDED | RECOVERY_UNKNOWN_STATE
 #   DETAIL optional extra line of context (e.g. the specific restore failure)
 #
 # Required env: PR_NUMBER, GH_TOKEN, GITHUB_REPOSITORY (all three are either job-level env already
@@ -75,6 +75,14 @@ case "$STATE" in
   RECOVERY_REQUIRED)
     TITLE="⚠️ Test-slot state uncertain — manual recovery in progress"
     BODY="This acceptance attempt was interrupted severely enough (e.g. a cancelled or killed workflow run) that its own in-job cleanup may never have run at all. **The Test slot's actual state cannot be assumed from this PR's prior status comment** — a maintainer has triggered the independent recovery workflow to establish and restore it. This comment will be updated once that recovery concludes."
+    ;;
+  RECOVERY_STALE_SUPERSEDED)
+    TITLE="ℹ️ Manual recovery request superseded — no action taken"
+    BODY="A maintainer triggered manual recovery for this PR, but the Test slot is now legitimately owned by a different, newer acceptance attempt. **Nothing was restored or changed** — restoring the baseline over an active or accepted newer deployment would have been destructive to that attempt, not a recovery of this one. This PR's own Test-slot status (if any) is whatever it last reported before this recovery request; it was not touched."
+    ;;
+  RECOVERY_UNKNOWN_STATE)
+    TITLE="🚨 Test-slot ownership could not be established — manual investigation required"
+    BODY="A maintainer triggered manual recovery for this PR, but the Test slot's actual ownership could not be reliably determined (the ownership record could not be read, or disagrees with Vercel's own deployment metadata enough that neither can be trusted). **Nothing was restored or changed** — guessing wrong here could either leave a broken Test slot or destroy a legitimate newer deployment. A maintainer must inspect the Test-slot ownership record and Vercel's actual alias target directly before taking any action (see docs/development/browser-acceptance-testing.md)."
     ;;
   *)
     echo "post-status-comment.sh: unknown STATE '$STATE'" >&2

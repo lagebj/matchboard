@@ -2,58 +2,53 @@
 
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
-import { setOrgSlugCookieAction } from "@/app/(app)/o/[orgSlug]/org-slug-actions";
+import { ensureOrgSlugCookieAction } from "@/app/(app)/o/[orgSlug]/org-slug-actions";
 
-// Test Acceptance Recovery, Round 2 (2026-12-03) — Round 1 fixed the duplicate-render race (two
-// nested layouts each independently firing the cookie-mutating Server Action with an identical
-// value, racing Next.js's automatic post-action router refresh) with a module-scoped "last
-// requested value" cache. That cache conflated two different concerns — deduplicating a genuinely
-// concurrent pair of calls vs. remembering history — and was not state-safe:
+// Test Acceptance Recovery, Round 3 (2026-12-03, R868-4) — Round 2 fixed the cross-tab staleness
+// and refresh-loop defects in the PREVIOUS design (a module-scoped cache, then a `currentCookieValue`
+// prop compared on the client) by moving the comparison to a prop read server-side
+// (`getOrgSlugFromCookie()`) and passed down through each layout. That still had one remaining gap:
+// Next.js's client Router Cache can reuse an already-rendered layout's output across sibling
+// client-side navigations within the same dynamic segment (e.g. /o/a/today -> /o/a/players) —
+// the layout function does not necessarily re-execute server-side for every such navigation, so
+// `currentCookieValue` could be a stale snapshot from whenever it last actually ran, not the
+// browser's real, current cookie. Concretely: Tab A opens /o/a/today (cookie = a); Tab B opens
+// /o/b/today and changes the real cookie to b; Tab A then navigates to /o/a/players — if Next.js
+// reuses Tab A's cached layout output, the component never re-reads anything fresh, and the stale
+// `currentCookieValue` ("a", captured before Tab B's write) still looks correct, so the real
+// cookie is never corrected back.
 //
-// - The real browser cookie is shared across every same-origin tab; the module cache is not (each
-//   tab has its own JS module instance). A SECOND tab changing the cookie to a different org
-//   leaves the FIRST tab's cache holding a now-wrong "already set" belief, silently suppressing a
-//   genuinely necessary update the next time that tab navigates within its own, different org.
-// - The cache recorded the requested value optimistically, before the Server Action resolved — a
-//   failed call still marked that value as "already requested," permanently (until a *different*
-//   value came along) suppressing any retry of the one that actually failed.
+// Fixed by no longer trusting ANY value threaded through a Server Component layout for this
+// decision — `currentCookieValue` is gone entirely. Instead:
+// 1. The compare-and-set itself moved fully server-side, into `ensureOrgSlugCookieAction` (see its
+//    own doc comment) — a Server Action always executes live when called, never from the Router
+//    Cache, so reading the cookie immediately before comparing there is never stale.
+// 2. This component calls that action on every change to `pathname` (via `usePathname()`, a
+//    client-side hook tracking the browser's actual current URL — always live and correct
+//    regardless of whether the server did fresh work for that navigation), not just on mount.
+//    Navigating within the same org (today -> players) changes `pathname`, so it re-fires and
+//    re-verifies the real cookie every time — exactly what lets Tab A reestablish org A as
+//    authoritative the next time it navigates, even after Tab B changed the shared cookie.
 //
-// The FIRST fix attempt for this round replaced the cache with a purely structural,
-// pathname-based rule (only one of the two instances ever acts, decided by `deferToNestedRoute` +
-// the current URL) and NO memory of any kind. That introduced a NEW, worse defect, caught only by
-// a live, timed reproduction (a component/unit test cannot see it: render counts stayed
-// bounded, but real `usePathname()`/Server Component refresh behavior does not) — an unconditional
-// call to `setOrgSlugCookieAction` on every "authoritative" render produced a genuine, unbounded
-// client-side refresh loop: `cookies().set()` inside a Server Action triggers Next.js's automatic
-// router refresh EVERY time it is called, regardless of whether the value actually changed; that
-// refresh re-executes the enclosing Server Component layout, which this project's own Next.js
-// version does not reconcile as a stable instance — it re-fires the effect, which calls the
-// action again, which refreshes again... confirmed directly: a live page re-navigated 63 times in
-// 20 seconds. Round 1's cache had accidentally prevented this specific failure mode as a side
-// effect of persisting across those remounts (module state, unlike component state, survives
-// them) — removing it without replacing what it inadvertently provided was the bug.
+// This still cannot cause the Round 2 refresh loop: the action's own internal no-op (no
+// `cookies().set()` call at all when the value already matches) means a refresh-triggered
+// re-render — same `pathname`, same `orgSlug` — never re-fires this effect (unchanged dependency
+// values), so there is nothing to call again. Only a GENUINE mismatch ever performs a write, and
+// that write is exactly the correction the scenario above needs.
 //
-// Fixed by reading the REAL, authoritative source of truth instead of remembering anything: each
-// Server Component layout reads the cookie's CURRENT value itself (`getOrgSlugFromCookie()`,
-// already the exact function `actor-context.ts` uses) and passes it down as `currentCookieValue`.
-// The effect below compares against that, and only calls the action when they genuinely differ —
-// this is read fresh from the real HTTP request's cookie header on every single render, so it is
-// inherently correct across tabs (no shared client-side state to disagree with reality) and across
-// retries (a failed action leaves the cookie unchanged, so the next render's fresh read still
-// shows a mismatch and tries again — nothing is ever marked "already handled" optimistically).
-// `deferToNestedRoute` is kept alongside it for a different, complementary reason: on a FIRST-EVER
-// visit (cookie not yet set at all), BOTH layout instances would otherwise see the same mismatch
-// and fire simultaneously, recreating the original Round-1 race — the pathname check is what
-// picks exactly one of them to ever act, before either's write can resolve and re-render.
+// Cross-tab/cross-organisation correctness is therefore a property of WHERE the comparison reads
+// from (a live server-side cookie read, on every relevant navigation), not of any snapshot this
+// component holds — there is no longer any client-side state for two tabs, or two navigations
+// within one tab, to disagree about. See `e2e/org-slug-cookie-tabs.spec.ts` for the real
+// two-organisation, two-tab, two-navigation browser proof of this; a component test (this file's
+// own `__tests__/org-slug-cookie-setter.test.tsx`) can only ever establish the local trigger logic
+// in isolation (which pathname changes call the action, which don't), never cross-tab or
+// cross-render-cache behaviour — do not read passing component tests as evidence of either.
 export function OrgSlugCookieSetter({
   orgSlug,
-  currentCookieValue,
   deferToNestedRoute = false,
 }: {
   orgSlug: string;
-  /** This cookie's real, current value, read server-side by the caller (`getOrgSlugFromCookie()`)
-   * from the actual HTTP request — never a remembered/assumed one. */
-  currentCookieValue?: string;
   /**
    * Only ever passed `true` by `(app)/layout.tsx`. When the current route is itself org-scoped
    * (`/o/<slug>/...`), the nested `(app)/o/[orgSlug]/layout.tsx` is always also active and is the
@@ -66,9 +61,8 @@ export function OrgSlugCookieSetter({
 
   useEffect(() => {
     if (deferToNestedRoute && isOrgScopedRoute) return;
-    if (orgSlug === currentCookieValue) return;
-    setOrgSlugCookieAction(orgSlug);
-  }, [orgSlug, currentCookieValue, deferToNestedRoute, isOrgScopedRoute]);
+    ensureOrgSlugCookieAction(orgSlug);
+  }, [orgSlug, pathname, deferToNestedRoute, isOrgScopedRoute]);
 
   return null;
 }

@@ -358,9 +358,18 @@ jobs:
     name: Manually restore Test slot to main baseline (independent recovery)
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    concurrency:
-      group: test-slot
-      cancel-in-progress: false
+    # Test Acceptance Recovery, Round 3 (2026-12-03, R868-6): deliberately NOT declared here. This
+    # workflow already declares `concurrency: group: test-slot` at the WORKFLOW level above (line
+    # ~47), which governs every job in every run of this file, including this one — a job-level
+    # declaration of the SAME group name on a job inside that SAME run was pure duplication, not a
+    # second, independent safeguard: per GitHub Actions' own documented precedence rule, a job-level
+    # concurrency entry overrides (replaces, not adds to) the workflow-level one FOR THAT JOB alone,
+    # so this job would have been asking to additionally acquire a lock the run itself already
+    # holds — a redundant, confusing structure the run cannot cleanly reason about. The three OTHER
+    # files sharing this exact group name (test-db-migrate.yml's deploy-test-baseline job,
+    # ci-checks.yml's e2e job, visual-review-deploy.yml's own workflow-level declaration) are each
+    # the ONLY concurrency declaration in their file, so they don't have this problem — this was
+    # specific to declaring it twice, in the same file, for the same group.
     env:
       PR_NUMBER: ${{ inputs.pr_number }}
       NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
@@ -393,8 +402,30 @@ jobs:
       - name: Install neonctl and vercel CLIs
         if: steps.check.outputs.configured == 'true'
         run: npm install -g neonctl vercel
-      - name: Restore Test slot to main baseline
+      # Test Acceptance Recovery, Round 3 (2026-12-03, R868-5): concurrency only proves no OTHER
+      # run is executing at this exact instant — it does not prove THIS request, acted on by a
+      # human at some arbitrary later time, still targets the attempt that currently owns the
+      # slot. A newer PR may have deployed and been accepted in the meantime, and still
+      # legitimately owns it. Verify ownership BEFORE touching anything; see
+      # verify-recovery-ownership.sh's own comment for the full rationale and
+      # recovery-decision.mjs for the exact, unit-tested decision rule.
+      - name: Verify this recovery request still owns (or nothing owns) the Test slot
+        id: verify-ownership
         if: steps.check.outputs.configured == 'true'
+        run: |
+          set +e
+          bash scripts/test-acceptance/verify-recovery-ownership.sh
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+      - name: Report a stale/superseded recovery request — a newer PR owns the slot, nothing was touched
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '2'
+        run: bash scripts/test-acceptance/post-status-comment.sh RECOVERY_STALE_SUPERSEDED
+      - name: Report that ownership could not be established — nothing was touched, manual investigation required
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '1'
+        run: |
+          bash scripts/test-acceptance/post-status-comment.sh RECOVERY_UNKNOWN_STATE
+          exit 1
+      - name: Restore Test slot to main baseline
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '0'
         run: |
           if bash scripts/test-acceptance/restore-baseline-alias.sh; then
             bash scripts/test-acceptance/post-status-comment.sh FAILED_RESTORED \

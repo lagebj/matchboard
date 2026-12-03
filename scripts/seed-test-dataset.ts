@@ -128,9 +128,16 @@ async function main() {
     const coachA1 = await db.user.create({ data: { email: "coach-a1@test-agent.matchboard.football", name: "Coach A1" } });
     const coachA2 = await db.user.create({ data: { email: "coach-a2@test-agent.matchboard.football", name: "Coach A2" } });
     const viewerA = await db.user.create({ data: { email: "viewer-a@test-agent.matchboard.football", name: "Viewer A" } });
+    // Test Acceptance Recovery, Round 3 (2026-12-03, R868-4) — a genuine two-organisation persona.
+    // Every other Org A coach (including coach-all-a) has no legitimate access to Org B at all,
+    // so they can't exercise the real cross-tab/cross-organisation org-slug cookie scenario: that
+    // scenario specifically needs ONE authenticated session (one cookie jar) with legitimate
+    // access to TWO different organisations, so two tabs of the SAME session can each navigate a
+    // different org and genuinely contend over the one shared `x-matchboard-org-slug` cookie.
+    const coachMultiAb = await db.user.create({ data: { email: "coach-multi-ab@test-agent.matchboard.football", name: "Coach Multi AB" } });
 
     // Auth.js accounts
-    for (const u of [ownerA, adminA, coachAllA, coachA1, coachA2, viewerA]) {
+    for (const u of [ownerA, adminA, coachAllA, coachA1, coachA2, viewerA, coachMultiAb]) {
       await db.account.create({
         data: { userId: u.id, type: "oauth", provider: "google", providerAccountId: `synthetic-${u.id}` },
       });
@@ -143,6 +150,7 @@ async function main() {
     const memCoachA1 = await db.organisationMembership.create({ data: { userId: coachA1.id, organisationId: orgA.id, role: "COACH" } });
     const memCoachA2 = await db.organisationMembership.create({ data: { userId: coachA2.id, organisationId: orgA.id, role: "COACH" } });
     const memViewerA = await db.organisationMembership.create({ data: { userId: viewerA.id, organisationId: orgA.id, role: "VIEWER" } });
+    const memCoachMultiAbA = await db.organisationMembership.create({ data: { userId: coachMultiAb.id, organisationId: orgA.id, role: "COACH" } });
 
     // Group A1 — ~28 players, 3 teams, completed and upcoming rounds
     const groupA1 = await db.footballGroup.create({
@@ -342,6 +350,9 @@ async function main() {
 
     const memOwnerB = await db.organisationMembership.create({ data: { userId: ownerB.id, organisationId: orgB.id, role: "OWNER" } });
     const memCoachB1 = await db.organisationMembership.create({ data: { userId: coachB1.id, organisationId: orgB.id, role: "COACH" } });
+    // Test Acceptance Recovery, Round 3 (R868-4) — coach-multi-ab's second membership, completing
+    // the one legitimate two-organisation persona; see its creation comment near Org A above.
+    const memCoachMultiAbB = await db.organisationMembership.create({ data: { userId: coachMultiAb.id, organisationId: orgB.id, role: "COACH" } });
 
     // Group B1
     const groupB1 = await db.footballGroup.create({
@@ -430,23 +441,25 @@ async function main() {
     console.log(`Organisation B: ${orgB.name} (${orgB.id})`);
     console.log(`  Group B1: ${groupB1.name} (${groupB1.id}) — ${b1PlayerIds.length} players, 2 teams`);
     console.log(`Total players: ${totalPlayers}`);
-    console.log(`Total personas: 8`);
+    console.log(`Total personas: 9`);
     console.log("");
     console.log("Personas (test agent auth emails):");
-    console.log(`  owner-a:       ${ownerA.email}`);
-    console.log(`  admin-a:       ${adminA.email}`);
-    console.log(`  coach-all-a:   ${coachAllA.email}`);
-    console.log(`  coach-a1:      ${coachA1.email}`);
-    console.log(`  coach-a2:      ${coachA2.email}`);
-    console.log(`  viewer-a:      ${viewerA.email}`);
-    console.log(`  owner-b:       ${ownerB.email}`);
-    console.log(`  coach-b1:      ${coachB1.email}`);
+    console.log(`  owner-a:        ${ownerA.email}`);
+    console.log(`  admin-a:        ${adminA.email}`);
+    console.log(`  coach-all-a:    ${coachAllA.email}`);
+    console.log(`  coach-a1:       ${coachA1.email}`);
+    console.log(`  coach-a2:       ${coachA2.email}`);
+    console.log(`  viewer-a:       ${viewerA.email}`);
+    console.log(`  owner-b:        ${ownerB.email}`);
+    console.log(`  coach-b1:       ${coachB1.email}`);
+    console.log(`  coach-multi-ab: ${coachMultiAb.email}`);
     console.log("");
     console.log("Authorization matrix:");
-    console.log("  coach-all-a → A1 ✓, A2 ✓, B1 ✗");
-    console.log("  coach-a1    → A1 ✓, A2 ✗, B1 ✗");
-    console.log("  coach-a2    → A1 ✗, A2 ✓, B1 ✗");
-    console.log("  coach-b1    → A1 ✗, A2 ✗, B1 ✓");
+    console.log("  coach-all-a    → A1 ✓, A2 ✓, B1 ✗");
+    console.log("  coach-a1       → A1 ✓, A2 ✗, B1 ✗");
+    console.log("  coach-a2       → A1 ✗, A2 ✓, B1 ✗");
+    console.log("  coach-b1       → A1 ✗, A2 ✗, B1 ✓");
+    console.log("  coach-multi-ab → Org A ✓ (no group), Org B ✓ (no group)");
     console.log(`TEST_DATASET_VERSION=${TEST_DATASET_VERSION}`);
   } catch (error) {
     console.error("Seed failed:", error);

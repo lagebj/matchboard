@@ -117,6 +117,27 @@ DEPLOYED_COMMIT_SHA="$(get_deployment_commit_sha "$DEPLOY_URL")"
 echo "== Aliasing test.matchboard.football -> this deployment =="
 vercel_ alias set "$DEPLOY_URL" test.matchboard.football
 
+# Test Acceptance Recovery, Round 3 (2026-12-03, R868-5) — claim ownership of the Test slot now
+# that it genuinely, verifiably serves this PR's commit. This is what lets a LATER, manually-
+# triggered recovery for some OLDER, dead attempt tell "am I still the one who should restore the
+# baseline?" apart from "has someone newer already taken over?" — concurrency alone only proves no
+# OTHER run is executing at this exact instant, not that a human-triggered recovery, acted on at
+# some arbitrary later time, still targets the attempt that currently owns the slot. See
+# acceptance-ownership.mjs's own comment for why this is a separate record from the Visual
+# Authority Gate's Test-slot lease, not a reuse of it.
+OWNERSHIP_BODY="$(jq -nc \
+  --arg pr "$PR_NUMBER" --arg sha "$DEPLOYED_COMMIT_SHA" --arg url "$DEPLOY_URL" \
+  --arg run "${GITHUB_RUN_ID:-}" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{prNumber: ($pr | tonumber), commitSha: $sha, deploymentUrl: $url, workflowRunId: (if $run == "" then null else $run end), status: "owned", claimedAt: $now}')"
+# Best-effort: the deployment itself is already verified and aliased by this point, which is what
+# actually matters for THIS script's success/failure contract — a transient failure claiming
+# ownership must not retroactively fail an otherwise-successful, correctly-verified deploy (that
+# would trigger this script's own ERR trap, needlessly rolling back a genuinely good deployment).
+# A missed claim only makes a LATER manual recovery request for some OTHER, unrelated PR overly
+# cautious about touching this PR's slot, never destructive — see recovery-decision.mjs's Case
+# D handling, which always fails closed, never open, on a disagreement or an absent record.
+node "$SCRIPT_DIR/ownership-cli.mjs" set "$OWNERSHIP_BODY" || echo "deploy.sh: failed to claim the Test-slot ownership record (the verified deployment and alias above still succeeded)." >&2
+
 # Test Acceptance Recovery (2026-12-03, Remediation D): exported via GITHUB_ENV so the later
 # "functional acceptance passed" and failure/cancellation workflow steps (which run as separate
 # GitHub Actions steps, not this same bash process) can still report the real deployment/branch
