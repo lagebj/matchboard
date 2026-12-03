@@ -396,10 +396,13 @@ separate issues, not one:
    likely cause, though it could not be conclusively reproduced locally (dev mode's near-zero
    round-trip latency likely coalesces the race before any observable window; a local production
    build was blocked by this sandbox's pre-existing `npm run build` memory limit). Fixed on both
-   fronts regardless: `src/components/shell/org-slug-cookie-setter.tsx` now deduplicates the
-   redundant Server Action call (module-scoped cache, shared across both render sites — see its
-   own doc comment for why this is safe for the multi-organisation-correction case too), and both
-   specs now use stable, semantic locators (`getByRole("heading", ...)`-scoped section,
+   fronts regardless: `src/components/shell/org-slug-cookie-setter.tsx` deduplicated the
+   redundant Server Action call via a module-scoped "last requested value" cache, shared across
+   both render sites. **This cache was found, in Round 2 below, not to be state-safe (not shared
+   across browser tabs, and could permanently suppress a retry after a failed call) and has since
+   been replaced** — see "Known incident: org-cookie sync, cancellation safety, and revision
+   verification" below for the corrected mechanism. Both specs now use stable, semantic locators
+   (`getByRole("heading", ...)`-scoped section,
    `getByLabel("Team name")`) instead of page-wide text/DOM-position matches — never
    `.first()`/`.nth()` suppression; either locator still correctly fails its own strict-mode
    violation if its specific, intended section or form ever genuinely grows a second match.
@@ -420,8 +423,105 @@ separate issues, not one:
    investigation reproduced the same accumulation characteristic the team already decided to
    accept for CI's real, long-lived Test branch. Disclosed, not fixed here — a durable fix would
    need the seed endpoint itself to become self-contained per invocation, a larger change than
-   this round's scope.
+   this round's scope. **Round 2 below found a more likely, more precise explanation for the
+   third symptom specifically** (a genuine, separate client-side refresh loop on the match-detail
+   page) — see that section and [issue #869](https://github.com/lagebj/matchboard/issues/869).
 
 See `scripts/test-acceptance/__tests__/acceptance-orchestration.test.ts` for regression coverage
 of (1) and (2) (fake `gh`/`neonctl`/`vercel`/`curl` executables on `PATH`, never a real API call),
 and `src/components/shell/__tests__/org-slug-cookie-setter.test.tsx` for (3)'s application fix.
+
+#### Known incident: org-cookie sync, cancellation safety, and revision verification (fixed 2026-12-03, PR #868 Round 2)
+
+A second independent review of PR #868 found three further gaps, all now fixed.
+
+1. **The org-cookie dedup cache from the incident above was not state-safe.** A module-scoped
+   "last requested value" cache has no way to observe another browser tab changing the real,
+   shared `x-matchboard-org-slug` cookie — a tab that already "remembered" requesting org A has no
+   way to notice tab B just changed the real cookie to org B, and would wrongly skip a genuinely
+   needed update. Worse, the cache recorded a value as requested *before* the Server Action
+   resolved, so a failed call could permanently suppress ever retrying that exact value.
+
+   Fixed by removing the cache entirely: `OrgSlugCookieSetter` now takes a `currentCookieValue`
+   prop — the real, current cookie value, read server-side via the existing
+   `getOrgSlugFromCookie()` in both `(app)/layout.tsx` and `(app)/o/[orgSlug]/layout.tsx` — and
+   only calls the Server Action when `orgSlug !== currentCookieValue`. There is no client-side
+   state for two tabs to disagree about, since the comparison value is re-read from the real HTTP
+   request's cookie header on every render.
+
+   **A genuine, more severe regression was found and fixed while building this fix.** A first,
+   purely structural (pathname-only, no cookie comparison) redesign passed every component test
+   but, verified live against a running dev server with a `framenavigated`-counting Playwright
+   script, caused an unbounded client-side refresh loop (60-90+ navigations in 20 seconds):
+   `setOrgSlugCookieAction`'s `cookies().set()` call triggers Next.js's router refresh
+   *unconditionally*, on every invocation, regardless of whether the value actually changed — so a
+   redesign with no memory at all just kept calling it every time the layout re-rendered. The
+   `currentCookieValue` comparison above fixes this too, confirmed by the same live-reproduction
+   method (3 navigations/20s on a control page, stable, versus 60-90+ before the fix).
+
+   **Correcting a claim from the incident above**: do not take "fixed" or "deduplicates" as
+   evidence of cross-tab correctness — a plain component test cannot observe real router-refresh
+   or multi-tab behaviour at all, which is exactly how the regression above passed every component
+   test while being broken. Cross-tab correctness here follows from the comparison value being a
+   real, fresh server read, not from any test asserting it directly; `e2e/org-slug-cookie-tabs.spec.ts`
+   adds real two-tab, shared-cookie coverage on top of the component tests in
+   `org-slug-cookie-setter.test.tsx`.
+
+2. **A cancelled run could bypass rollback.** The workflow's catch-all cleanup step required
+   `steps.deploy.outcome == 'success'`, which is false when the deploy step itself was the one
+   *cancelled* — exactly the case most likely to leave the shared Test environment mid-mutation
+   (Neon branch created, env vars repointed, maybe already aliased) with nothing to clean it up.
+   `if: cancelled()` on a later step is not a guarantee that step actually runs — GitHub Actions
+   gives a cancelled job only a brief grace period before force-killing it outright, and a signal
+   delivered to a running shell's process group does not reliably trigger a bash `ERR` trap (only
+   a command returning non-zero does).
+
+   Fixed three ways: the catch-all step no longer gates on `steps.deploy.outcome`; `deploy.sh` now
+   traps `TERM`/`INT` in addition to `ERR` (with an explicit `exit`, since a signal trap — unlike
+   `ERR` — doesn't stop bash resuming the script afterward on its own), giving it a best-effort
+   chance to run the same restore-then-report path during that grace period; and a new
+   `workflow_dispatch`-triggered `acceptance-manual-recovery` job exists for interruptions severe
+   enough that neither in-job mechanism runs (e.g. the runner itself dies). That job reuses the
+   existing `concurrency: group: test-slot` lock already serializing every acceptance run, so it
+   can only start once any active run has actually ended — ownership comes for free from a
+   primitive that already existed, with no new bespoke coordination logic.
+
+   None of this is a complete guarantee — a sufficiently abrupt termination (e.g. a host/runner
+   failure) can still prevent any of this repo's own code from running at all. The manual recovery
+   job is the intended answer for that remaining gap: a maintainer triggers it, and it posts a
+   `RECOVERY_REQUIRED` status comment on the PR explicitly stating the prior status may be stale
+   while it runs.
+
+3. **The reported PR HEAD was never verified against what was actually deployed.** The earlier fix
+   above (`PR_HEAD_SHA`, not the colliding `GITHUB_SHA`) corrected *which value* gets reported, but
+   the checkout step (`ref: github.head_ref`) checks out a mutable branch *name*, not an immutable
+   revision — new commits landing on the PR's branch between the triggering event and that
+   checkout could silently deploy a different commit than every status comment claims.
+
+   Fixed with a new, shared, fail-closed `scripts/test-acceptance/verify-revision.sh`, used twice:
+   once right after checkout (`git rev-parse HEAD` vs. `PR_HEAD_SHA`), and once after `vercel
+   deploy` (Vercel's own recorded `meta.githubCommitSha` for the deployment just built, via
+   `vercel-api.sh`'s new `get_deployment_commit_sha`, vs. `PR_HEAD_SHA`). Both checks run before
+   the shared alias is ever pointed at the new deployment, so a mismatch can never reach
+   `ACCEPTED_ON_TEST`. Deliberately does not touch the `github.head_ref`-based checkout itself —
+   `resolve_test_baseline_deployment_url` depends on that branch name being real for a PR deploy
+   (vs. the literal string `"HEAD"` for a baseline deploy), so switching to a detached-SHA checkout
+   would have broken Test-baseline discovery as a side effect.
+
+**Investigated, found not to be this PR's defect**: the existing Lineup evidence flakiness
+(item 4 above) was re-examined per this round's instruction not to treat retries/longer timeouts
+as proof of resolution. The evidence/position-history query logic has no chronological gate (ruled
+out as a correctness bug), and local seed-endpoint accumulation was confirmed real but minor.
+Using the same live `framenavigated`-counting method that caught the regression in finding (1)
+above, found a separate, pre-existing, unrelated unbounded refresh loop specific to the
+match-detail/Lineup editor page — not caused by `org-slug-cookie-setter.tsx` (confirmed stable on
+a control page, unstable there). Filed as
+[issue #869](https://github.com/lagebj/matchboard/issues/869) rather than expanded into a general
+evidence-engine redesign, since no concrete correctness defect in the evidence computation itself
+was found.
+
+See `scripts/test-acceptance/__tests__/acceptance-orchestration.test.ts` for regression coverage
+of (2) and (3) (including a real `SIGTERM` delivered to `deploy.sh`'s process group mid-run, and
+`deploy.sh`'s fail-closed behaviour on a deliberate Vercel-metadata mismatch), and
+`src/components/shell/__tests__/org-slug-cookie-setter.test.tsx` plus
+`e2e/org-slug-cookie-tabs.spec.ts` for (1).
