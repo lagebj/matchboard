@@ -51,7 +51,7 @@ function fakeGitHub() {
 
 describe("parseOwnershipBody / renderOwnershipBody", () => {
   it("round-trips an ownership record through render then parse", () => {
-    const ownership = { prNumber: 868, commitSha: "abc123", deploymentUrl: "https://x.vercel.app", workflowRunId: "999", status: "owned", claimedAt: "2026-12-03T00:00:00Z" };
+    const ownership = { prNumber: 868, commitSha: "abc123", deploymentUrl: "https://x.vercel.app", workflowRunId: "999", workflowRunAttempt: "1", status: "owned", claimedAt: "2026-12-03T00:00:00Z" };
     expect(parseOwnershipBody(renderOwnershipBody(ownership))).toEqual(ownership);
   });
 

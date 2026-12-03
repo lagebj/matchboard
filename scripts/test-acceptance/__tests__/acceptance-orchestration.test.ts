@@ -80,6 +80,14 @@ done
 if [ "$HAS_BODY" = "1" ] && [ -n "\${GH_FAKE_LAST_BODY_PATH:-}" ]; then
   printf '%s' "$BODY_VALUE" > "$GH_FAKE_LAST_BODY_PATH"
 fi
+# Round 5 (R868-12): optional full-history capture, for tests that need to distinguish SEVERAL
+# distinct comment writes within one script run (e.g. deploy.sh posting a supersession notice on
+# a DIFFERENT PR's comment, then its own status on its own) — GH_FAKE_LAST_BODY_PATH alone only
+# ever shows the most recent write, overwritten by anything that runs afterward. Appended, never
+# overwritten; existing tests that never set this env var are completely unaffected.
+if [ "$HAS_BODY" = "1" ] && [ -n "\${GH_FAKE_BODY_LOG_PATH:-}" ]; then
+  printf '%s\n-----\n' "$BODY_VALUE" >> "$GH_FAKE_BODY_LOG_PATH"
+fi
 
 if [ "$1" = "api" ]; then
   IS_PATCH=0
@@ -722,9 +730,87 @@ fi
     expect(log.some((l) => l.includes("alias set") && l.includes("baseline-deploy"))).toBe(true);
     expect(readBody(lastBodyPath)).toContain("Acceptance failed");
   });
+
+  it("(R868-12) a verified ownership transfer marks the PREVIOUS owner's deployment as superseded, preserving its own historical facts", () => {
+    const dir = path.dirname(logPath);
+    const bodyLogPath = path.join(dir, "body-log.txt");
+    // Seed the ownership record as if PR 900 already held a confirmed, accepted deployment —
+    // this is the ONLY previous state that should ever trigger a supersession notice (see
+    // deploy.sh's own comment on why "owned" specifically is the load-bearing condition).
+    writeFileSync(
+      ownershipStatePath,
+      JSON.stringify({
+        prNumber: 900,
+        commitSha: "sha-900",
+        deploymentUrl: "https://fake-900.vercel.app",
+        workflowRunId: "500",
+        workflowRunAttempt: "1",
+        status: "owned",
+        claimedAt: "2026-12-01T00:00:00Z",
+      }),
+    );
+    const env = baseEnv({ GH_FAKE_BODY_LOG_PATH: bodyLogPath });
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin(), nodeBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+
+    const bodies = readFileSync(bodyLogPath, "utf8").split("-----\n").filter(Boolean);
+    const supersededBody = bodies.find((b) => b.includes("superseded") || b.includes("Superseded"));
+    expect(supersededBody).toBeDefined();
+    expect(supersededBody).toContain("sha-900"); // PR 900's OWN historical commit, not PR 868's
+    expect(supersededBody).toContain(`#${env.PR_NUMBER}`); // names the new occupant
+
+    const ownBody = bodies.find((b) => b.includes("Deployed to Test"));
+    expect(ownBody).toBeDefined();
+
+    // Final ownership state correctly reflects the NEW owner (868), not a lingering trace of 900.
+    const finalState = JSON.parse(readFileSync(ownershipStatePath, "utf8"));
+    expect(finalState.prNumber).toBe(868);
+  });
+
+  it("(R868-12) a PR's own later run does NOT mark itself as superseded (same PR number, no notice)", () => {
+    const dir = path.dirname(logPath);
+    const bodyLogPath = path.join(dir, "body-log-self.txt");
+    writeFileSync(
+      ownershipStatePath,
+      JSON.stringify({ prNumber: 868, commitSha: "old-sha-868", deploymentUrl: "https://fake-old-868.vercel.app", workflowRunId: "1", workflowRunAttempt: "1", status: "owned", claimedAt: "2026-12-01T00:00:00Z" }),
+    );
+    const env = baseEnv({ GH_FAKE_BODY_LOG_PATH: bodyLogPath });
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin(), nodeBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    const bodies = readFileSync(bodyLogPath, "utf8").split("-----\n").filter(Boolean);
+    expect(bodies.some((b) => b.includes("superseded") || b.includes("Superseded"))).toBe(false);
+  });
+
+  it("(R868-12) no previous owner (released) -> no supersession notice posted at all", () => {
+    const dir = path.dirname(logPath);
+    const bodyLogPath = path.join(dir, "body-log-none.txt");
+    const env = baseEnv({ GH_FAKE_BODY_LOG_PATH: bodyLogPath });
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin(), nodeBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    const bodies = readFileSync(bodyLogPath, "utf8").split("-----\n").filter(Boolean);
+    expect(bodies).toHaveLength(1); // only this PR's own DEPLOYED_PENDING_ACCEPTANCE
+  });
+
+  it("(R868-12) a previous owner that was only 'transitioning' (never confirmed accepted) is NOT marked superseded", () => {
+    const dir = path.dirname(logPath);
+    const bodyLogPath = path.join(dir, "body-log-transitioning.txt");
+    writeFileSync(
+      ownershipStatePath,
+      JSON.stringify({ prNumber: 900, commitSha: null, deploymentUrl: null, workflowRunId: "500", workflowRunAttempt: "1", status: "transitioning", claimedAt: "2026-12-01T00:00:00Z" }),
+    );
+    const env = baseEnv({ GH_FAKE_BODY_LOG_PATH: bodyLogPath });
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin(), nodeBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    const bodies = readFileSync(bodyLogPath, "utf8").split("-----\n").filter(Boolean);
+    expect(bodies.some((b) => b.includes("superseded") || b.includes("Superseded"))).toBe(false);
+  });
 });
 
-describe("verify-recovery-ownership.sh — R868-5/R868-8 integration (real recovery-decision.mjs, faked ownership-diagnostic/alias-meta lookups)", () => {
+describe("verify-recovery-ownership.sh — R868-5/8/10/11 integration (real recovery-decision.mjs, faked ownership-diagnostic/alias-meta lookups)", () => {
   let fakeBinDir: string;
   let logPath: string;
 
@@ -786,28 +872,29 @@ fi
     };
   }
 
-  it("Requested attempt | Matching verified deployment -> proceeds (exit 0)", () => {
+  it("Requested | Matching verified deployment -> PROCEEDs (exit 0) [PR-level request, no run id — cleanup.sh's own shape]", () => {
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([
-      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"abc123"}}' }),
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"abc123","status":"owned"}}' }),
       curlBin({ commitSha: "abc123", commitRef: "fix/some-pr-branch" }),
     ]);
     const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("proceed");
+    expect(result.stdout).toContain("PROCEED");
   });
 
-  it("Missing | Verified baseline -> proceeds (exit 0) — the idempotent 'already at baseline' case", () => {
+  it("Missing | Verified baseline -> NO_OP (exit 3) — the idempotent 'already at baseline' case, never silently treated as PROCEED", () => {
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([
       nodeBin({ ownershipResultJson: '{"outcome":"not_found"}' }),
       curlBin({ commitSha: "whatever-baseline-sha", commitRef: "HEAD" }),
     ]);
     const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
-    expect(result.status).toBe(0);
+    expect(result.status).toBe(3);
+    expect(result.stdout).toContain("NO_OP");
   });
 
-  it("(R868-8 central fix) Missing | PR deployment -> unknown (exit 1), never proceed — a missing record is NOT proof of safety", () => {
+  it("(R868-8 central fix) Missing | PR deployment -> UNKNOWN (exit 1), never proceed — a missing record is NOT proof of safety", () => {
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([
       nodeBin({ ownershipResultJson: '{"outcome":"not_found"}' }),
@@ -815,28 +902,28 @@ fi
     ]);
     const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
     expect(result.status).toBe(1);
-    expect(result.stdout).toContain("unknown");
+    expect(result.stdout).toContain("UNKNOWN");
   });
 
-  it("Different attempt | Matching verified deployment -> stale (exit 2) — never touches Vercel/Neon beyond the read-only alias lookup", () => {
+  it("Different PR | Matching verified deployment -> STALE (exit 2) — never touches Vercel/Neon beyond the read-only alias lookup", () => {
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([
-      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":900,"commitSha":"new-sha"}}' }),
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":900,"commitSha":"new-sha","status":"owned"}}' }),
       curlBin({ commitSha: "new-sha", commitRef: "fix/pr-900-branch" }),
     ]);
     const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
     expect(result.status).toBe(2);
-    expect(result.stdout).toContain("stale");
+    expect(result.stdout).toContain("STALE");
   });
 
-  it("API read fails entirely -> unknown (exit 1)", () => {
+  it("API read fails entirely -> UNKNOWN (exit 1)", () => {
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([nodeBin({ ownershipGetFails: true }), curlBin({ commitSha: "whatever", commitRef: "HEAD" })]);
     const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
     expect(result.status).toBe(1);
   });
 
-  it("Malformed ownership record -> unknown (exit 1)", () => {
+  it("Malformed ownership record -> UNKNOWN (exit 1)", () => {
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([
       nodeBin({ ownershipResultJson: '{"outcome":"malformed"}' }),
@@ -846,35 +933,339 @@ fi
     expect(result.status).toBe(1);
   });
 
-  it("Requested attempt | Different deployment -> unknown (exit 1)", () => {
+  it("Requested | Different deployment -> UNKNOWN (exit 1)", () => {
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([
-      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"record-sha"}}' }),
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"record-sha","status":"owned"}}' }),
       curlBin({ commitSha: "different-alias-sha", commitRef: "fix/some-branch" }),
     ]);
     const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
     expect(result.status).toBe(1);
-    expect(result.stdout).toContain("unknown");
+    expect(result.stdout).toContain("UNKNOWN");
   });
 
-  it("Requested attempt | Alias lookup fails -> unknown (exit 1)", () => {
+  it("Requested | Alias lookup fails -> UNKNOWN (exit 1)", () => {
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([
-      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"abc123"}}' }),
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"abc123","status":"owned"}}' }),
       curlBin(null),
     ]);
     const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
     expect(result.status).toBe(1);
   });
 
-  it("Different attempt | Deployment identity unavailable -> unknown (exit 1), never stale", () => {
+  it("Different PR | Deployment identity unavailable -> UNKNOWN (exit 1), never stale", () => {
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([
-      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":900,"commitSha":"new-sha"}}' }),
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":900,"commitSha":"new-sha","status":"owned"}}' }),
       curlBin(null),
     ]);
     const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
     expect(result.status).toBe(1);
-    expect(result.stdout).toContain("unknown");
+    expect(result.stdout).toContain("UNKNOWN");
+  });
+
+  // R868-11: attempt-qualified requests (WORKFLOW_RUN_ID set) — what manual recovery now always
+  // sends, distinguishing two runs of the SAME PR that a PR-level-only request cannot.
+  it("(R868-11) same PR and commit, but a NEWER run owns Test -> STALE (exit 2), the exact interrupted-then-retried-successfully scenario", () => {
+    const env = baseEnv({ WORKFLOW_RUN_ID: "100" });
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"same-sha","workflowRunId":"101","status":"owned"}}' }),
+      curlBin({ commitSha: "same-sha", commitRef: "fix/pr-868" }),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    expect(result.status).toBe(2);
+    expect(result.stdout).toContain("STALE");
+  });
+
+  it("(R868-11) exact run id matches the current owner -> PROCEEDs (exit 0)", () => {
+    const env = baseEnv({ WORKFLOW_RUN_ID: "100" });
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"sha-100","workflowRunId":"100","status":"owned"}}' }),
+      curlBin({ commitSha: "sha-100", commitRef: "fix/pr-868" }),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+  });
+
+  it("(R868-11) owner's record has no workflow run id at all -> UNKNOWN (exit 1), never guessed to match", () => {
+    const env = baseEnv({ WORKFLOW_RUN_ID: "100" });
+    fakeBinDir = makeFakeBinDir([
+      nodeBin({ ownershipResultJson: '{"outcome":"found","ownership":{"prNumber":868,"commitSha":"sha","status":"owned"}}' }),
+      curlBin({ commitSha: "sha", commitRef: "fix/pr-868" }),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "verify-recovery-ownership.sh"), fakeBinDir, env);
+    expect(result.status).toBe(1);
+  });
+});
+
+describe("cleanup.sh — R868-10 (PR-close is ownership-aware)", () => {
+  let fakeBinDir: string;
+  let logPath: string;
+  let ownershipStatePath: string;
+  let aliasSetMarkerPath: string;
+
+  const RELEASED = '{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"workflowRunAttempt":null,"status":"released","claimedAt":null}';
+
+  beforeEach(() => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acceptance-cleanup-"));
+    logPath = path.join(dir, "calls.log");
+    ownershipStatePath = path.join(dir, "ownership-state.json");
+    aliasSetMarkerPath = path.join(dir, "alias-set.marker");
+  });
+
+  afterEach(() => {
+    rmSync(fakeBinDir, { recursive: true, force: true });
+  });
+
+  // Stateful: `get`/`get-diagnostic` report whatever is currently in $OWNERSHIP_STATE_PATH
+  // (pre-seeded by each test to the scenario's starting ownership), `clear` resets it to
+  // released — mirrors the real ownership-cli.mjs <-> acceptance-ownership.mjs contract closely
+  // enough to exercise cleanup.sh's real decision-then-action flow end to end.
+  function nodeBin(opts: { getDiagnosticFails?: boolean } = {}): FakeBin {
+    return {
+      name: "node",
+      body: `
+if [[ "$1" == *ownership-cli.mjs ]]; then
+  COMMAND="$2"
+  echo "ownership-cli:\${COMMAND}" >> "$GH_FAKE_LOG"
+  case "$COMMAND" in
+    get)
+      cat "$OWNERSHIP_STATE_PATH"
+      ;;
+    get-diagnostic)
+      ${
+        opts.getDiagnosticFails
+          ? "exit 1"
+          : `OWNERSHIP="$(cat "$OWNERSHIP_STATE_PATH")"
+      OWNER_PR="$(echo "$OWNERSHIP" | jq -r '.prNumber // empty')"
+      if [ -z "$OWNER_PR" ]; then
+        echo '{"outcome":"not_found"}'
+      else
+        echo "{\\"outcome\\":\\"found\\",\\"ownership\\":\${OWNERSHIP}}"
+      fi`
+      }
+      ;;
+    clear)
+      echo '${RELEASED}' > "$OWNERSHIP_STATE_PATH"
+      ;;
+  esac
+  exit 0
+else
+  exec /usr/local/bin/node "$@"
+fi
+`,
+    };
+  }
+
+  function neonctlBin(opts: { branchExists?: boolean } = {}): FakeBin {
+    const branchExists = opts.branchExists ?? true;
+    return {
+      name: "neonctl",
+      body: `
+echo "neonctl $*" >> "$GH_FAKE_LOG"
+if [ "$1" = "branches" ] && [ "$2" = "get" ]; then
+  ${branchExists ? "exit 0" : "exit 1"}
+elif [ "$1" = "branches" ] && [ "$2" = "delete" ]; then
+  exit 0
+elif [ "$1" = "connection-string" ]; then
+  echo "postgresql://fake:fake@localhost/neondb"
+  exit 0
+else
+  echo "unexpected fake neonctl invocation: $*" >&2
+  exit 1
+fi
+`,
+    };
+  }
+
+  // Handles every curl call cleanup.sh's call chain can make: vercel-api.sh's shared
+  // custom-environments/env-upsert endpoints, the alias's own /v13/deployments lookup
+  // (test.matchboard.football — queried by verify-recovery-ownership.sh AND, after a real
+  // restore, by restore-baseline-alias.sh's own post-restore verification), the baseline
+  // deployment's own /v13/deployments lookup (queried by name before aliasing), and the /v6
+  // deployments search that resolves which deployment IS the baseline.
+  // Stateful: once the fake `vercel alias set` below is actually invoked (recorded via
+  // $ALIAS_SET_MARKER_PATH), a subsequent query for test.matchboard.football's own commit
+  // reports the BASELINE's commit instead of the original pre-restore value — real behaviour
+  // restore-baseline-alias.sh's own R868-8 post-restore verification depends on being able to
+  // observe (it queries the alias's real current state AFTER calling `vercel alias set`, not
+  // merely trusting that call's own exit code).
+  function curlBin(opts: {
+    aliasCommitSha: string | null;
+    aliasCommitRef?: string;
+    baselineResolvable?: boolean;
+    baselineCommitSha?: string;
+  }): FakeBin {
+    const baselineResolvable = opts.baselineResolvable ?? true;
+    const baselineSha = opts.baselineCommitSha ?? "baseline-sha-fixed";
+    const deploymentsBody = baselineResolvable
+      ? '{"deployments":[{"url":"baseline-deploy.vercel.app","customEnvironment":{"slug":"test"},"meta":{"githubCommitRef":"HEAD"}}]}'
+      : '{"deployments":[]}';
+    return {
+      name: "curl",
+      body: `
+URL="$(echo "$*" | grep -o 'https://[^ ]*' | head -n1)"
+echo "curl \${URL}" >> "$GH_FAKE_LOG"
+if echo "$URL" | grep -q "custom-environments"; then
+  echo '{"environments":[{"id":"env_fake123","slug":"test"}]}'
+elif echo "$URL" | grep -q "/v10/projects"; then
+  echo '{}'
+elif echo "$URL" | grep -q "test.matchboard.football"; then
+  if [ -f "$ALIAS_SET_MARKER_PATH" ]; then
+    echo '{"meta":{"githubCommitSha":"${baselineSha}","githubCommitRef":"HEAD"}}'
+  else
+    ${opts.aliasCommitSha === null ? "exit 1" : `echo '{"meta":{"githubCommitSha":"${opts.aliasCommitSha}","githubCommitRef":"${opts.aliasCommitRef ?? "fix/some-branch"}"}}'`}
+  fi
+elif echo "$URL" | grep -q "baseline-deploy.vercel.app"; then
+  echo '{"meta":{"githubCommitSha":"${baselineSha}","githubCommitRef":"HEAD"}}'
+elif echo "$URL" | grep -q "/v6/deployments"; then
+  echo '${deploymentsBody}'
+else
+  echo "unexpected fake curl call: \${URL}" >&2
+  exit 1
+fi
+`,
+    };
+  }
+
+  function vercelBin(): FakeBin {
+    return {
+      name: "vercel",
+      body: `
+echo "vercel $*" >> "$GH_FAKE_LOG"
+if [ "$1" = "alias" ]; then
+  touch "$ALIAS_SET_MARKER_PATH"
+fi
+exit 0
+`,
+    };
+  }
+
+  function baseEnv(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      PR_NUMBER: "868",
+      NEON_API_KEY: "fake-neon-key",
+      NEON_PROJECT_ID: "fake-neon-project",
+      GH_TOKEN: "fake-token",
+      GITHUB_REPOSITORY: "lagebj/matchboard",
+      VERCEL_TOKEN: "fake-vercel-token",
+      VERCEL_ORG_ID: "fake-org",
+      VERCEL_PROJECT_ID: "fake-project",
+      GH_FAKE_LOG: logPath,
+      OWNERSHIP_STATE_PATH: ownershipStatePath,
+      ALIAS_SET_MARKER_PATH: aliasSetMarkerPath,
+      ...extra,
+    };
+  }
+
+  function ownedBy(prNumber: string, commitSha: string): string {
+    return JSON.stringify({ prNumber: Number(prNumber), commitSha, deploymentUrl: `https://fake-${prNumber}.vercel.app`, workflowRunId: "1", workflowRunAttempt: "1", status: "owned", claimedAt: "2026-12-03T00:00:00Z" });
+  }
+
+  it("1. Closing the current owner restores the baseline", () => {
+    writeFileSync(ownershipStatePath, ownedBy("868", "sha-868"));
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin(), curlBin({ aliasCommitSha: "sha-868", aliasCommitRef: "fix/pr-868" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("alias set") && l.includes("baseline-deploy"))).toBe(true);
+    expect(log).toContain("ownership-cli:clear");
+    expect(log.some((l) => l.includes("neonctl branches delete pr-868"))).toBe(true);
+  });
+
+  it("2. Closing a superseded PR does not touch the current (different PR's) deployment", () => {
+    // The exact R868-10 failure scenario: PR A deployed and passed, PR B later deployed and
+    // passed (B now owns the slot), PR A closes.
+    writeFileSync(ownershipStatePath, ownedBy("900", "sha-900"));
+    const env = baseEnv({ PR_NUMBER: "868" });
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin(), curlBin({ aliasCommitSha: "sha-900", aliasCommitRef: "fix/pr-900" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+    expect(log).not.toContain("ownership-cli:clear");
+    // Still deletes ITS OWN now-unused branch (pr-868), never PR 900's.
+    expect(log.some((l) => l.includes("neonctl branches delete pr-868"))).toBe(true);
+  });
+
+  it("3. Closing a PR that never owned Test, and Test is NOT verifiably at baseline, does not restore the shared slot", () => {
+    writeFileSync(ownershipStatePath, RELEASED);
+    const env = baseEnv({ PR_NUMBER: "868" });
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin({ branchExists: false }), curlBin({ aliasCommitSha: "someone-elses-sha", aliasCommitRef: "fix/other" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+  });
+
+  it("4. Closing a PR when Test already serves the verified baseline is safe (no unnecessary restoration)", () => {
+    writeFileSync(ownershipStatePath, RELEASED);
+    const env = baseEnv({ PR_NUMBER: "868" });
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin(), curlBin({ aliasCommitSha: "baseline-sha-fixed", aliasCommitRef: "HEAD" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    const log = readLog(logPath);
+    // NO_OP must never perform the mutating alias/env-var calls restore-baseline-alias.sh would.
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+    expect(log.some((l) => l.includes("neonctl branches delete pr-868"))).toBe(true);
+  });
+
+  it("5. Closing a PR while ownership is unknown fails closed — no restoration, and the Neon branch is NOT deleted", () => {
+    const env = baseEnv({ PR_NUMBER: "868" });
+    fakeBinDir = makeFakeBinDir([nodeBin({ getDiagnosticFails: true }), neonctlBin(), curlBin({ aliasCommitSha: "whatever", aliasCommitRef: "fix/x" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+    expect(log.some((l) => l.includes("neonctl branches delete"))).toBe(false);
+  });
+
+  it("6. A Neon branch that might still be referenced (unknown ownership state) is never deleted", () => {
+    // Same assertion as (5), stated as its own scenario per the brief's own numbered list.
+    const env = baseEnv({ PR_NUMBER: "868" });
+    fakeBinDir = makeFakeBinDir([nodeBin({ getDiagnosticFails: true }), neonctlBin(), curlBin({ aliasCommitSha: "whatever", aliasCommitRef: "fix/x" }), vercelBin()]);
+    runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(readLog(logPath).some((l) => l.includes("neonctl branches delete"))).toBe(false);
+  });
+
+  it("7. Closing a superseded PR deletes its own unused isolated resources without modifying another PR's resources", () => {
+    writeFileSync(ownershipStatePath, ownedBy("900", "sha-900"));
+    const env = baseEnv({ PR_NUMBER: "868" });
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin(), curlBin({ aliasCommitSha: "sha-900", aliasCommitRef: "fix/pr-900" }), vercelBin()]);
+    runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("neonctl branches delete pr-868"))).toBe(true);
+    expect(log.some((l) => l.includes("pr-900"))).toBe(false);
+  });
+
+  it("8. Repeated PR-close cleanup remains idempotent", () => {
+    writeFileSync(ownershipStatePath, ownedBy("868", "sha-868"));
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin(), curlBin({ aliasCommitSha: "sha-868", aliasCommitRef: "fix/pr-868" }), vercelBin()]);
+    const first = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(first.status).toBe(0);
+    // Second run: ownership is now released (cleared by the first run) and the alias now serves
+    // the baseline (restored by the first run) — this run should land on NO_OP, not error.
+    const second = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, baseEnv({ ...env }));
+    expect(second.status).toBe(0);
+  });
+
+  it("9. Vercel alias lookup failure prevents unsafe restoration", () => {
+    writeFileSync(ownershipStatePath, ownedBy("868", "sha-868"));
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([nodeBin(), neonctlBin(), curlBin({ aliasCommitSha: null }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+  });
+
+  it("10. GitHub ownership-record failure prevents unsafe restoration", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([nodeBin({ getDiagnosticFails: true }), neonctlBin(), curlBin({ aliasCommitSha: "sha-868", aliasCommitRef: "fix/pr-868" }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "cleanup.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
   });
 });

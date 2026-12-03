@@ -20,6 +20,7 @@ const WORKFLOWS_DIR = path.resolve(__dirname, "../../../.github/workflows");
 
 type Step = { name?: string; id?: string; if?: string; run?: string; uses?: string };
 type WorkflowDoc = {
+  on?: { workflow_dispatch?: { inputs?: Record<string, { required?: boolean; type?: string; description?: string }> } };
   concurrency?: { group?: string };
   permissions?: Record<string, string>;
   jobs?: Record<string, { concurrency?: { group?: string }; permissions?: Record<string, string>; steps?: Step[] }>;
@@ -116,6 +117,39 @@ describe("test-acceptance.yml — R868-7 ownership permissions and step ordering
     // default (skip remaining steps once one fails) is what actually enforces the gate.
     for (const step of [steps[playwrightIndex], steps[acceptedIndex]]) {
       expect(step.if ?? "").not.toMatch(/always\(\)|failure\(\)/);
+    }
+  });
+});
+
+// Test Acceptance Recovery, Round 5 (2026-12-03, R868-11) — regression coverage for the
+// workflow_dispatch input change: a bare PR number cannot distinguish two separate acceptance
+// attempts for the same PR, so manual recovery must require (not merely accept) an exact
+// workflow run identity.
+describe("test-acceptance.yml — R868-11 manual-recovery attempt identity", () => {
+  const doc = loadWorkflow("test-acceptance.yml");
+  const inputs = doc.on?.workflow_dispatch?.inputs ?? {};
+
+  it("workflow_dispatch requires workflow_run_id (not merely pr_number) to identify the specific attempt to recover", () => {
+    expect(inputs.workflow_run_id).toBeDefined();
+    expect(inputs.workflow_run_id?.required).toBe(true);
+  });
+
+  it("workflow_dispatch accepts an optional workflow_run_attempt for a manually re-run job", () => {
+    expect(inputs.workflow_run_attempt).toBeDefined();
+    expect(inputs.workflow_run_attempt?.required).toBe(false);
+  });
+
+  it("acceptance-manual-recovery threads the requested attempt identity through to verify-recovery-ownership.sh via WORKFLOW_RUN_ID/WORKFLOW_RUN_ATTEMPT", () => {
+    const job = doc.jobs?.["acceptance-manual-recovery"] as unknown as { env?: Record<string, string> };
+    expect(job?.env?.WORKFLOW_RUN_ID).toBeDefined();
+    expect(job?.env?.WORKFLOW_RUN_ATTEMPT).toBeDefined();
+  });
+
+  it("acceptance-manual-recovery handles all four decision outcomes (PROCEED/NO_OP/STALE/UNKNOWN exit codes 0/3/2/1), not just three", () => {
+    const steps = doc.jobs?.["acceptance-manual-recovery"]?.steps ?? [];
+    const exitCodesHandled = steps.map((s) => s.if).filter(Boolean).join(" ");
+    for (const code of ["'0'", "'1'", "'2'", "'3'"]) {
+      expect(exitCodesHandled).toContain(code);
     }
   });
 });

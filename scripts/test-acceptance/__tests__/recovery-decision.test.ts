@@ -1,14 +1,18 @@
 import { describe, it, expect } from "vitest";
-import { decideRecovery } from "../recovery-decision.mjs";
+import { decideRestoreBaseline, DECISION } from "../recovery-decision.mjs";
 
-// Test Acceptance Recovery, Round 4 (2026-12-03, R868-8) — direct unit coverage of the pure
-// decision rule verify-recovery-ownership.sh delegates to, covering every row of the remediation
-// brief's own decision table without any network/process mocking at all.
-//
-// Helper constructors keep each test's intent readable against the richer, discriminated-union
-// shapes decideRecovery now takes (ownershipResult, aliasInfo) instead of Round 3's flat values.
+// Test Acceptance Recovery, Round 5 (2026-12-03, R868-10/11) — direct unit coverage of the shared
+// pure decision rule used by BOTH PR-close cleanup (R868-10, PR-level requests) and manual
+// recovery (R868-11, attempt-level requests), covering every row of the remediation brief's own
+// decision table and the consolidated lifecycle-validation scenarios (section 5).
 
-function found(ownership: { prNumber?: number | string | null; commitSha?: string | null }) {
+function found(ownership: {
+  prNumber?: number | string | null;
+  commitSha?: string | null;
+  workflowRunId?: number | string | null;
+  workflowRunAttempt?: number | string | null;
+  status?: string;
+}) {
   return { outcome: "found" as const, ownership };
 }
 const notFound = { outcome: "not_found" as const };
@@ -22,107 +26,247 @@ function alias(commitSha: string | null, commitRef: string | null) {
 const aliasUnresolved = { commitSha: null, commitRef: null, resolved: false };
 const BASELINE_REF = "HEAD"; // resolve_test_baseline_deployment_url's own established marker
 
-describe("decideRecovery — decision table rows", () => {
-  it("Requested attempt | Matching verified deployment -> proceed", () => {
-    const result = decideRecovery(868, found({ prNumber: 868, commitSha: "abc" }), alias("abc", "fix/some-branch"));
-    expect(result.outcome).toBe("proceed");
+// PR-level-only request (what PR-close cleanup always sends — the `closed` event carries no
+// attempt identity, only a PR number).
+function prOnly(prNumber: number | string) {
+  return { prNumber };
+}
+// Attempt-qualified request (what manual recovery must now always send, R868-11).
+function attempt(prNumber: number | string, workflowRunId: number | string, workflowRunAttempt?: number | string) {
+  return { prNumber, workflowRunId, workflowRunAttempt: workflowRunAttempt ?? null };
+}
+
+describe("decideRestoreBaseline — decision table rows (PR-level requests)", () => {
+  it("Requested | Matching verified deployment -> PROCEED", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: found({ prNumber: 868, commitSha: "abc", status: "owned" }), environment: alias("abc", "fix/some-branch") });
+    expect(result.decision).toBe(DECISION.PROCEED);
   });
 
-  it("Different attempt | Matching verified deployment -> stale", () => {
-    const result = decideRecovery(868, found({ prNumber: 900, commitSha: "new-sha" }), alias("new-sha", "fix/other-branch"));
-    expect(result.outcome).toBe("stale");
+  it("Different PR | Matching verified deployment -> STALE", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: found({ prNumber: 900, commitSha: "new-sha", status: "owned" }), environment: alias("new-sha", "fix/other-branch") });
+    expect(result.decision).toBe(DECISION.STALE);
     expect(result.reason).toContain("#900");
   });
 
-  it("Explicitly released | Verified baseline -> proceed", () => {
-    const result = decideRecovery(868, found({ prNumber: null }), alias("baseline-sha", BASELINE_REF));
-    expect(result.outcome).toBe("proceed");
+  it("Explicitly released | Verified baseline -> NO_OP (never PROCEED — NO_OP must not be read as mutation authorization)", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: found({ prNumber: null }), environment: alias("baseline-sha", BASELINE_REF) });
+    expect(result.decision).toBe(DECISION.NO_OP);
   });
 
-  it("Missing | Verified baseline -> proceed", () => {
-    const result = decideRecovery(868, notFound, alias("baseline-sha", BASELINE_REF));
-    expect(result.outcome).toBe("proceed");
+  it("Missing | Verified baseline -> NO_OP", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: notFound, environment: alias("baseline-sha", BASELINE_REF) });
+    expect(result.decision).toBe(DECISION.NO_OP);
   });
 
-  it("Missing | PR deployment -> unknown (R868-8's central fix: a missing record is NOT proof of safety)", () => {
-    const result = decideRecovery(868, notFound, alias("some-pr-sha", "fix/some-branch"));
-    expect(result.outcome).toBe("unknown");
+  it("(R868-8's central fix, retained) Missing | PR deployment -> UNKNOWN — a missing record is NOT proof of safety", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: notFound, environment: alias("some-pr-sha", "fix/some-branch") });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
   });
 
-  it("Malformed | Any state -> unknown", () => {
-    const result = decideRecovery(868, malformed, alias("baseline-sha", BASELINE_REF));
-    expect(result.outcome).toBe("unknown");
+  it("Malformed | Any state -> UNKNOWN", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: malformed, environment: alias("baseline-sha", BASELINE_REF) });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
   });
 
-  it("Requested attempt | Alias lookup fails -> unknown", () => {
-    const result = decideRecovery(868, found({ prNumber: 868, commitSha: "abc" }), aliasUnresolved);
-    expect(result.outcome).toBe("unknown");
+  it("Requested | Alias lookup fails -> UNKNOWN", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: found({ prNumber: 868, commitSha: "abc", status: "owned" }), environment: aliasUnresolved });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
   });
 
-  it("Requested attempt | Different deployment -> unknown", () => {
-    const result = decideRecovery(868, found({ prNumber: 868, commitSha: "record-sha" }), alias("different-alias-sha", "fix/some-branch"));
-    expect(result.outcome).toBe("unknown");
+  it("Requested | Different deployment -> UNKNOWN", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: found({ prNumber: 868, commitSha: "record-sha", status: "owned" }), environment: alias("different-alias-sha", "fix/some-branch") });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
     expect(result.reason).toContain("disagrees");
   });
 
-  it("Different attempt | Deployment identity unavailable -> unknown (report uncertainty, never stale)", () => {
-    const result = decideRecovery(868, found({ prNumber: 900, commitSha: "new-sha" }), aliasUnresolved);
-    expect(result.outcome).toBe("unknown");
+  it("Different PR | Deployment identity unavailable -> UNKNOWN (report uncertainty, never STALE)", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: found({ prNumber: 900, commitSha: "new-sha", status: "owned" }), environment: aliasUnresolved });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
   });
 
-  it("API read fails (unavailable) | Any state -> unknown", () => {
-    const result = decideRecovery(868, apiUnavailable, alias("baseline-sha", BASELINE_REF));
-    expect(result.outcome).toBe("unknown");
+  it("API read fails (unavailable) | Any state -> UNKNOWN", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: apiUnavailable, environment: alias("baseline-sha", BASELINE_REF) });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
   });
 
-  it("API read fails (access denied) | Any state -> unknown", () => {
-    const result = decideRecovery(868, apiDenied, alias("baseline-sha", BASELINE_REF));
-    expect(result.outcome).toBe("unknown");
-  });
-});
-
-describe("decideRecovery — the R868-8 failure scenario: a successful deploy whose OWN ownership write failed", () => {
-  it("PR A is interrupted, PR B deploys successfully but its ownership write fails (record stays not_found), PR A's recovery must not proceed", () => {
-    // PR B's deployment is real and aliased — the alias genuinely serves PR B's branch/commit —
-    // but since its ownership claim never landed, the record is still not_found. A recovery
-    // request for the OLD, dead PR A must see this as unknown, never as "nobody owns it."
-    const result = decideRecovery(/* PR A */ 123, notFound, alias("pr-b-commit-sha", "feature/pr-b-branch"));
-    expect(result.outcome).toBe("unknown");
-  });
-});
-
-describe("decideRecovery — additional required scenarios", () => {
-  it("explicitly released record is still not proof of baseline on its own — unavailable alias -> unknown, never proceed", () => {
-    const result = decideRecovery(868, found({ prNumber: null }), aliasUnresolved);
-    expect(result.outcome).toBe("unknown");
+  it("API read fails (access denied) | Any state -> UNKNOWN", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: apiDenied, environment: alias("baseline-sha", BASELINE_REF) });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
   });
 
-  it("explicitly released record with alias resolved but NOT the baseline ref -> unknown, never proceed", () => {
-    const result = decideRecovery(868, found({ prNumber: null }), alias("some-pr-sha", "fix/some-branch"));
-    expect(result.outcome).toBe("unknown");
-  });
-
-  it("repeated recovery of the same, still-owning, verified attempt remains proceed every time (idempotent)", () => {
-    const ownership = found({ prNumber: 868, commitSha: "abc" });
-    const aliasInfo = alias("abc", "fix/some-branch");
-    expect(decideRecovery(868, ownership, aliasInfo).outcome).toBe("proceed");
-    expect(decideRecovery(868, ownership, aliasInfo).outcome).toBe("proceed");
-  });
-
-  it("a stale recovery request is refused even if the alias happens to still show the old commit at the exact instant checked", () => {
-    // Ownership already names a newer owner; the function deliberately never needs to consult
-    // the alias to refuse in this case (checked first, per its own comment).
-    const result = decideRecovery(868, found({ prNumber: 900, commitSha: "new-sha" }), alias("old-sha-868", "fix/pr-868-branch"));
-    expect(result.outcome).toBe("stale");
+  it("an incomplete ('transitioning') record for the requested PR is UNKNOWN, never PROCEED", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: found({ prNumber: 868, commitSha: null, status: "transitioning" }), environment: alias("some-sha", "fix/some-branch") });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
   });
 
   it("treats a string and a number PR identifier as equivalent (ownership record round-trips through JSON; CLI args are always strings)", () => {
-    expect(decideRecovery("868", found({ prNumber: 868, commitSha: "x" }), alias("x", "fix/b")).outcome).toBe("proceed");
-    expect(decideRecovery(868, found({ prNumber: "868", commitSha: "x" }), alias("x", "fix/b")).outcome).toBe("proceed");
+    expect(decideRestoreBaseline({ requested: prOnly("868"), ownershipResult: found({ prNumber: 868, commitSha: "x", status: "owned" }), environment: alias("x", "fix/b") }).decision).toBe(DECISION.PROCEED);
+    expect(decideRestoreBaseline({ requested: prOnly(868), ownershipResult: found({ prNumber: "868", commitSha: "x", status: "owned" }), environment: alias("x", "fix/b") }).decision).toBe(DECISION.PROCEED);
+  });
+});
+
+// R868-10: PR-close cleanup's own failure scenario and required test matrix.
+describe("decideRestoreBaseline — R868-10 (PR-close cleanup, PR-level requests)", () => {
+  it("1. Closing the current owner -> PROCEED (restore the baseline)", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: found({ prNumber: 868, commitSha: "abc", status: "owned" }), environment: alias("abc", "fix/pr-868") });
+    expect(result.decision).toBe(DECISION.PROCEED);
   });
 
-  it("an incomplete ('transitioning') record for the requested PR (no commitSha yet) is treated as unknown, never proceed", () => {
-    const result = decideRecovery(868, found({ prNumber: 868, commitSha: null }), alias("some-sha", "fix/some-branch"));
-    expect(result.outcome).toBe("unknown");
+  it("2. Closing a superseded PR (a different PR now owns Test) -> STALE, never touches the current deployment", () => {
+    // The exact R868-10 failure scenario: PR A deploys and passes, PR B later deploys and passes,
+    // PR A closes — A's cleanup must never restore over B's still-valid deployment.
+    const result = decideRestoreBaseline({ requested: prOnly("A"), ownershipResult: found({ prNumber: "B", commitSha: "b-sha", status: "owned" }), environment: alias("b-sha", "fix/pr-b") });
+    expect(result.decision).toBe(DECISION.STALE);
+  });
+
+  it("3. Closing a PR that never owned Test (nobody ever claimed it, and Test is NOT verifiably baseline) -> UNKNOWN, does not restore", () => {
+    const result = decideRestoreBaseline({ requested: prOnly("never-deployed"), ownershipResult: notFound, environment: alias("someones-commit", "fix/other") });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
+  });
+
+  it("3b. Closing a PR that never owned Test, where Test IS verifiably at baseline -> NO_OP, safe", () => {
+    const result = decideRestoreBaseline({ requested: prOnly("never-deployed"), ownershipResult: notFound, environment: alias("baseline-sha", BASELINE_REF) });
+    expect(result.decision).toBe(DECISION.NO_OP);
+  });
+
+  it("4. Closing a PR when Test already serves the verified baseline -> NO_OP, safe", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: found({ prNumber: null }), environment: alias("baseline-sha", BASELINE_REF) });
+    expect(result.decision).toBe(DECISION.NO_OP);
+  });
+
+  it("5. Closing a PR while ownership is unknown -> UNKNOWN, fails closed", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: apiUnavailable, environment: alias("whatever", "fix/x") });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
+  });
+
+  it("9. Vercel alias lookup failure prevents unsafe restoration (even though the ownership record itself matches)", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: found({ prNumber: 868, commitSha: "abc", status: "owned" }), environment: aliasUnresolved });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
+  });
+
+  it("10. GitHub ownership-record failure prevents unsafe restoration", () => {
+    const result = decideRestoreBaseline({ requested: prOnly(868), ownershipResult: apiDenied, environment: alias("whatever", "fix/x") });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
+  });
+});
+
+// R868-11: manual recovery's own failure scenario and required test matrix — attempt-qualified
+// requests, which must disambiguate two runs of the SAME PR that a bare PR-number-only request
+// (cleanup's own shape) cannot.
+describe("decideRestoreBaseline — R868-11 (manual recovery, attempt-qualified requests)", () => {
+  it("1. Exact attempt matches current owner -> PROCEED", () => {
+    const result = decideRestoreBaseline({
+      requested: attempt("A", 100),
+      ownershipResult: found({ prNumber: "A", commitSha: "sha-100", workflowRunId: 100, status: "owned" }),
+      environment: alias("sha-100", "fix/pr-a"),
+    });
+    expect(result.decision).toBe(DECISION.PROCEED);
+  });
+
+  it("2. Same PR and commit, a NEWER run owns Test -> STALE, never destructive (the exact R868-11 failure scenario)", () => {
+    // PR A's run 100 is interrupted; PR A's run 101 (same commit, re-labeled) later succeeds and
+    // owns Test; a maintainer requests recovery for the OLD, dead run 100.
+    const result = decideRestoreBaseline({
+      requested: attempt("A", 100),
+      ownershipResult: found({ prNumber: "A", commitSha: "same-sha", workflowRunId: 101, status: "owned" }),
+      environment: alias("same-sha", "fix/pr-a"),
+    });
+    expect(result.decision).toBe(DECISION.STALE);
+    expect(result.reason).toContain("101");
+  });
+
+  it("3. Same PR and run ID, a different run ATTEMPT owns Test (a manual re-run) -> STALE", () => {
+    const result = decideRestoreBaseline({
+      requested: attempt("A", 100, 1),
+      ownershipResult: found({ prNumber: "A", commitSha: "sha", workflowRunId: 100, workflowRunAttempt: 2, status: "owned" }),
+      environment: alias("sha", "fix/pr-a"),
+    });
+    expect(result.decision).toBe(DECISION.STALE);
+  });
+
+  it("4. Same PR, a newer COMMIT owns Test -> STALE (different run id implied by a genuinely newer deploy)", () => {
+    const result = decideRestoreBaseline({
+      requested: attempt("A", 100),
+      ownershipResult: found({ prNumber: "A", commitSha: "newer-sha", workflowRunId: 102, status: "owned" }),
+      environment: alias("newer-sha", "fix/pr-a"),
+    });
+    expect(result.decision).toBe(DECISION.STALE);
+  });
+
+  it("5. A different PR owns Test -> STALE", () => {
+    const result = decideRestoreBaseline({
+      requested: attempt("A", 100),
+      ownershipResult: found({ prNumber: "B", commitSha: "b-sha", workflowRunId: 200, status: "owned" }),
+      environment: alias("b-sha", "fix/pr-b"),
+    });
+    expect(result.decision).toBe(DECISION.STALE);
+  });
+
+  it("6. Ownership record has no workflow run ID at all -> UNKNOWN, never guess it matches", () => {
+    const result = decideRestoreBaseline({
+      requested: attempt("A", 100),
+      ownershipResult: found({ prNumber: "A", commitSha: "sha", workflowRunId: null, status: "owned" }),
+      environment: alias("sha", "fix/pr-a"),
+    });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
+  });
+
+  it("7. Ownership record has no deployment identity (commitSha null — still transitioning) -> UNKNOWN", () => {
+    const result = decideRestoreBaseline({
+      requested: attempt("A", 100),
+      ownershipResult: found({ prNumber: "A", commitSha: null, workflowRunId: 100, status: "transitioning" }),
+      environment: alias("sha", "fix/pr-a"),
+    });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
+  });
+
+  it("8. Requested attempt is still transitioning -> UNKNOWN, never treated as sufficient authorization", () => {
+    const result = decideRestoreBaseline({
+      requested: attempt("A", 100),
+      ownershipResult: found({ prNumber: "A", commitSha: null, workflowRunId: 100, status: "transitioning" }),
+      environment: aliasUnresolved,
+    });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
+  });
+
+  it("9. Current deployment differs from the requested attempt's own recorded commit -> UNKNOWN", () => {
+    const result = decideRestoreBaseline({
+      requested: attempt("A", 100),
+      ownershipResult: found({ prNumber: "A", commitSha: "recorded-sha", workflowRunId: 100, status: "owned" }),
+      environment: alias("different-sha", "fix/pr-a"),
+    });
+    expect(result.decision).toBe(DECISION.UNKNOWN);
+  });
+
+  it("10. Repeated recovery for an already-restored attempt is idempotent (NO_OP both times)", () => {
+    const req = { requested: attempt("A", 100), ownershipResult: found({ prNumber: null }), environment: alias("baseline-sha", BASELINE_REF) };
+    expect(decideRestoreBaseline(req).decision).toBe(DECISION.NO_OP);
+    expect(decideRestoreBaseline(req).decision).toBe(DECISION.NO_OP);
+  });
+
+  it("11. Recovery after a failed deployment that never acquired the alias (ownership never claimed, Test is baseline) -> NO_OP", () => {
+    const result = decideRestoreBaseline({ requested: attempt("A", 100), ownershipResult: notFound, environment: alias("baseline-sha", BASELINE_REF) });
+    expect(result.decision).toBe(DECISION.NO_OP);
+  });
+
+  it("12. Recovery after a newer acceptance attempt superseded an interrupted one -> STALE", () => {
+    const result = decideRestoreBaseline({
+      requested: attempt("A", 100),
+      ownershipResult: found({ prNumber: "A", commitSha: "sha", workflowRunId: 101, status: "owned" }),
+      environment: alias("sha", "fix/pr-a"),
+    });
+    expect(result.decision).toBe(DECISION.STALE);
+  });
+});
+
+describe("decideRestoreBaseline — never uses PR number or commit SHA alone as proof of attempt identity", () => {
+  it("same PR, same commit SHA, but the recorded run id differs from the requested one -> STALE, not PROCEED", () => {
+    // The precise case bare PR+commit matching (Round 3/4's own design) could not catch.
+    const result = decideRestoreBaseline({
+      requested: attempt("A", 100),
+      ownershipResult: found({ prNumber: "A", commitSha: "identical-commit", workflowRunId: 101, status: "owned" }),
+      environment: alias("identical-commit", "fix/pr-a"),
+    });
+    expect(result.decision).toBe(DECISION.STALE);
   });
 });
