@@ -274,6 +274,126 @@ The job deliberately does **not** set `BYPASS_AUTH` — see ARR-0021
 files still do despite ADR-0067 stating the mechanism was fully removed. Don't copy that pattern
 into future jobs either.
 
+## Test-slot ownership model
+
+The shared Test environment (`test.matchboard.football`, the single Vercel Custom Environment
+ADR-0153 converged on) is a single physical resource multiple PRs' acceptance runs can compete
+for. This section describes the **current** model that keeps that competition safe; the "Known
+incident" entries below record how each piece of it was found and fixed, in order, but this
+section is the one to read for how the system behaves today — it is not a changelog.
+
+**The primary invariant: every operation that changes the shared Test environment must prove it
+is authorized to change the current ownership state.** `test-slot` concurrency
+(`.github/workflows/test-acceptance.yml`'s workflow-level `concurrency: group: test-slot`, shared
+with `test-db-migrate.yml`'s baseline-redeploy job and `visual-review-deploy.yml`) only prevents
+two operations from running *at the same instant* — it does not, by itself, prove that an
+operation running now still targets the attempt that actually owns the slot by the time it runs.
+**Concurrency is necessary but not sufficient; it is not a substitute for the ownership check
+below, and no operation should rely on it alone.**
+
+### Acceptance attempt identity
+
+A PR number and commit SHA are not enough to identify one acceptance attempt: an interrupted run,
+re-labeled and re-run, can share both with its own later, successful retry. The full identity
+tracked everywhere ownership is claimed, checked, or reported is:
+
+```
+{ prNumber, workflowRunId, workflowRunAttempt, commitSha, deploymentUrl, status, claimedAt }
+```
+
+`status` is one of `"transitioning"` (claimed before any shared mutation, commit/deployment
+fields still unknown — see "Ownership transfer" below), `"owned"` (verified, the slot genuinely
+serves this exact attempt), or `"released"` (nobody owns it). This record is stored the same way
+the Visual Authority Gate's own, **separate** Test-slot lease is (a well-known GitHub Issue
+holding one fenced JSON block — `GITHUB_TOKEN` cannot write repository Variables at all) but is
+never the same record; see `acceptance-ownership.mjs`'s own header comment for why conflating the
+two would make one feature's release look like the other's.
+
+### Ownership transfer (`deploy.sh`)
+
+Claiming ownership is two-phase: a `"transitioning"` record (just `prNumber` +
+`workflowRunId`/`workflowRunAttempt`) is written and verified *before* any shared resource (the
+Neon branch, the `DATABASE_URL`/`DIRECT_URL` env vars, the alias) is touched, so an interruption
+anywhere in the deploy never leaves Test genuinely serving a PR's deployment with no ownership
+record reflecting it. Only once the deployment is verified against `PR_HEAD_SHA` and aliased is
+the record promoted to `"owned"` with the real commit/deployment identity — and that promotion is
+itself write-then-read-back verified, failing closed (restoring the baseline) on any mismatch,
+never best-effort. If a *different* PR's record still says `"owned"` at that exact point (which,
+by construction of the concurrency lock serializing whole job runs, can only mean that PR's own
+functional acceptance genuinely passed), its status comment is updated to `ACCEPTED_SUPERSEDED` —
+its historical acceptance result is preserved, but it no longer claims to be the current occupant.
+
+### Normal PR-close cleanup and manual recovery (the shared decision)
+
+Both PR-close cleanup (`cleanup.sh`, triggered automatically by GitHub's `closed` event) and
+manual recovery (the `acceptance-manual-recovery` workflow job, human-triggered) restore the
+shared slot to baseline — and both go through the exact same decision function,
+`recovery-decision.mjs`'s `decideRestoreBaseline`, via the shared `verify-recovery-ownership.sh`.
+Neither encodes its own, separately-reasoned ownership rule. The only difference between the two
+callers is the identity they assert: PR-close cleanup only ever knows its own PR number (the
+`closed` event carries no attempt identity), so it asserts PR-level identity only; manual recovery
+must specify the exact `workflow_run_id` (required) and, if applicable, `workflow_run_attempt` of
+the interrupted run it means to recover — a bare PR number is not accepted, precisely because it
+cannot disambiguate an old, dead run from its own later, successful retry.
+
+The decision is one of four explicit outcomes, each with a distinct exit code
+(`verify-recovery-ownership.sh`'s own usage comment has the exact mapping):
+
+- **PROCEED** — the request's identity (PR-level, or the exact attempt) matches the recorded
+  owner, and Vercel's own alias metadata independently confirms it. Safe to restore.
+- **NO_OP** — nobody owns the slot, and the alias independently verifies as the baseline already.
+  Nothing is mutated — this is deliberately *not* treated as authorization to restore; Case C of
+  the lifecycle requires this to stay a true no-op, not a redundant alias/env-var round-trip.
+- **STALE** — a different PR, or a different (newer) attempt of the same PR, verifiably owns the
+  slot. Never mutates the shared alias, environment configuration, or ownership record; for
+  cleanup, this is the fix for the original R868-10 failure (PR A closing while PR B legitimately
+  owns the slot) — only PR A's own, now-unused Neon branch is deleted.
+- **UNKNOWN** — required evidence (the ownership record, Vercel's own alias state, or the
+  requested attempt's own identity) is missing, contradictory, or unavailable. Fails closed: no
+  shared mutation, **and no Neon branch deletion either** — an unresolved state is exactly what
+  "might still be referenced" means, so cleanup leaves the isolated branch in place and reports
+  that manual investigation is required rather than guessing in either direction.
+
+`cleanup.sh` additionally verifies, independently of the decision above, that deleting its own
+isolated Neon branch is safe: that's implied by PROCEED (it just restored the slot itself),
+STALE (a different PR owns it, pointed at *their* branch, never this PR's — branches are named
+`pr-<number>`), and NO_OP (baseline needs no PR's branch at all); only UNKNOWN withholds deletion.
+
+### Superseded acceptance results and status-reporting degradation
+
+`post-status-comment.sh` separates two facts the status comment must never conflate: a PR's
+*historical* acceptance result (did its own commit pass functional acceptance against its own
+deployment — this never changes retroactively) and the slot's *current* occupant (does
+`test.matchboard.football` still serve that commit right now). `ACCEPTED_SUPERSEDED` represents
+"both are true, but no longer currently" — a PR whose deployment was accepted and has since been
+replaced by a newer accepted deployment. It is distinct from `FAILED_RESTORED` (the PR's own
+acceptance did not pass, or was cancelled) and is never posted merely because another PR *began*
+deploying — only once that other PR's own ownership transfer is itself verified.
+
+Every status-comment write is best-effort and never retried in a loop against a possibly
+unavailable GitHub API: `post-status-comment.sh`'s own contract is to never fail its caller
+(a logged warning is the degraded-reporting outcome), and required cleanup (restoring the shared
+environment) always runs and is evaluated *before* any status comment is attempted — a reporting
+failure never bypasses or blocks that cleanup, and a cleanup failure is never masked by a
+status-reporting success.
+
+### Remaining limits
+
+- GitHub Actions cannot guarantee any step runs after a sufficiently abrupt cancellation or
+  runner failure — `deploy.sh`'s own `TERM`/`INT` trap and `test-acceptance.yml`'s later
+  catch-all step are both best-effort, not guarantees. The manually-triggered
+  `acceptance-manual-recovery` job is the intended answer for an interruption severe enough that
+  neither ran at all — but see the next point.
+- **Known, currently open gap (ARR-0057):** `deploy-test-baseline.sh` (triggered by a migration
+  landing on `main`) and `visual-review-deploy.yml`'s own restore paths can each still alias the
+  shared slot without going through `decideRestoreBaseline` at all — only the `test-slot`
+  concurrency group protects them, which (as this whole section explains) is not sufficient on
+  its own. Recorded as architectural residue, not fixed, pending an explicit project-owner
+  decision on the intended policy; see that ARR for the two live options.
+- The two-organisation browser test (`e2e/org-slug-cookie-tabs.spec.ts`) and the exact-revision
+  verification contract (`verify-revision.sh`, `get_deployment_meta`) are unrelated to the
+  ownership model above and are not affected by it — see their own entries below.
+
 ## Test data
 
 `e2e/auth.setup.ts` authenticates three personas from the canonical seed dataset
@@ -743,3 +863,42 @@ verification; `restore-baseline-alias.sh`'s post-restore check) for (1);
 `recovery-decision.test.ts` and `acceptance-ownership.test.ts` (the `getOwnershipDiagnostic`
 failure-mode tests specifically) for (2); the rewritten `e2e/org-slug-cookie-tabs.spec.ts` itself,
 actually executed, for (3).
+
+#### Known incident: normal PR-close could overwrite a newer owner; recovery couldn't tell two runs of the same PR apart; superseded PRs kept a stale accepted status (fixed 2026-12-03, PR #868 Round 5)
+
+A fifth independent review found that Round 4's ownership contract was real but incomplete:
+`cleanup.sh` (the automatic, PR-close path) never consulted it at all, manual recovery's request
+shape couldn't express "this exact run, not just this PR," and nothing ever told a superseded
+PR's own status comment that it was no longer the current occupant. The "Test-slot ownership
+model" section above describes the resulting, consolidated design in full; this entry records
+only what changed and why, concisely, per the current convention for this file.
+
+- **PR-close restored the baseline unconditionally.** `cleanup.sh` called
+  `restore-baseline-alias.sh` on every close with no ownership check — PR A closing while PR B
+  legitimately owned the slot destroyed B's accepted deployment. Fixed by routing `cleanup.sh`
+  through the same `verify-recovery-ownership.sh`/`decideRestoreBaseline` contract manual
+  recovery already used, asserting PR-level identity (the `closed` event carries no attempt
+  identity) and gating Neon-branch deletion on the same decision (never deleted on `UNKNOWN`).
+- **A bare PR number could not identify one acceptance attempt.** An interrupted run, re-labeled
+  and re-run to a later success, shares both its PR number and commit SHA with itself — a
+  recovery request for the dead run could restore over its own successful retry. Fixed by adding
+  `workflowRunId`/`workflowRunAttempt` to the ownership record and requiring
+  `workflow_dispatch.inputs.workflow_run_id` (not just `pr_number`); `decideRestoreBaseline` was
+  generalized from `decideRecovery` into one shared decision (`PROCEED`/`NO_OP`/`STALE`/`UNKNOWN`)
+  used by both PR-close and manual recovery, rather than two separately-reasoned rules.
+- **A superseded PR's status comment silently went stale.** `ACCEPTED_ON_TEST` never updated
+  when a newer PR's deployment took over, so two PRs could both appear to be the current
+  occupant. Fixed with a new `ACCEPTED_SUPERSEDED` state, posted by `deploy.sh` itself right
+  after its own ownership transfer is verified — and only when the previous record's own status
+  was `"owned"` (which, by construction of the concurrency lock, can only mean that PR's
+  functional acceptance had genuinely passed), never merely because a newer deploy began.
+
+**Found during this round's own required final self-review, not fixed**: `deploy-test-baseline.sh`
+and `visual-review-deploy.yml`'s restore paths can each still alias the shared slot without any
+ownership check — recorded as `ARR-0057`, since resolving it requires an explicit project-owner
+policy decision (see that ARR), not a guess made while fixing R868-10/11/12.
+
+See `scripts/test-acceptance/__tests__/acceptance-orchestration.test.ts`'s `cleanup.sh` describe
+block (R868-10, including forbidden-mutation assertions) and `deploy.sh`'s supersession tests
+(R868-12), `recovery-decision.test.ts` (the full decision table plus the R868-11 attempt-identity
+scenarios), and `workflow-concurrency.test.ts` (the new `workflow_dispatch` inputs and env wiring).
