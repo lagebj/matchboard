@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   getOwnership,
+  getOwnershipDiagnostic,
   setOwnership,
   clearOwnership,
   parseOwnershipBody,
@@ -106,5 +107,99 @@ describe("getOwnership / setOwnership / clearOwnership (mocked GitHub)", () => {
     const ownership = await getOwnership(ctx);
     expect(ownership.prNumber).toBe(900);
     expect(ownership.commitSha).toBe("new-sha");
+  });
+});
+
+// Test Acceptance Recovery, Round 4 (2026-12-03, R868-8) — getOwnershipDiagnostic distinguishes
+// WHY a trustworthy record couldn't be read, rather than collapsing every failure into the same
+// released-looking shape getOwnership (above) intentionally still does, for its own simpler
+// write-then-read-back use case in deploy.sh.
+function fakeGitHubWithSearchFailure(status: number) {
+  const fetchImpl = async (path: string) => {
+    if (path.startsWith("/search/issues")) {
+      return { ok: false, status, text: async () => "simulated failure" };
+    }
+    return { ok: false, status: 404, text: async () => "unhandled" };
+  };
+  return { fetchImpl };
+}
+
+function fakeGitHubWithIssueReadFailure(status: number) {
+  const fetchImpl = async (path: string) => {
+    if (path.startsWith("/search/issues")) {
+      return { ok: true, json: async () => ({ items: [{ number: 1, title: "Test Acceptance: shared Test-slot ownership record (automated — do not close)" }] }) };
+    }
+    if (path === "/repos/o/r/issues/1") {
+      return { ok: false, status, text: async () => "simulated failure" };
+    }
+    return { ok: false, status: 404, text: async () => "unhandled" };
+  };
+  return { fetchImpl };
+}
+
+function fakeGitHubWithMalformedIssue() {
+  const fetchImpl = async (path: string) => {
+    if (path.startsWith("/search/issues")) {
+      return { ok: true, json: async () => ({ items: [{ number: 1, title: "Test Acceptance: shared Test-slot ownership record (automated — do not close)" }] }) };
+    }
+    if (path === "/repos/o/r/issues/1") {
+      return { ok: true, json: async () => ({ number: 1, body: "no fenced json block here at all" }) };
+    }
+    return { ok: false, status: 404, text: async () => "unhandled" };
+  };
+  return { fetchImpl };
+}
+
+describe("getOwnershipDiagnostic (mocked GitHub) — R868-8 failure-mode distinction", () => {
+  it("returns not_found when no ownership issue exists yet (distinct from a genuinely released record)", async () => {
+    const { fetchImpl } = fakeGitHub();
+    expect(await getOwnershipDiagnostic({ owner: "o", repo: "r", fetchImpl })).toEqual({ outcome: "not_found" });
+  });
+
+  it("returns found + the real ownership record when one exists", async () => {
+    const { fetchImpl } = fakeGitHub();
+    const ownership = { ...EMPTY_OWNERSHIP, prNumber: 868, commitSha: "abc123", status: "owned" };
+    await setOwnership({ owner: "o", repo: "r", fetchImpl }, ownership);
+    expect(await getOwnershipDiagnostic({ owner: "o", repo: "r", fetchImpl })).toEqual({ outcome: "found", ownership });
+  });
+
+  it("returns api_denied when the search API returns 403", async () => {
+    const { fetchImpl } = fakeGitHubWithSearchFailure(403);
+    expect(await getOwnershipDiagnostic({ owner: "o", repo: "r", fetchImpl })).toEqual({ outcome: "api_denied" });
+  });
+
+  it("returns api_denied when the search API returns 401", async () => {
+    const { fetchImpl } = fakeGitHubWithSearchFailure(401);
+    expect(await getOwnershipDiagnostic({ owner: "o", repo: "r", fetchImpl })).toEqual({ outcome: "api_denied" });
+  });
+
+  it("returns api_unavailable when the search API returns a transient 500", async () => {
+    const { fetchImpl } = fakeGitHubWithSearchFailure(500);
+    expect(await getOwnershipDiagnostic({ owner: "o", repo: "r", fetchImpl })).toEqual({ outcome: "api_unavailable" });
+  });
+
+  it("returns api_unavailable when the issue itself can't be read even though search found it (404 on the issue GET)", async () => {
+    const { fetchImpl } = fakeGitHubWithIssueReadFailure(404);
+    expect(await getOwnershipDiagnostic({ owner: "o", repo: "r", fetchImpl })).toEqual({ outcome: "api_unavailable" });
+  });
+
+  it("returns api_denied when the issue itself can't be read due to a permission error (403 on the issue GET)", async () => {
+    const { fetchImpl } = fakeGitHubWithIssueReadFailure(403);
+    expect(await getOwnershipDiagnostic({ owner: "o", repo: "r", fetchImpl })).toEqual({ outcome: "api_denied" });
+  });
+
+  it("returns malformed when the issue body has no fenced JSON block at all", async () => {
+    const { fetchImpl } = fakeGitHubWithMalformedIssue();
+    expect(await getOwnershipDiagnostic({ owner: "o", repo: "r", fetchImpl })).toEqual({ outcome: "malformed" });
+  });
+
+  it("getOwnership (the simpler read) still safely collapses an API failure to the empty/released shape — never spuriously matches a real expected record in deploy.sh's own read-back comparison", async () => {
+    const { fetchImpl } = fakeGitHubWithSearchFailure(500);
+    expect(await getOwnership({ owner: "o", repo: "r", fetchImpl })).toEqual(EMPTY_OWNERSHIP);
+  });
+
+  it("setOwnership no longer creates a DUPLICATE issue when the search API transiently fails — it now throws instead of silently treating the failure as 'never created' (a real latent bug this round fixed incidentally)", async () => {
+    const { fetchImpl } = fakeGitHubWithSearchFailure(500);
+    await expect(setOwnership({ owner: "o", repo: "r", fetchImpl }, { ...EMPTY_OWNERSHIP, prNumber: 868 })).rejects.toThrow();
   });
 });

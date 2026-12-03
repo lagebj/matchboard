@@ -18,9 +18,11 @@ const yaml = require("js-yaml");
 
 const WORKFLOWS_DIR = path.resolve(__dirname, "../../../.github/workflows");
 
+type Step = { name?: string; id?: string; if?: string; run?: string; uses?: string };
 type WorkflowDoc = {
   concurrency?: { group?: string };
-  jobs?: Record<string, { concurrency?: { group?: string } }>;
+  permissions?: Record<string, string>;
+  jobs?: Record<string, { concurrency?: { group?: string }; permissions?: Record<string, string>; steps?: Step[] }>;
 };
 
 function loadWorkflow(filename: string): WorkflowDoc {
@@ -79,6 +81,41 @@ describe("GitHub Actions workflow concurrency — no self-duplicate declarations
     }
     for (const [file, levels] of byFile) {
       expect(levels.size, `${file} declares "test-slot" at both levels`).toBe(1);
+    }
+  });
+});
+
+// Test Acceptance Recovery, Round 4 (2026-12-03, R868-7) — regression coverage for the missing
+// `issues: write` permission that silently broke every real Test-slot ownership write (deploy.sh
+// claims it; the manual-recovery job both reads and clears it), and for the step ordering that
+// keeps ACCEPTED_ON_TEST unreachable without a successful (therefore ownership-verified) deploy.
+describe("test-acceptance.yml — R868-7 ownership permissions and step ordering", () => {
+  const doc = loadWorkflow("test-acceptance.yml");
+
+  it("acceptance-deploy and acceptance-manual-recovery jobs both have issues: write (job-level permissions REPLACE, never merge with, the workflow-level block)", () => {
+    for (const jobName of ["acceptance-deploy", "acceptance-manual-recovery"]) {
+      const permissions = doc.jobs?.[jobName]?.permissions;
+      expect(permissions, `${jobName} has no job-level permissions block at all`).toBeDefined();
+      expect(permissions?.issues, `${jobName} is missing issues: write`).toBe("write");
+      // Restated, not narrowed — contents/pull-requests were already relied on by this job
+      // before this round (checkout; gh pr comment / gh api issue-comment calls).
+      expect(permissions?.contents).toBe("read");
+      expect(permissions?.["pull-requests"]).toBe("write");
+    }
+  });
+
+  it("acceptance-deploy's steps gate ACCEPTED_ON_TEST behind a successful deploy and a successful Playwright run, with no always()/failure() override on either", () => {
+    const steps = doc.jobs?.["acceptance-deploy"]?.steps ?? [];
+    const deployIndex = steps.findIndex((s) => s.id === "deploy");
+    const playwrightIndex = steps.findIndex((s) => s.name === "Functional acceptance (Playwright, against the aliased Test slot)");
+    const acceptedIndex = steps.findIndex((s) => s.name === "Mark Test-slot acceptance as passed");
+    expect(deployIndex).toBeGreaterThanOrEqual(0);
+    expect(playwrightIndex).toBeGreaterThan(deployIndex);
+    expect(acceptedIndex).toBeGreaterThan(playwrightIndex);
+    // Neither step's `if:` opts back into running after an earlier failure — GitHub Actions'
+    // default (skip remaining steps once one fails) is what actually enforces the gate.
+    for (const step of [steps[playwrightIndex], steps[acceptedIndex]]) {
+      expect(step.if ?? "").not.toMatch(/always\(\)|failure\(\)/);
     }
   });
 });
