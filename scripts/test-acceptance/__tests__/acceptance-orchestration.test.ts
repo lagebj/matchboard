@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -361,5 +361,249 @@ fi
     const posted = readBody(lastBodyPath);
     expect(posted).toContain("manual intervention required");
     expect(posted).toContain("also failed");
+  });
+});
+
+// Test Acceptance Recovery, Round 2 (2026-12-03, R868-3) — verify-revision.sh is a small, pure
+// script (no external calls) shared by the workflow's own post-checkout step and deploy.sh's
+// post-deploy step; run directly rather than through the fake-bin harness above.
+describe("verify-revision.sh", () => {
+  function verify(actual: string, expected: string, label?: string) {
+    return spawnSync("bash", [path.join(SCRIPT_DIR, "verify-revision.sh"), actual, expected, ...(label ? [label] : [])], {
+      encoding: "utf8",
+    });
+  }
+
+  it("exits 0 and reports success when the actual and expected SHAs match", () => {
+    const result = verify("abc123cafef00d", "abc123cafef00d", "deployed commit");
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Verified");
+  });
+
+  it("fails closed (non-zero exit) when the actual and expected SHAs differ, naming the label that failed", () => {
+    const result = verify("abc123cafef00d", "def456deadbeef", "deployed commit");
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("mismatch");
+    expect(result.stderr).toContain("deployed commit");
+  });
+
+  it("fails closed when the actual revision could not be resolved at all (empty string)", () => {
+    const result = verify("", "def456deadbeef", "checked-out commit");
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("could not resolve");
+  });
+
+  it("fails closed when no expected SHA was supplied — never silently verifies against nothing", () => {
+    const result = verify("abc123cafef00d", "");
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("refusing to verify against nothing");
+  });
+});
+
+describe("deploy.sh — R868-2 (interruption safety) and R868-3 (revision verification)", () => {
+  let fakeBinDir: string;
+  let logPath: string;
+  let commentsJsonPath: string;
+  let lastBodyPath: string;
+  let markerPath: string;
+  let githubEnvPath: string;
+
+  beforeEach(() => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acceptance-deploy-"));
+    logPath = path.join(dir, "calls.log");
+    commentsJsonPath = path.join(dir, "comments.json");
+    lastBodyPath = path.join(dir, "last-body.txt");
+    markerPath = path.join(dir, "neonctl-started.marker");
+    githubEnvPath = path.join(dir, "github_env.txt");
+    writeFileSync(commentsJsonPath, "[]");
+    writeFileSync(githubEnvPath, "");
+  });
+
+  afterEach(() => {
+    rmSync(fakeBinDir, { recursive: true, force: true });
+  });
+
+  // Covers deploy.sh's two neonctl calls (branches get/create, connection-string x2).
+  // `hangOnBranchesGet` makes the FIRST call touch a marker then sleep, giving the SIGTERM test a
+  // reliable window in which deploy.sh is genuinely blocked on an in-flight external command —
+  // the real scenario a GitHub Actions cancellation interrupts, not a lucky race.
+  function neonctlBin(opts: { hangOnBranchesGet?: boolean } = {}): FakeBin {
+    return {
+      name: "neonctl",
+      body: `
+echo "neonctl $*" >> "$GH_FAKE_LOG"
+if [ "$1" = "branches" ] && [ "$2" = "get" ]; then
+  ${opts.hangOnBranchesGet ? 'touch "$NEONCTL_MARKER_PATH"\n  sleep 5' : ""}
+  exit 1
+elif [ "$1" = "branches" ] && [ "$2" = "create" ]; then
+  exit 0
+elif [ "$1" = "connection-string" ]; then
+  echo "postgresql://fake:fake@localhost/neondb"
+  exit 0
+else
+  echo "unexpected fake neonctl invocation: $*" >&2
+  exit 1
+fi
+`,
+    };
+  }
+
+  // Stands in for `npx prisma migrate deploy` — DB migration correctness is out of this round's
+  // scope; only that deploy.sh reaches the revision-verification step that follows it.
+  function npxBin(): FakeBin {
+    return { name: "npx", body: 'echo "npx $*" >> "$GH_FAKE_LOG"\nexit 0\n' };
+  }
+
+  // Extends the handle-acceptance-failure.sh describe block's curlBin with the R868-3
+  // /v13/deployments endpoint (get_deployment_commit_sha) — `deployedCommitSha` is the value
+  // Vercel's own metadata "actually" reports for deploy.sh's own just-built deployment, set
+  // per-test to either match or deliberately mismatch PR_HEAD_SHA.
+  function curlBin(opts: { deployedCommitSha: string; restoreSucceeds?: boolean }): FakeBin {
+    const restoreSucceeds = opts.restoreSucceeds ?? true;
+    const deploymentsBody = restoreSucceeds
+      ? '{"deployments":[{"url":"baseline-deploy.vercel.app","customEnvironment":{"slug":"test"},"meta":{"githubCommitRef":"HEAD"}}]}'
+      : '{"deployments":[]}';
+    return {
+      name: "curl",
+      body: `
+URL="$(echo "$*" | grep -o 'https://[^ ]*' | head -n1)"
+echo "curl \${URL}" >> "$GH_FAKE_LOG"
+if echo "$URL" | grep -q "custom-environments"; then
+  echo '{"environments":[{"id":"env_fake123","slug":"test"}]}'
+elif echo "$URL" | grep -q "/v10/projects"; then
+  echo '{}'
+elif echo "$URL" | grep -q "/v13/deployments"; then
+  echo '{"meta":{"githubCommitSha":"${opts.deployedCommitSha}"}}'
+elif echo "$URL" | grep -q "/v6/deployments"; then
+  echo '${deploymentsBody}'
+else
+  echo "unexpected fake curl call: \${URL}" >&2
+  exit 1
+fi
+`,
+    };
+  }
+
+  function vercelBin(): FakeBin {
+    return {
+      name: "vercel",
+      body: `
+echo "vercel $*" >> "$GH_FAKE_LOG"
+if [ "$1" = "deploy" ]; then
+  echo "https://fake-deploy-12345.vercel.app"
+fi
+exit 0
+`,
+    };
+  }
+
+  function baseEnv(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      PR_NUMBER: "868",
+      NEON_API_KEY: "fake-neon-key",
+      NEON_PROJECT_ID: "fake-neon-project",
+      GH_TOKEN: "fake-token",
+      GITHUB_REPOSITORY: "lagebj/matchboard",
+      VERCEL_TOKEN: "fake-vercel-token",
+      VERCEL_ORG_ID: "fake-org",
+      VERCEL_PROJECT_ID: "fake-project",
+      PR_HEAD_SHA: "cafef00dcafef00dcafef00dcafef00dcafef00d",
+      GH_FAKE_LOG: logPath,
+      GH_FAKE_COMMENTS_JSON_PATH: commentsJsonPath,
+      GH_FAKE_LAST_BODY_PATH: lastBodyPath,
+      // deploy.sh (and, transitively, restore-baseline-alias.sh's own callers in the real
+      // workflow) write to $GITHUB_ENV — always set by the real runner, so set -u requires it
+      // here too even though nothing in these tests reads the file back.
+      GITHUB_ENV: githubEnvPath,
+      ...extra,
+    };
+  }
+
+  it("deploys, verifies, aliases, and reports DEPLOYED_PENDING_ACCEPTANCE when Vercel's own recorded commit matches PR_HEAD_SHA", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("alias set") && l.includes("fake-deploy-12345"))).toBe(true);
+    expect(log).toContain("CALL:POST");
+    expect(readBody(lastBodyPath)).toContain("Deployed to Test");
+  });
+
+  it("(R868-3) fails closed and never aliases its own deployment when Vercel's own recorded commit does NOT match PR_HEAD_SHA, and still restores the baseline", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([
+      ghBin(),
+      neonctlBin(),
+      npxBin(),
+      curlBin({ deployedCommitSha: "0000000000000000000000000000000000000000" }),
+      vercelBin(),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    const log = readLog(logPath);
+    // Never aliases the shared Test slot to a deployment whose revision couldn't be verified.
+    expect(log.some((l) => l.includes("alias set") && l.includes("fake-deploy-12345"))).toBe(false);
+    // The ERR trap's restore-then-report path still ran — the slot was never left mutated with
+    // no record, even though the deploy itself never reached the point of aliasing anything.
+    expect(log.some((l) => l.includes("alias set") && l.includes("baseline-deploy"))).toBe(true);
+    expect(readBody(lastBodyPath)).toContain("Acceptance failed");
+  });
+
+  it("(R868-2) a SIGTERM delivered to the whole process group mid-deploy (simulating a cancelled GitHub Actions run) still restores the baseline and reports a status", async () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([
+      ghBin(),
+      neonctlBin({ hangOnBranchesGet: true }),
+      npxBin(),
+      curlBin({ deployedCommitSha: env.PR_HEAD_SHA }),
+      vercelBin(),
+    ]);
+
+    const child = spawn("bash", [path.join(SCRIPT_DIR, "deploy.sh")], {
+      env: { ...env, PATH: `${fakeBinDir}:/usr/bin:/bin`, NODE_ENV: process.env.NODE_ENV ?? "test", NEONCTL_MARKER_PATH: markerPath },
+      detached: true,
+    });
+
+    const exitPromise = new Promise<number | null>((resolve) => {
+      child.on("exit", (code) => resolve(code));
+    });
+
+    const deadline = Date.now() + 5000;
+    while (!existsSync(markerPath)) {
+      if (Date.now() > deadline) throw new Error("fake neonctl never reached its hang point — test setup is broken");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    // Signal the whole process group (bash + its in-flight neonctl child) — matches how GitHub
+    // Actions terminates a cancelled job's entire process tree. Signalling only the bash PID would
+    // leave the foreground neonctl child running untouched, which would not be representative.
+    process.kill(-child.pid!, "SIGTERM");
+
+    const exitCode = await exitPromise;
+    expect(exitCode).not.toBe(0);
+
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("alias set") && l.includes("baseline-deploy"))).toBe(true);
+    expect(log).toContain("CALL:POST");
+    expect(readBody(lastBodyPath)).toContain("Acceptance failed");
+  }, 10000);
+
+  it("(R868-2) restore-baseline-alias.sh is naturally idempotent — a second, repeated cleanup attempt is still safe and does not error", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin()]);
+    const first = runScript(path.join(SCRIPT_DIR, "restore-baseline-alias.sh"), fakeBinDir, env);
+    expect(first.status).toBe(0);
+    const second = runScript(path.join(SCRIPT_DIR, "restore-baseline-alias.sh"), fakeBinDir, env);
+    expect(second.status).toBe(0);
+    const log = readLog(logPath);
+    expect(log.filter((l) => l.includes("alias set") && l.includes("baseline-deploy")).length).toBe(2);
+  });
+
+  it("(R868-2) a stale restore attempt that finds no current baseline deployment fails loudly (RESTORE_FAILED) rather than aliasing nothing or silently succeeding", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA, restoreSucceeds: false })]);
+    const result = runScript(path.join(SCRIPT_DIR, "restore-baseline-alias.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
   });
 });
