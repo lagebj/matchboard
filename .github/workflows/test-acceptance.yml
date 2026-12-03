@@ -435,17 +435,6 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.check.outputs.configured == 'true'
-      # Posted BEFORE attempting anything, so there is an honest record that this PR's Test-slot
-      # state was uncertain and a maintainer intervened manually — even if this recovery attempt
-      # is itself then interrupted, the PR is left with "uncertain, recovery in progress" rather
-      # than whatever stale state its own run last managed to report (which could, in the worst
-      # case, have been a claimed ACCEPTED_ON_TEST that no longer reflects reality).
-      - name: Record that manual recovery is in progress
-        if: steps.check.outputs.configured == 'true'
-        run: bash scripts/test-acceptance/post-status-comment.sh RECOVERY_REQUIRED
-      - name: Install neonctl and vercel CLIs
-        if: steps.check.outputs.configured == 'true'
-        run: npm install -g neonctl vercel
       # Test Acceptance Recovery, Round 3 (2026-12-03, R868-5): concurrency only proves no OTHER
       # run is executing at this exact instant — it does not prove THIS request, acted on by a
       # human at some arbitrary later time, still targets the attempt that currently owns the
@@ -453,18 +442,69 @@ jobs:
       # legitimately owns it. Verify ownership BEFORE touching anything; see
       # verify-recovery-ownership.sh's own comment for the full rationale and
       # recovery-decision.mjs for the exact, unit-tested decision rule.
+      #
+      # Round 6 (2026-12-03, R868-15) — moved to run BEFORE any status comment is posted at all
+      # (previously "Record that manual recovery is in progress" ran first, unconditionally).
+      # Confirmed failure this fixes: PR A run 100 is interrupted; PR A run 101 later succeeds and
+      # now owns Test; a maintainer requests recovery of run 100; the OLD ordering posted
+      # RECOVERY_REQUIRED to PR A's SINGLE authoritative comment immediately — overwriting run
+      # 101's own ACCEPTED_ON_TEST status — before this check even ran, then overwrote it AGAIN
+      # with RECOVERY_STALE_SUPERSEDED once the (correct) staleness was established. Either write
+      # clobbers run 101's genuinely current, valid status, even though "nothing was touched" on
+      # the Vercel/Neon side. This step now runs FIRST and also exposes
+      # same_pr_different_attempt (recovery-decision.mjs's isSamePrDifferentAttempt, line 3 of
+      # verify-recovery-ownership.sh's output) — true exactly when the recorded owner is this SAME
+      # PR but a DIFFERENT (or unconfirmable) run, the one case where ANY write to the main
+      # comment — even "stale, superseded" — would overwrite a newer, currently valid attempt's
+      # own report. Every step below that touches the main comment is additionally gated on this
+      # being false.
       - name: Verify this recovery request still owns (or nothing owns) the Test slot
         id: verify-ownership
         if: steps.check.outputs.configured == 'true'
         run: |
           set +e
-          bash scripts/test-acceptance/verify-recovery-ownership.sh
-          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
-      - name: Report a stale/superseded recovery request — a different PR or newer attempt owns the slot, nothing was touched
-        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '2'
+          OUTPUT="$(bash scripts/test-acceptance/verify-recovery-ownership.sh)"
+          EXIT_CODE=$?
+          set -e
+          echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
+          echo "same_pr_different_attempt=$(echo "$OUTPUT" | sed -n '3p')" >> "$GITHUB_OUTPUT"
+      # Round 6 (2026-12-03, R868-15) — recorded in THIS run's own job summary, never on the PR's
+      # single authoritative comment: "historical recovery outcomes can be recorded separately
+      # without creating another competing authoritative status." This run genuinely changed
+      # nothing (same_pr_different_attempt is only ever true alongside a STALE or UNKNOWN restore
+      # decision — see isSamePrDifferentAttempt's own comment for why PROCEED/NO_OP can never
+      # co-occur with it), so there is nothing destructive to report here, only an honest record
+      # of why this specific request was a no-op.
+      - name: Record a stale/unconfirmable recovery request for an older attempt of this PR — the current attempt's own status is left untouched
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.same_pr_different_attempt == 'true'
+        run: |
+          {
+            echo "### Manual recovery request did not affect PR #${PR_NUMBER}'s current attempt"
+            echo
+            echo "This request targeted run \`${WORKFLOW_RUN_ID}\`${WORKFLOW_RUN_ATTEMPT:+ (attempt \`${WORKFLOW_RUN_ATTEMPT}\`)} of PR #${PR_NUMBER}, but the Test-slot ownership record now names a different (newer, or at least not confirmably the same) attempt of this same PR as the current owner."
+            echo
+            echo "**Nothing was changed** — no shared Vercel/Neon resource was touched, and this PR's own authoritative status comment was deliberately left untouched, since overwriting it here could have clobbered a newer, currently valid attempt's own reported status."
+            echo
+            echo "Restore-decision exit code for the requested attempt: \`${{ steps.verify-ownership.outputs.exit_code }}\` (2 = a different attempt/PR owns the slot; 1 = could not be reliably determined)."
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Posted BEFORE attempting the restore itself, so there is an honest record that this PR's
+      # Test-slot state was uncertain and a maintainer intervened manually — even if this recovery
+      # attempt is itself then interrupted, the PR is left with "uncertain, recovery in progress"
+      # rather than whatever stale state its own run last managed to report. Only reached once the
+      # check above has confirmed this recovery request actually concerns the CURRENT attempt (or
+      # a genuinely different PR/unowned slot) — never when it would risk overwriting a newer
+      # attempt of the same PR.
+      - name: Record that manual recovery is in progress
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.same_pr_different_attempt != 'true'
+        run: bash scripts/test-acceptance/post-status-comment.sh RECOVERY_REQUIRED
+      - name: Install neonctl and vercel CLIs
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.same_pr_different_attempt != 'true'
+        run: npm install -g neonctl vercel
+      - name: Report a stale/superseded recovery request — a different PR owns the slot, nothing was touched
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '2' && steps.verify-ownership.outputs.same_pr_different_attempt != 'true'
         run: bash scripts/test-acceptance/post-status-comment.sh RECOVERY_STALE_SUPERSEDED
       - name: Report that ownership could not be established — nothing was touched, manual investigation required
-        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '1'
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '1' && steps.verify-ownership.outputs.same_pr_different_attempt != 'true'
         run: |
           bash scripts/test-acceptance/post-status-comment.sh RECOVERY_UNKNOWN_STATE
           exit 1

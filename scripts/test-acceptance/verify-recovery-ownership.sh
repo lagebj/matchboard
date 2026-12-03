@@ -33,6 +33,23 @@
 #   3 - NO_OP    — Test already verifiably serves the baseline — nothing needs to change; the
 #                  caller should skip the restore call entirely, not treat this as authorization
 #                  to mutate anything.
+#
+# Round 6 (2026-12-03, R868-13/15) — stdout now carries THREE lines, not one, since this script's
+# single ownership+environment read is reused to answer two further, deliberately separate
+# questions rather than making each caller re-fetch the same evidence:
+#   line 1: the restore decision above (also encoded in the exit code, for existing callers that
+#           only ever checked that).
+#   line 2: the Neon-branch-deletion decision (SAFE_TO_DELETE | IN_USE | UNKNOWN,
+#           recovery-decision.mjs's decideNeonBranchDeletion) — consulted by cleanup.sh in
+#           addition to, never instead of, line 1; see that script's own comment for why STALE
+#           alone never authorizes a branch deletion.
+#   line 3: "true"/"false" — whether the recorded owner names the SAME PR as requested but a
+#           DIFFERENT (or unconfirmable) attempt (recovery-decision.mjs's
+#           isSamePrDifferentAttempt) — consulted by the manual-recovery workflow before it
+#           touches that PR's single authoritative status comment; see test-acceptance.yml's own
+#           comment for why this matters.
+# A caller that only ever reads the exit code (or only line 1) continues to behave exactly as
+# before — these two additions are purely additive.
 
 set -uo pipefail
 

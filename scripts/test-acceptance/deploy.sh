@@ -49,12 +49,59 @@ source "$SCRIPT_DIR/vercel-api.sh"
 # this step's outcome being 'success' (see that workflow's comment), and why a separate,
 # concurrency-serialized `workflow_dispatch` recovery job exists for interruptions neither of those
 # in-job mechanisms can reach.
+#
+# Round 6 (2026-12-03, R868-14) — on_failure previously ALWAYS ran the full restore-the-baseline
+# path (handle-acceptance-failure.sh -> restore-baseline-alias.sh), even for a failure that
+# happened before this script had mutated anything shared at all. Confirmed failure scenario: PR A
+# owns Test with a passed, accepted deployment; PR B starts a deploy; PR B's very first step (the
+# Phase 1 "transitioning" ownership claim below, before ANY Neon/Vercel resource is touched) fails;
+# on_failure still called the unconditional restore path, which reassigned the alias away from
+# PR A's still-entirely-valid deployment for no reason — "the failure belongs to PR B; it does not
+# justify modifying PR A's deployment."
+#
+# Fixed with MUTATION_PHASE: a small, deterministic, EXPORTED variable (handle-acceptance-failure.sh
+# runs as a separate process and only sees exported env) tracking how far this run actually got
+# before failing. Transitions are set PESSIMISTICALLY (before attempting a risky operation, not
+# after it reports success) wherever an uncertain outcome could otherwise under-report what
+# happened — see the PARTIAL_SHARED_MUTATION assignment below, set before either
+# upsert_test_env_var call, not after both — because "the command returned an error" does not
+# prove "the command performed no remote mutation" (R868-14's own explicit warning). The other
+# transitions are safe to set only after their own write is independently verified (Phase 1/2's
+# own write-then-read-back checks) OR describe an operation that itself does not touch ANY shared
+# resource (Neon branch create/migrate are isolated to this PR's own branch), so an uncertain
+# outcome there still cannot have mutated anything shared regardless of exactly when the flag
+# flips.
+#
+#   BEFORE_SHARED_MUTATION — initial value. Nothing shared (alias, env vars, ownership record) has
+#     been touched by this run yet.
+#   TRANSITION_CLAIMED     — the ownership record changed (Phase 1), but no shared Vercel/Neon
+#     infrastructure has. Failure here still cannot have evicted a previous owner's deployment —
+#     only the (separate, per-PR) ownership record is at risk of being left in a stray state.
+#   PARTIAL_SHARED_MUTATION — set BEFORE the first upsert_test_env_var call. From this point on,
+#     the shared environment may be mid-mutation (env vars repointed but the alias not yet
+#     reassigned, or vice versa) — a genuinely broken hybrid state that only a full, verified
+#     restore can safely resolve; preserving "the previous deployment" is no longer sufficient,
+#     since the previous alias target may now be serving a different PR's database.
+#   DEPLOYMENT_ALIASED     — set after `vercel alias set` succeeds. Shares the same recovery
+#     action as PARTIAL_SHARED_MUTATION (full restore) — tracked separately only for accurate
+#     diagnostics/reporting, not because the recovery decision differs.
+#   OWNERSHIP_VERIFIED     — set after Phase 2's write-then-read-back succeeds. This run completed
+#     normally; on_failure is not expected to fire again after this point in the same run.
+#
+# handle-acceptance-failure.sh's OTHER caller (test-acceptance.yml's own later catch-all workflow
+# step, for a failure AFTER this script has already exited 0) never sets MUTATION_PHASE at all —
+# it defaults there to the historically-correct "assume full mutation happened" behaviour, which
+# is always true by the time Playwright can even run (this script has, by then, already reached
+# OWNERSHIP_VERIFIED).
+MUTATION_PHASE="BEFORE_SHARED_MUTATION"
+export MUTATION_PHASE
+
 on_failure() {
   # Explicit `exit` at the end matters for the TERM/INT path specifically: a signal trap that
   # merely returns lets bash resume the script from wherever it was interrupted (set -e's ERR trap
   # does not have this problem — the script is already on its way out), which here would mean
   # attempting to continue the deploy immediately after this handler just restored the baseline.
-  echo "Deploy failed, was cancelled, or was interrupted — restoring the Test environment to the main baseline." >&2
+  echo "Deploy failed, was cancelled, or was interrupted (mutation phase: ${MUTATION_PHASE}) — handling recovery accordingly." >&2
   "$SCRIPT_DIR/handle-acceptance-failure.sh"
   exit 1
 }
@@ -83,7 +130,12 @@ verify_ownership_matches() {
 # round's own test suite. Safe to read now and trust for the rest of this run: nothing else can
 # be mutating this record concurrently (the test-slot concurrency lock serializes whole job
 # runs), so whoever owned it a moment ago is still exactly who owned it when this deploy started.
+# Round 6 (2026-12-03, R868-14): exported so handle-acceptance-failure.sh's new early-failure
+# path (reconcile-ownership-after-early-failure.sh) can tell what this run itself displaced
+# without re-reading it (that same record may already have been overwritten by this run's own
+# Phase 1 claim below by the time a failure handler runs).
 PREVIOUS_OWNERSHIP_JSON="$(node "$SCRIPT_DIR/ownership-cli.mjs" get)"
+export PREVIOUS_OWNERSHIP_JSON
 
 # Phase 1 of 2 (R868-7): claim a "transitioning" ownership record BEFORE mutating any shared
 # resource (Neon branch, env vars, alias) — the previous design only claimed ownership AFTER the
@@ -103,6 +155,8 @@ if ! verify_ownership_matches "$TRANSITIONING_BODY" "$TRANSITIONING_READBACK"; t
   echo "deploy.sh: could not reliably establish Test-slot ownership (write/read-back mismatch) before mutating the shared environment — refusing to proceed." >&2
   on_failure
 fi
+MUTATION_PHASE="TRANSITION_CLAIMED"
+export MUTATION_PHASE
 
 NEON_PARENT_BRANCH="${NEON_PARENT_BRANCH:-test}"
 NEON_DATABASE_NAME="${NEON_DATABASE_NAME:-neondb}"
@@ -128,6 +182,13 @@ echo "== Applying migrations to ${BRANCH_NAME} =="
 DIRECT_URL="$DIRECT_URL" npx prisma migrate deploy
 
 echo "== Pointing the test Custom Environment at ${BRANCH_NAME} =="
+# Round 6 (2026-12-03, R868-14): set BEFORE attempting either call below, pessimistically — an
+# uncertain outcome from either upsert_test_env_var call (a command that returns an error after
+# having already performed the remote mutation, e.g. a timeout on the response alone) must not be
+# under-reported as "nothing shared was touched yet." From this point on, a failure requires the
+# full, verified restore path, never the lightweight early-failure reconciliation.
+MUTATION_PHASE="PARTIAL_SHARED_MUTATION"
+export MUTATION_PHASE
 # Environment-wide, not per-branch (Custom Environments don't support git-branch-scoped env
 # vars — see vercel-api.sh's upsert_test_env_var comment) — safe only because the shared Test
 # slot is itself serialized one-PR-at-a-time, and restore-baseline-alias.sh always restores the
@@ -159,6 +220,8 @@ DEPLOYED_COMMIT_SHA="$(get_deployment_commit_sha "$DEPLOY_URL")"
 
 echo "== Aliasing test.matchboard.football -> this deployment =="
 vercel_ alias set "$DEPLOY_URL" test.matchboard.football
+MUTATION_PHASE="DEPLOYMENT_ALIASED"
+export MUTATION_PHASE
 
 # Phase 2 of 2 (R868-5, tightened by R868-7) — claim "owned" now that the Test slot genuinely,
 # verifiably serves this PR's commit, WITH the same write-then-read-back verification as Phase 1
@@ -185,6 +248,8 @@ if ! verify_ownership_matches "$OWNED_BODY" "$OWNED_READBACK"; then
   echo "deploy.sh: Test-slot ownership could not be verified after establishing it (write/read-back mismatch) — the deployment and alias succeeded, but acceptance cannot be considered safe without verified ownership. Restoring the baseline." >&2
   on_failure
 fi
+MUTATION_PHASE="OWNERSHIP_VERIFIED"
+export MUTATION_PHASE
 
 # Test Acceptance Recovery, Round 5 (2026-12-03, R868-12) — this PR's ownership transfer is now
 # VERIFIED (the read-back above matched), so if a DIFFERENT PR genuinely owned the slot a moment

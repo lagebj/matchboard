@@ -39,19 +39,41 @@
 //              the caller must never modify Test, and for Neon-branch deletion specifically, must
 //              not delete anything that might still be referenced (see cleanup.sh).
 //
+// Round 6 (2026-12-03, R868-13/14/15) adds two further, deliberately SEPARATE pure functions to
+// this same module rather than a parallel decision mechanism — see each function's own comment:
+//
+//   decideNeonBranchDeletion — R868-13. "Is it safe to restore the shared alias/env vars" and "is
+//     it safe to delete this PR's isolated Neon branch" are NOT the same question: a STALE/NO_OP
+//     restore decision does not by itself prove a candidate branch is unreferenced (the new
+//     owner's own transition may not have reached the point of actually repointing the shared
+//     DATABASE_URL/DIRECT_URL yet). Consulted by cleanup.sh in addition to, never instead of,
+//     decideRestoreBaseline.
+//   isSamePrDifferentAttempt — R868-15. Tells a caller BEFORE it touches a PR's single
+//     authoritative status comment whether doing so risks overwriting a NEWER, currently valid
+//     attempt of the SAME PR (as opposed to a genuinely different PR, or the same attempt).
+//
 // Usage: node recovery-decision.mjs <requested-identity-json> <ownership-result-json> <alias-info-json>
 //   requested-identity-json: {"prNumber": string|number, "workflowRunId"?: string|number|null,
 //                             "workflowRunAttempt"?: string|number|null}
 //   ownership-result-json:   {"outcome":"found","ownership":{...}} |
 //                            {"outcome":"not_found"|"malformed"|"api_unavailable"|"api_denied"}
 //   alias-info-json:         {"commitSha": string|null, "commitRef": string|null, "resolved": boolean}
-// Prints one line: PROCEED | NO_OP | STALE | UNKNOWN, followed by a human-readable reason on stderr.
-// Exits: 0 (PROCEED), 3 (NO_OP), 2 (STALE), 1 (UNKNOWN — never destructive).
+// Prints THREE lines to stdout: the restore decision (PROCEED|NO_OP|STALE|UNKNOWN), the branch-
+// deletion decision (SAFE_TO_DELETE|IN_USE|UNKNOWN), and the same-PR-different-attempt flag
+// (true|false) — each caller consults only the line(s) relevant to what it is about to do.
+// Human-readable reasons for the first two go to stderr, in the same order. Exits using the
+// restore decision's own code: 0 (PROCEED), 3 (NO_OP), 2 (STALE), 1 (UNKNOWN — never destructive).
 
 export const DECISION = Object.freeze({
   PROCEED: "PROCEED",
   NO_OP: "NO_OP",
   STALE: "STALE",
+  UNKNOWN: "UNKNOWN",
+});
+
+export const BRANCH_DECISION = Object.freeze({
+  SAFE_TO_DELETE: "SAFE_TO_DELETE",
+  IN_USE: "IN_USE",
   UNKNOWN: "UNKNOWN",
 });
 
@@ -218,6 +240,120 @@ export function decideRestoreBaseline({ requested, ownershipResult, environment 
   };
 }
 
+/**
+ * Round 6 (2026-12-03, R868-13) — whether it is safe to delete the Neon branch belonging to
+ * `branchPrNumber`, independent of whether restoring the shared alias/baseline is authorized.
+ * decideRestoreBaseline answers a DIFFERENT question ("is it safe to touch the shared alias/env
+ * vars right now") — a STALE restore decision only tells you a DIFFERENT PR or attempt is
+ * recorded as the owner, never that the shared DATABASE_URL/DIRECT_URL have actually been
+ * repointed away from `branchPrNumber`'s own branch. deploy.sh's own two-phase ordering writes
+ * "transitioning" BEFORE touching any shared Vercel/Neon resource — so a recorded owner that is
+ * still "transitioning" proves nothing about what the shared environment currently references.
+ * Only a FULLY VERIFIED "owned" record (status "owned", with a commitSha that matches what the
+ * Test alias's own deployment metadata independently reports) proves the transition actually
+ * completed, which is the only thing that can retire a PREVIOUS owner's branch.
+ *
+ * Deliberately does not consult GitHub ownership status or alias commit metadata ALONE as proof
+ * of database dependency (per the R868-13 brief) — it requires BOTH the ownership record's own
+ * status and an INDEPENDENT, Vercel-reported commit match before concluding anything moved.
+ * Never reads or needs a database connection string — "is the recorded transition complete and
+ * verified" is answered entirely from the same two evidence sources decideRestoreBaseline already
+ * uses, with no new credential-bearing surface.
+ *
+ * @param {{branchPrNumber: string|number, ownershipResult: OwnershipResult, environment: EnvironmentState}} params
+ * @returns {{decision: "SAFE_TO_DELETE"|"IN_USE"|"UNKNOWN", reason: string}}
+ */
+export function decideNeonBranchDeletion({ branchPrNumber, ownershipResult, environment }) {
+  if (ownershipResult.outcome === "api_unavailable" || ownershipResult.outcome === "api_denied" || ownershipResult.outcome === "malformed") {
+    return {
+      decision: BRANCH_DECISION.UNKNOWN,
+      reason: `The Test-slot ownership record could not be read reliably (${ownershipResult.outcome}) — refusing to guess whether PR #${branchPrNumber}'s Neon branch is still referenced.`,
+    };
+  }
+
+  const isVerifiedBaseline = environment.resolved && environment.commitRef === "HEAD";
+
+  if (ownershipResult.outcome === "not_found") {
+    if (isVerifiedBaseline) {
+      return { decision: BRANCH_DECISION.SAFE_TO_DELETE, reason: "No ownership record exists, and Test verifiably serves the baseline — no PR's Neon branch is referenced." };
+    }
+    return { decision: BRANCH_DECISION.UNKNOWN, reason: "No ownership record exists, and Test does not verifiably serve the baseline — cannot confirm which Neon branch, if any, is currently referenced." };
+  }
+
+  const ownership = ownershipResult.ownership ?? {};
+  const ownerPr = ownership.prNumber ?? null;
+  const ownerStatus = ownership.status ?? null;
+  const ownerSha = ownership.commitSha ?? null;
+
+  if (ownerPr === null) {
+    if (isVerifiedBaseline) {
+      return { decision: BRANCH_DECISION.SAFE_TO_DELETE, reason: "Ownership is explicitly released, and Test verifiably serves the baseline — no PR's Neon branch is referenced." };
+    }
+    return { decision: BRANCH_DECISION.UNKNOWN, reason: "Ownership is explicitly released, but Test does not verifiably serve the baseline — cannot confirm which Neon branch, if any, is currently referenced." };
+  }
+
+  const transitionFullyVerified = ownerStatus === "owned" && environment.resolved && !!ownerSha && ownerSha === environment.commitSha;
+  const isOwnBranch = String(ownerPr) === String(branchPrNumber);
+
+  if (isOwnBranch) {
+    if (transitionFullyVerified) {
+      return { decision: BRANCH_DECISION.IN_USE, reason: `PR #${branchPrNumber} verifiably still owns Test — its own Neon branch is actively in use.` };
+    }
+    return {
+      decision: BRANCH_DECISION.UNKNOWN,
+      reason: `PR #${branchPrNumber}'s own ownership record exists but is not in a fully verified "owned" state (status: ${ownerStatus ?? "unknown"}) — cannot confirm whether its Neon branch is still referenced.`,
+    };
+  }
+
+  // A DIFFERENT PR is recorded as the current owner. Only a FULLY completed, independently
+  // verified transition of that DIFFERENT PR proves the shared environment's database
+  // configuration actually moved away from branchPrNumber's own branch — "transitioning" (R868-13's
+  // own failure scenario) is written before that ever happens.
+  if (transitionFullyVerified) {
+    return {
+      decision: BRANCH_DECISION.SAFE_TO_DELETE,
+      reason: `PR #${ownerPr}'s ownership transition is fully verified complete — the shared environment no longer references PR #${branchPrNumber}'s Neon branch.`,
+    };
+  }
+  return {
+    decision: BRANCH_DECISION.UNKNOWN,
+    reason: `Test is recorded as owned by PR #${ownerPr} (status: ${ownerStatus ?? "unknown"}), but that transition is not fully verified complete — cannot confirm PR #${branchPrNumber}'s Neon branch is no longer referenced by the shared environment.`,
+  };
+}
+
+/**
+ * Round 6 (2026-12-03, R868-15) — true if the current ownership record names the SAME PR as
+ * `requested` but a DIFFERENT (or unconfirmable) acceptance attempt of that PR. A caller about to
+ * post to that PR's single authoritative status comment must check this FIRST: posting anything
+ * — even a "stale, superseded" notice — to that one shared comment when it is true would silently
+ * overwrite whatever a NEWER, currently valid run of the SAME PR had already reported there,
+ * which is a different and worse failure than the cross-PR case (STALE because a genuinely
+ * different PR owns the slot), where the requested PR's own comment has no newer status of its
+ * own to protect.
+ *
+ * @param {{requested: RequestedIdentity, ownershipResult: OwnershipResult}} params
+ * @returns {boolean}
+ */
+export function isSamePrDifferentAttempt({ requested, ownershipResult }) {
+  if (ownershipResult.outcome !== "found") return false;
+  const ownership = ownershipResult.ownership ?? {};
+  const ownerPr = ownership.prNumber ?? null;
+  if (ownerPr === null) return false;
+  if (String(ownerPr) !== String(requested.prNumber)) return false;
+
+  const requestSpecifiesAttempt = requested.workflowRunId !== undefined && requested.workflowRunId !== null;
+  if (!requestSpecifiesAttempt) return false;
+
+  const ownerRunId = ownership.workflowRunId ?? null;
+  if (ownerRunId === null) return true; // can't confirm it IS the same run — protect conservatively
+  if (String(ownerRunId) !== String(requested.workflowRunId)) return true;
+
+  const requestedAttemptGiven = requested.workflowRunAttempt !== undefined && requested.workflowRunAttempt !== null;
+  if (!requestedAttemptGiven) return false;
+  const ownerRunAttempt = ownership.workflowRunAttempt ?? null;
+  return String(ownerRunAttempt) !== String(requested.workflowRunAttempt);
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [, , requestedJson, ownershipResultJson, aliasInfoJson] = process.argv;
   if (!requestedJson || !ownershipResultJson || !aliasInfoJson) {
@@ -236,7 +372,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(1);
   }
   const { decision, reason } = decideRestoreBaseline({ requested, ownershipResult, environment });
+  const { decision: branchDecision, reason: branchReason } = decideNeonBranchDeletion({
+    branchPrNumber: requested.prNumber,
+    ownershipResult,
+    environment,
+  });
+  const sameProtectedPr = isSamePrDifferentAttempt({ requested, ownershipResult });
   console.log(decision);
+  console.log(branchDecision);
+  console.log(sameProtectedPr);
   console.error(reason);
+  console.error(branchReason);
   process.exit(EXIT_CODE[decision]);
 }

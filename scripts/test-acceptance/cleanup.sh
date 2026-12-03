@@ -26,6 +26,25 @@
 # recovery-decision.mjs already provide for manual recovery (R868-5/8/11) — this script is simply
 # another caller of that one ownership contract, not a separate, competing rule.
 #
+# Round 6 (2026-12-03, R868-13) correction: the paragraph above ("implied by any of PROCEED,
+# STALE, or NO_OP") was itself wrong for STALE specifically. STALE only means "a different PR or
+# attempt is RECORDED as the owner" — it does NOT prove the shared DATABASE_URL/DIRECT_URL env
+# vars have actually been repointed away from THIS PR's branch yet: deploy.sh's own two-phase
+# ordering writes "transitioning" BEFORE touching any shared Vercel/Neon resource, so a recorded
+# owner that is still "transitioning" could still be running against an environment whose env vars
+# this PR's own branch supplied a moment ago. Confirmed failure scenario: PR B records
+# "transitioning", then fails before ever changing the shared env vars/alias; PR A (the PREVIOUS,
+# genuinely still-referenced owner) closes; the OLD logic here saw "a different PR is recorded"
+# (STALE) and deleted PR A's branch anyway — exactly backwards, since nothing had actually moved
+# off of it. Fixed by treating "safe to restore the shared alias" (verify-recovery-ownership.sh's
+# own decision, line 1 of its output) and "safe to delete THIS PR's isolated Neon branch" (line 2,
+# recovery-decision.mjs's separate decideNeonBranchDeletion) as two independent questions — see
+# that function's own comment for exactly what evidence it does and does not trust. For the
+# PROCEED and NO_OP cases specifically, deletion safety is established directly from what THIS
+# script itself just did/observed (a just-completed, self-verified restore; or an
+# already-independently-confirmed baseline), not from the pre-restore snapshot in line 2, which
+# would otherwise describe a transient "this PR still owns it" state that is about to change.
+#
 # Required env: PR_NUMBER, NEON_API_KEY, NEON_PROJECT_ID, VERCEL_TOKEN, VERCEL_ORG_ID,
 #               VERCEL_PROJECT_ID, GH_TOKEN, GITHUB_REPOSITORY
 
@@ -49,24 +68,43 @@ echo "== Verifying whether PR #${PR_NUMBER} still owns the shared Test slot befo
 # R868-10's own required behaviour (a different PR owning it is enough to refuse, regardless of
 # which of that PR's own runs it was).
 set +e
-bash "$SCRIPT_DIR/verify-recovery-ownership.sh"
+DECISION_OUTPUT="$(bash "$SCRIPT_DIR/verify-recovery-ownership.sh")"
 DECISION_EXIT=$?
 set -e
+
+RESTORE_DECISION="$(echo "$DECISION_OUTPUT" | sed -n '1p')"
+BRANCH_DECISION_PRE="$(echo "$DECISION_OUTPUT" | sed -n '2p')"
 
 DELETE_BRANCH=false
 case "$DECISION_EXIT" in
   0)
     echo "== PR #${PR_NUMBER} verifiably owns the Test slot — restoring the baseline =="
     "$SCRIPT_DIR/restore-baseline-alias.sh"
+    # restore-baseline-alias.sh does not return successfully unless its OWN post-restore check
+    # (ALIAS_COMMIT_SHA_AFTER) confirms the alias — and, by construction, the env vars it always
+    # sets immediately beforehand — now serve the persistent baseline. That is direct, fresh
+    # evidence (not the stale pre-restore snapshot in BRANCH_DECISION_PRE) that no PR's branch,
+    # including this one's own, is referenced anymore.
     DELETE_BRANCH=true
     ;;
   3)
     echo "== Test slot already verifiably serves the baseline — no shared restoration needed =="
+    # NO_OP itself required decideRestoreBaseline to have already confirmed the alias verifiably
+    # serves the baseline right now — the same fresh evidence as above, just established by this
+    # same verify-recovery-ownership.sh call instead of a restore this script just performed.
     DELETE_BRANCH=true
     ;;
   2)
     echo "== Test slot is owned by a different PR or a different, newer acceptance attempt — leaving the shared alias, environment configuration, and ownership record untouched =="
-    DELETE_BRANCH=true
+    # R868-13: STALE alone does not prove THIS PR's branch is unreferenced (see this script's own
+    # header comment) — consult the independent branch-deletion decision instead of assuming.
+    if [ "$BRANCH_DECISION_PRE" = "SAFE_TO_DELETE" ]; then
+      echo "== PR #${PR_NUMBER}'s Neon branch is independently verified unreferenced by the shared Test environment =="
+      DELETE_BRANCH=true
+    else
+      echo "PR #${PR_NUMBER}'s Neon branch cannot be confirmed unreferenced by the shared Test environment (branch-deletion decision: ${BRANCH_DECISION_PRE}) — leaving it in place rather than risk deleting a branch the current owner's transition may not have fully moved off of yet." >&2
+      DELETE_BRANCH=false
+    fi
     ;;
   1)
     echo "PR #${PR_NUMBER}'s cleanup cannot safely determine Test-slot ownership — leaving the shared Test slot untouched. The isolated Neon branch will NOT be deleted either, since the shared environment might still reference it. Manual investigation required (see docs/development/browser-acceptance-testing.md)." >&2
