@@ -60,9 +60,24 @@ if [ -z "$BASELINE_URL" ]; then
   exit 1
 fi
 
+BASELINE_COMMIT_SHA="$(get_deployment_commit_sha "$BASELINE_URL")"
+
 echo "== Restoring test.matchboard.football -> ${BASELINE_URL} (main baseline) =="
 vercel alias set "$BASELINE_URL" test.matchboard.football \
   --token "$VERCEL_TOKEN" --scope "$VERCEL_ORG_ID"
+
+# Test Acceptance Recovery, Round 4 (2026-12-03, R868-8) — verify the alias ACTUALLY now serves
+# the baseline, rather than trusting `vercel alias set`'s own exit code alone: a successful CLI
+# exit proves the API call was accepted, not that the alias genuinely resolves to the intended
+# deployment afterward (eventual consistency, a stale cached read, etc.). Re-resolving what the
+# alias NOW serves and comparing it against the baseline deployment's own commit — independently
+# of the alias-set call's own reported success — is what "verify the actual Test state after
+# restoration" means in practice here.
+ALIAS_COMMIT_SHA_AFTER="$(get_deployment_commit_sha "test.matchboard.football")"
+if [ "$ALIAS_COMMIT_SHA_AFTER" != "$BASELINE_COMMIT_SHA" ]; then
+  echo "restore-baseline-alias.sh: test.matchboard.football was reassigned, but a post-restore check shows it now serves commit ${ALIAS_COMMIT_SHA_AFTER:-unknown}, not the expected baseline commit ${BASELINE_COMMIT_SHA:-unknown}. Refusing to report success." >&2
+  exit 1
+fi
 
 # Test Acceptance Recovery, Round 3 (2026-12-03, R868-5) — the Test slot is restored to the shared
 # baseline, so nobody legitimately owns it anymore; clear the ownership record unconditionally.

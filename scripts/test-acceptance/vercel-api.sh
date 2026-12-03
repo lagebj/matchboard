@@ -110,6 +110,21 @@ get_deployment_commit_sha() {
     | jq -r '.meta.githubCommitSha // empty'
 }
 
+# Test Acceptance Recovery, Round 4 (2026-12-03, R868-8) — like get_deployment_commit_sha above,
+# but also returns the recorded git ref: "HEAD" marks a baseline deploy
+# (deploy-test-baseline.sh's detached-SHA checkout), a real branch name marks a PR's own
+# acceptance deploy (the exact distinction resolve_test_baseline_deployment_url's own comment
+# documents at length). Lets recovery-decision.mjs tell "the alias already serves the verified
+# baseline" apart from "the alias serves some PR's deployment" even when the ownership record is
+# missing or malformed — a bare commit SHA alone can't make that distinction, since nothing about
+# a commit SHA says whether it was built as a baseline deploy or a PR deploy.
+get_deployment_meta() {
+  local deployment_url="${1#https://}"
+  deployment_url="${deployment_url#http://}"
+  vercel_api GET "/v13/deployments/${deployment_url}" \
+    | jq -c '{commitSha: (.meta.githubCommitSha // null), commitRef: (.meta.githubCommitRef // null)}'
+}
+
 # Upserts a `test`-Custom-Environment-scoped env var (sensitive type — these are always DB
 # connection strings carrying credentials). Environment-wide, not per-branch: Custom
 # Environments don't support the `gitBranch` env var scoping Preview deployments do (the REST

@@ -71,6 +71,18 @@ jobs:
     name: Deploy PR to Test slot
     if: github.event.action == 'labeled' && github.event.label.name == 'acceptance'
     runs-on: ubuntu-24.04
+    # Test Acceptance Recovery, Round 4 (2026-12-03, R868-7): this job's deploy.sh claims Test-slot
+    # ownership (acceptance-ownership.mjs, a GitHub Issue) immediately after aliasing — without
+    # `issues: write` here, that write always fails with 403, which deploy.sh's own R868-5 design
+    # then (correctly, as of this round) treats as fatal: a missing permission would make every
+    # real acceptance deploy fail. Job-level `permissions:` REPLACES the workflow-level block
+    # entirely for this job, not merge with it — `contents: read` and `pull-requests: write` are
+    # restated here so nothing this job already relied on (checkout; `gh pr comment`/`gh api`
+    # issue-comment calls inside post-status-comment.sh) is accidentally narrowed.
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     env:
       PR_NUMBER: ${{ github.event.pull_request.number }}
       # Test Acceptance Recovery (2026-12-03, Remediation D): renamed from GITHUB_SHA. That name
@@ -370,6 +382,17 @@ jobs:
     # ci-checks.yml's e2e job, visual-review-deploy.yml's own workflow-level declaration) are each
     # the ONLY concurrency declaration in their file, so they don't have this problem — this was
     # specific to declaring it twice, in the same file, for the same group.
+    #
+    # Test Acceptance Recovery, Round 4 (2026-12-03, R868-7): `issues: write` is required here too
+    # — this job both reads (verify-recovery-ownership.sh) and clears (restore-baseline-alias.sh)
+    # the Test-slot ownership record, the same GitHub Issue acceptance-deploy's own permissions
+    # comment above describes. Without it, the recovery job can never distinguish "nobody owns the
+    # slot" from "the ownership record is unreadable because this job lacks permission" — exactly
+    # the ambiguity R868-8's fail-closed decision logic depends on NOT existing.
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     env:
       PR_NUMBER: ${{ inputs.pr_number }}
       NEON_API_KEY: ${{ secrets.NEON_API_KEY }}

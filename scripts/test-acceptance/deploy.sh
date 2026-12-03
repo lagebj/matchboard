@@ -61,6 +61,40 @@ on_failure() {
 trap on_failure ERR
 trap on_failure TERM INT
 
+# Test Acceptance Recovery, Round 4 (2026-12-03, R868-7) — a successful deployment must not
+# silently proceed as if Test-slot ownership were established when the ownership write itself
+# failed (or wrote something other than what was intended). Compares the record this script
+# JUST wrote against a fresh read-back of it, field by field — not merely that `ownership-cli.mjs
+# set` exited 0, which proves the HTTP call succeeded but not that GitHub's own state now
+# reflects it. A mismatch (or a read-back that fails outright) is treated as a genuine failure of
+# THIS script, triggering the same on_failure restore-then-report path as any other failure here —
+# see the two call sites below for why this is no longer best-effort.
+verify_ownership_matches() {
+  local expected="$1" actual="$2"
+  jq -e --argjson expected "$expected" --argjson actual "$actual" -n \
+    '($expected.prNumber == $actual.prNumber) and ($expected.commitSha == $actual.commitSha) and ($expected.deploymentUrl == $actual.deploymentUrl) and ($expected.workflowRunId == $actual.workflowRunId) and ($expected.status == $actual.status)' \
+    >/dev/null
+}
+
+# Phase 1 of 2 (R868-7): claim a "transitioning" ownership record BEFORE mutating any shared
+# resource (Neon branch, env vars, alias) — the previous design only claimed ownership AFTER the
+# alias had already changed, leaving a window where Test genuinely serves a PR deployment with no
+# ownership record reflecting that at all. commitSha/deploymentUrl are still unknown at this point
+# (the deploy hasn't happened yet) — recovery-decision.mjs treats an incomplete record for the
+# requested PR as "unknown, refuse" (see its own comment), which is the correct, safe behaviour
+# for exactly this half-claimed state; only the later "owned" claim below is treated as actually
+# safe to restore over.
+TRANSITIONING_BODY="$(jq -nc \
+  --arg pr "$PR_NUMBER" --arg run "${GITHUB_RUN_ID:-}" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{prNumber: ($pr | tonumber), commitSha: null, deploymentUrl: null, workflowRunId: (if $run == "" then null else $run end), status: "transitioning", claimedAt: $now}')"
+echo "== Establishing Test-slot ownership (transitioning) before mutating the shared environment =="
+node "$SCRIPT_DIR/ownership-cli.mjs" set "$TRANSITIONING_BODY"
+TRANSITIONING_READBACK="$(node "$SCRIPT_DIR/ownership-cli.mjs" get)"
+if ! verify_ownership_matches "$TRANSITIONING_BODY" "$TRANSITIONING_READBACK"; then
+  echo "deploy.sh: could not reliably establish Test-slot ownership (write/read-back mismatch) before mutating the shared environment — refusing to proceed." >&2
+  on_failure
+fi
+
 NEON_PARENT_BRANCH="${NEON_PARENT_BRANCH:-test}"
 NEON_DATABASE_NAME="${NEON_DATABASE_NAME:-neondb}"
 BRANCH_NAME="pr-${PR_NUMBER}"
@@ -117,26 +151,30 @@ DEPLOYED_COMMIT_SHA="$(get_deployment_commit_sha "$DEPLOY_URL")"
 echo "== Aliasing test.matchboard.football -> this deployment =="
 vercel_ alias set "$DEPLOY_URL" test.matchboard.football
 
-# Test Acceptance Recovery, Round 3 (2026-12-03, R868-5) — claim ownership of the Test slot now
-# that it genuinely, verifiably serves this PR's commit. This is what lets a LATER, manually-
-# triggered recovery for some OLDER, dead attempt tell "am I still the one who should restore the
-# baseline?" apart from "has someone newer already taken over?" — concurrency alone only proves no
-# OTHER run is executing at this exact instant, not that a human-triggered recovery, acted on at
-# some arbitrary later time, still targets the attempt that currently owns the slot. See
-# acceptance-ownership.mjs's own comment for why this is a separate record from the Visual
-# Authority Gate's Test-slot lease, not a reuse of it.
-OWNERSHIP_BODY="$(jq -nc \
+# Phase 2 of 2 (R868-5, tightened by R868-7) — claim "owned" now that the Test slot genuinely,
+# verifiably serves this PR's commit, WITH the same write-then-read-back verification as Phase 1
+# above. This is what lets a LATER, manually-triggered recovery for some OLDER, dead attempt tell
+# "am I still the one who should restore the baseline?" apart from "has someone newer already
+# taken over?". See acceptance-ownership.mjs's own comment for why this is a separate record from
+# the Visual Authority Gate's Test-slot lease, not a reuse of it.
+#
+# Round 4 (R868-7) correction: this claim is NO LONGER best-effort. An unreadable or disagreeing
+# ownership record after this point would mean a deployment Test actually serves has no (or a
+# wrong) reliable ownership record — exactly the gap R868-8's fail-closed recovery logic depends
+# on never existing. A failure here now triggers on_failure (restore the baseline, report
+# FAILED_RESTORED/RESTORE_FAILED) rather than being silently swallowed; this PR's deploy does not
+# get to claim acceptance without verified ownership, even though the underlying Vercel deployment
+# and alias were themselves perfectly correct.
+OWNED_BODY="$(jq -nc \
   --arg pr "$PR_NUMBER" --arg sha "$DEPLOYED_COMMIT_SHA" --arg url "$DEPLOY_URL" \
   --arg run "${GITHUB_RUN_ID:-}" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{prNumber: ($pr | tonumber), commitSha: $sha, deploymentUrl: $url, workflowRunId: (if $run == "" then null else $run end), status: "owned", claimedAt: $now}')"
-# Best-effort: the deployment itself is already verified and aliased by this point, which is what
-# actually matters for THIS script's success/failure contract — a transient failure claiming
-# ownership must not retroactively fail an otherwise-successful, correctly-verified deploy (that
-# would trigger this script's own ERR trap, needlessly rolling back a genuinely good deployment).
-# A missed claim only makes a LATER manual recovery request for some OTHER, unrelated PR overly
-# cautious about touching this PR's slot, never destructive — see recovery-decision.mjs's Case
-# D handling, which always fails closed, never open, on a disagreement or an absent record.
-node "$SCRIPT_DIR/ownership-cli.mjs" set "$OWNERSHIP_BODY" || echo "deploy.sh: failed to claim the Test-slot ownership record (the verified deployment and alias above still succeeded)." >&2
+node "$SCRIPT_DIR/ownership-cli.mjs" set "$OWNED_BODY"
+OWNED_READBACK="$(node "$SCRIPT_DIR/ownership-cli.mjs" get)"
+if ! verify_ownership_matches "$OWNED_BODY" "$OWNED_READBACK"; then
+  echo "deploy.sh: Test-slot ownership could not be verified after establishing it (write/read-back mismatch) — the deployment and alias succeeded, but acceptance cannot be considered safe without verified ownership. Restoring the baseline." >&2
+  on_failure
+fi
 
 # Test Acceptance Recovery (2026-12-03, Remediation D): exported via GITHUB_ENV so the later
 # "functional acceptance passed" and failure/cancellation workflow steps (which run as separate

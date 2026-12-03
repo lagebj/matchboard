@@ -6,12 +6,15 @@
 //
 // Usage:
 //   node ownership-cli.mjs get              -> prints the current ownership record as one line of JSON
+//   node ownership-cli.mjs get-diagnostic   -> prints {outcome, ownership?} distinguishing WHY a
+//                                              trustworthy record couldn't be read (R868-8) —
+//                                              used by the manual-recovery decision path only
 //   node ownership-cli.mjs set '<json>'     -> replaces the ownership record wholesale
 //   node ownership-cli.mjs clear            -> resets to the empty/released record
 //
 // Required env: GH_TOKEN, GITHUB_REPOSITORY (owner/repo)
 
-import { getOwnership, setOwnership, clearOwnership } from "./acceptance-ownership.mjs";
+import { getOwnership, getOwnershipDiagnostic, setOwnership, clearOwnership } from "./acceptance-ownership.mjs";
 
 const token = requireEnv("GH_TOKEN");
 const [owner, repo] = requireEnv("GITHUB_REPOSITORY").split("/");
@@ -42,6 +45,10 @@ async function main() {
     console.log(JSON.stringify(await getOwnership(ctx)));
     return;
   }
+  if (command === "get-diagnostic") {
+    console.log(JSON.stringify(await getOwnershipDiagnostic(ctx)));
+    return;
+  }
   if (command === "set") {
     if (!arg) throw new Error("Usage: ownership-cli.mjs set '<json>'");
     await setOwnership(ctx, JSON.parse(arg));
@@ -51,7 +58,7 @@ async function main() {
     await clearOwnership(ctx);
     return;
   }
-  throw new Error(`Usage: ownership-cli.mjs <get|set '<json>'|clear>, got "${command}"`);
+  throw new Error(`Usage: ownership-cli.mjs <get|get-diagnostic|set '<json>'|clear>, got "${command}"`);
 }
 
 main().catch((err) => {

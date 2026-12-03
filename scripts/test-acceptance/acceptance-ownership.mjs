@@ -56,10 +56,28 @@ export function renderOwnershipBody(ownership) {
   ].join("\n");
 }
 
+// Test Acceptance Recovery, Round 4 (2026-12-03, R868-8) — a search-API failure used to be
+// silently collapsed into "no issue found yet," which could make setOwnership create a DUPLICATE
+// issue (a real latent bug: a transient search failure looked identical to "never created") and
+// made getOwnership indistinguishable from a genuinely unclaimed/released slot. Thrown as a typed
+// error instead, so each caller can decide how to handle "the API itself is unreliable" rather
+// than having that decision made for it implicitly.
+class OwnershipApiError extends Error {
+  constructor(kind, message) {
+    super(message);
+    this.kind = kind; // "denied" | "unavailable"
+  }
+}
+
 async function findOwnershipIssueNumber({ owner, repo, fetchImpl }) {
   const query = encodeURIComponent(`repo:${owner}/${repo} type:issue in:title "${OWNERSHIP_ISSUE_TITLE}"`);
   const response = await fetchImpl(`/search/issues?q=${query}`);
-  if (!response.ok) return null;
+  if (response.status === 401 || response.status === 403) {
+    throw new OwnershipApiError("denied", `GitHub search API denied access (${response.status})`);
+  }
+  if (!response.ok) {
+    throw new OwnershipApiError("unavailable", `GitHub search API returned ${response.status}`);
+  }
   const json = await response.json();
   const match = json.items?.find((i) => i.title === OWNERSHIP_ISSUE_TITLE);
   return match?.number ?? null;
@@ -76,14 +94,71 @@ async function createOwnershipIssue({ owner, repo, fetchImpl }, ownership) {
   return json.number;
 }
 
-/** @returns {Promise<typeof EMPTY_OWNERSHIP>} */
+/**
+ * Simple, collapsing read — used by deploy.sh's own write-then-read-back verification, where a
+ * collapsed "not found"-looking result can never spuriously MATCH a real expected record, so this
+ * simpler shape remains safe for that specific comparison. For any caller that must distinguish
+ * WHY a trustworthy record could not be read — the manual-recovery decision path, where that
+ * distinction is safety-critical — use getOwnershipDiagnostic below instead.
+ * @returns {Promise<typeof EMPTY_OWNERSHIP>}
+ */
 export async function getOwnership(ctx) {
-  const number = await findOwnershipIssueNumber(ctx);
+  let number;
+  try {
+    number = await findOwnershipIssueNumber(ctx);
+  } catch {
+    return { ...EMPTY_OWNERSHIP };
+  }
   if (number === null) return { ...EMPTY_OWNERSHIP };
   const response = await ctx.fetchImpl(`/repos/${ctx.owner}/${ctx.repo}/issues/${number}`);
   if (!response.ok) return { ...EMPTY_OWNERSHIP };
   const json = await response.json();
   return parseOwnershipBody(json.body);
+}
+
+// Test Acceptance Recovery, Round 4 (2026-12-03, R868-8) — distinguishes WHY a trustworthy
+// ownership record could not be read, rather than collapsing every failure mode into the same
+// released-looking EMPTY_OWNERSHIP shape getOwnership() above returns. Missing an ownership
+// record is NOT by itself proof that nobody owns the Test slot — the record might never have been
+// claimed (a pre-R868-5 deployment, or a deploy whose Phase 1 claim itself failed before R868-7's
+// permission fix), and interpreting "missing" as "released" let decideRecovery() restore the
+// baseline over a PR that was never tracked but still actively deployed. The manual-recovery
+// decision path uses this; deploy.sh's own simpler read-back verification intentionally does not
+// (see getOwnership's own comment for why that stays safe with the simpler shape).
+/**
+ * @returns {Promise<
+ *   | {outcome: "found", ownership: typeof EMPTY_OWNERSHIP}
+ *   | {outcome: "not_found" | "malformed" | "api_unavailable" | "api_denied"}
+ * >}
+ */
+export async function getOwnershipDiagnostic(ctx) {
+  let number;
+  try {
+    number = await findOwnershipIssueNumber(ctx);
+  } catch (err) {
+    return { outcome: err instanceof OwnershipApiError && err.kind === "denied" ? "api_denied" : "api_unavailable" };
+  }
+  if (number === null) return { outcome: "not_found" };
+
+  let response;
+  try {
+    response = await ctx.fetchImpl(`/repos/${ctx.owner}/${ctx.repo}/issues/${number}`);
+  } catch {
+    return { outcome: "api_unavailable" };
+  }
+  if (response.status === 401 || response.status === 403) return { outcome: "api_denied" };
+  if (!response.ok) return { outcome: "api_unavailable" };
+
+  const json = await response.json();
+  const match = typeof json.body === "string" ? json.body.match(/```json\n([\s\S]*?)\n```/) : null;
+  if (!match) return { outcome: "malformed" };
+  let parsed;
+  try {
+    parsed = JSON.parse(match[1]);
+  } catch {
+    return { outcome: "malformed" };
+  }
+  return { outcome: "found", ownership: { ...EMPTY_OWNERSHIP, ...parsed } };
 }
 
 /** Replaces the ownership record wholesale (full object, not a merge) — callers read-modify-write. */
