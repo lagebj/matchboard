@@ -323,6 +323,48 @@ by construction of the concurrency lock serializing whole job runs, can only mea
 functional acceptance genuinely passed), its status comment is updated to `ACCEPTED_SUPERSEDED` —
 its historical acceptance result is preserved, but it no longer claims to be the current occupant.
 
+**Failure during the transfer is mutation-phase-aware, not a single blanket restore.** `deploy.sh`
+tracks, in a small, explicit `MUTATION_PHASE` variable (exported so its failure trap's child
+process can read it), how far a run actually got before failing:
+`BEFORE_SHARED_MUTATION` → `TRANSITION_CLAIMED` → `PARTIAL_SHARED_MUTATION` →
+`DEPLOYMENT_ALIASED` → `OWNERSHIP_VERIFIED`. A failure in either of the first two phases has, by
+construction, never touched the shared alias or env vars at all — only the (separate, per-PR)
+ownership record is at risk of being left in a stray state — so the failure handler delegates to
+`reconcile-ownership-after-early-failure.sh` instead of running a full restore: it independently
+re-verifies, via Vercel's own deployment metadata for the alias (never a database connection
+string), that whatever `deploy.sh` captured as the genuinely previous owner (`PREVIOUS_OWNERSHIP_JSON`,
+read *before* the transitioning claim) still matches what Test actually serves, and only then
+writes that record back — reconciling this attempt's own stray claim without evicting a previous
+owner's still-valid deployment. If that verification cannot be made (no previous owner was
+captured, the previous owner's own record wasn't itself `"owned"`, or the alias no longer matches
+it), it reports an explicit, honest recovery-required condition rather than guessing — it never
+silently writes a `"released"` record over genuine uncertainty. A failure from
+`PARTIAL_SHARED_MUTATION` onward (the env vars and/or alias may already be mid-mutation, a
+genuinely broken hybrid state) still runs the full, verified restore-to-baseline path unchanged.
+
+### Safe deletion of a PR's isolated Neon branch
+
+Restoring the shared alias/env vars safely (the decision above) and deleting a *specific* PR's
+isolated Neon branch safely are two different questions, answered by two independent decisions —
+`cleanup.sh` consults both, never treating one as a proxy for the other. A `STALE` restore
+decision only establishes that a *different* PR or attempt is **recorded** as the current owner;
+it does not by itself prove that owner's own transition has reached the point of actually
+repointing `DATABASE_URL`/`DIRECT_URL` away from the branch under consideration — a `"transitioning"`
+record is written before any shared resource is touched, so the previous owner's branch can still
+be exactly what Test serves even while a different PR is recorded as about to take over.
+
+`recovery-decision.mjs`'s `decideNeonBranchDeletion` answers the narrower question directly: a
+branch is reported `SAFE_TO_DELETE` only when the current owner's own transition is **both**
+recorded as `"owned"` **and** independently confirmed against Vercel's own alias metadata (never
+inferred from the ownership record or the alias commit alone, and never from reading a database
+connection string, which would expose credentials). Anything short of that — a `"transitioning"`
+owner, a disagreement between the two evidence sources, an unreadable ownership record, or an
+unresolved alias — reports `IN_USE` or `UNKNOWN`, and `cleanup.sh` does not delete. A known,
+explicitly accepted limitation: this still relies on the structural invariant that every known
+code path in this repo changes the alias and the env vars together, never one without the other —
+there is no credential-free way to directly confirm the env vars' own current value, so a
+hypothetical future code path that broke that pairing would not be caught by this check.
+
 ### Normal PR-close cleanup and manual recovery (the shared decision)
 
 Both PR-close cleanup (`cleanup.sh`, triggered automatically by GitHub's `closed` event) and
@@ -354,10 +396,26 @@ The decision is one of four explicit outcomes, each with a distinct exit code
   "might still be referenced" means, so cleanup leaves the isolated branch in place and reports
   that manual investigation is required rather than guessing in either direction.
 
-`cleanup.sh` additionally verifies, independently of the decision above, that deleting its own
-isolated Neon branch is safe: that's implied by PROCEED (it just restored the slot itself),
-STALE (a different PR owns it, pointed at *their* branch, never this PR's — branches are named
-`pr-<number>`), and NO_OP (baseline needs no PR's branch at all); only UNKNOWN withholds deletion.
+`cleanup.sh` additionally consults the separate Neon-branch-deletion decision described above
+before deleting its own isolated branch — never inferring deletion safety from this restore
+decision alone (a `STALE` or `NO_OP` outcome here does not, by itself, authorize a deletion; see
+"Safe deletion of a PR's isolated Neon branch").
+
+### Attempt-scoped status reporting and stale recovery requests
+
+A PR has exactly one authoritative status comment, updated in place through its acceptance
+lifecycle — but a *recovery* request names a specific historical attempt (`workflow_run_id` +
+`workflow_run_attempt`), which is not necessarily the attempt that comment currently describes.
+Before touching that comment at all, the manual-recovery workflow job checks whether the recorded
+owner names the *same* PR but a *different* (or unconfirmable) attempt than the one requested —
+`recovery-decision.mjs`'s `isSamePrDifferentAttempt`. When it does (the requested attempt is
+stale because a newer run of the *same* PR has since taken over), the job never writes to the
+main comment at all — not even "stale, superseded," which would itself overwrite whatever that
+newer run had already correctly reported there. The stale outcome is instead recorded in the
+triggering workflow run's own job summary, a non-authoritative record scoped to that one
+recovery attempt. The main comment is only ever touched when the recovery request concerns the
+PR's own *current* attempt (the common case), or when a genuinely *different* PR owns the slot
+(in which case the requested PR's own comment has no newer, same-PR status to protect).
 
 ### Superseded acceptance results and status-reporting degradation
 
@@ -384,12 +442,22 @@ status-reporting success.
   catch-all step are both best-effort, not guarantees. The manually-triggered
   `acceptance-manual-recovery` job is the intended answer for an interruption severe enough that
   neither ran at all — but see the next point.
-- **Known, currently open gap (ARR-0057):** `deploy-test-baseline.sh` (triggered by a migration
-  landing on `main`) and `visual-review-deploy.yml`'s own restore paths can each still alias the
-  shared slot without going through `decideRestoreBaseline` at all — only the `test-slot`
-  concurrency group protects them, which (as this whole section explains) is not sufficient on
-  its own. Recorded as architectural residue, not fixed, pending an explicit project-owner
-  decision on the intended policy; see that ARR for the two live options.
+- **Known, currently open gap (ARR-0057) — the ownership contract above is not yet complete.**
+  `deploy-test-baseline.sh` (triggered by a migration landing on `main`) and
+  `visual-review-deploy.yml`'s own restore paths can each still alias the shared slot without
+  going through `decideRestoreBaseline`, `decideNeonBranchDeletion`, or any attempt-scoped
+  reporting check at all — only the `test-slot` concurrency group protects them, which (as this
+  whole section explains) is not sufficient on its own. This is not resolved by the mutation-phase
+  tracking, branch-deletion decision, or attempt-scoped reporting described above — those apply
+  only within `deploy.sh`/`cleanup.sh`/the manual-recovery job. Recorded as architectural residue,
+  not fixed, pending an explicit project-owner decision between its two live options (every caller
+  also proves authorization, or the existing override-on-migration/release policy is extended to
+  acceptance ownership deliberately); see that ARR for the full write-up. **Consequence for merge
+  readiness: a PR's accepted, currently-serving Test deployment can still be silently evicted by a
+  baseline redeploy or a Visual Authority release/failure path with no record of why — this is a
+  known, accepted limitation of the current acceptance pipeline, not a regression introduced by
+  any of the rounds that produced this document, and does not block merging work that stays
+  within `deploy.sh`/`cleanup.sh`/the manual-recovery job's own ownership contract.**
 - The two-organisation browser test (`e2e/org-slug-cookie-tabs.spec.ts`) and the exact-revision
   verification contract (`verify-revision.sh`, `get_deployment_meta`) are unrelated to the
   ownership model above and are not affected by it — see their own entries below.
