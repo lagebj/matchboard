@@ -2,7 +2,7 @@
 
 ## State
 
-Open
+Open — tracked for project-owner decision in [issue #871](https://github.com/lagebj/matchboard/issues/871).
 
 ## Identified
 
