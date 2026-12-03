@@ -93,8 +93,33 @@ source "$SCRIPT_DIR/vercel-api.sh"
 # it defaults there to the historically-correct "assume full mutation happened" behaviour, which
 # is always true by the time Playwright can even run (this script has, by then, already reached
 # OWNERSHIP_VERIFIED).
+#
+# Round 7 (2026-12-03, R868-16) — `export MUTATION_PHASE` alone only makes the variable visible to
+# THIS process's own children (handle-acceptance-failure.sh, invoked from on_failure() below) —
+# it is NOT visible to a LATER, SEPARATE GitHub Actions workflow step (each `run:` block is a new
+# shell; a step-local `export` never crosses that boundary). Confirmed failure scenario: PR A owns
+# Test; PR B's deploy fails at Phase 1, before any shared mutation; this script's own trap
+# correctly preserves PR A's deployment; but the DEPLOY STEP ITSELF still reports `failure` to
+# GitHub Actions (on_failure()'s own unconditional `exit 1`, below) — so the WORKFLOW's own later
+# catch-all step (test-acceptance.yml's "On any failure or cancellation...") ALSO runs, and without
+# cross-step visibility into MUTATION_PHASE, it fell back to its own default (historically
+# DEPLOYMENT_ALIASED) and ran a full, unnecessary, destructive restore — reversing the correct
+# preservation this script's own trap had just performed moments earlier.
+#
+# Fixed by writing MUTATION_PHASE to $GITHUB_ENV (not just `export`) at every transition point
+# below, in addition to the existing export (same-process trap calls still need that). $GITHUB_ENV
+# is a plain env var naming a file on disk — any process that inherits it, including this script's
+# own trap-invoked children, can append to it; GitHub Actions applies every accumulated entry to
+# every LATER step's own environment, with the LAST write for a given key winning. This makes the
+# phase survive both a graceful trap AND (short of a kill abrupt enough to skip even that) an
+# abrupt termination, since each transition is flushed to disk immediately, not buffered until
+# some final summary write.
+write_mutation_phase_to_github_env() {
+  echo "MUTATION_PHASE=${MUTATION_PHASE}" >> "$GITHUB_ENV"
+}
 MUTATION_PHASE="BEFORE_SHARED_MUTATION"
 export MUTATION_PHASE
+write_mutation_phase_to_github_env
 
 on_failure() {
   # Explicit `exit` at the end matters for the TERM/INT path specifically: a signal trap that
@@ -133,9 +158,78 @@ verify_ownership_matches() {
 # Round 6 (2026-12-03, R868-14): exported so handle-acceptance-failure.sh's new early-failure
 # path (reconcile-ownership-after-early-failure.sh) can tell what this run itself displaced
 # without re-reading it (that same record may already have been overwritten by this run's own
-# Phase 1 claim below by the time a failure handler runs).
-PREVIOUS_OWNERSHIP_JSON="$(node "$SCRIPT_DIR/ownership-cli.mjs" get)"
+# Phase 1 claim below by the time a failure handler runs). Round 7 (2026-12-03, R868-16): ALSO
+# written to $GITHUB_ENV (see write_mutation_phase_to_github_env's own comment above) so a LATER
+# workflow step's recovery attempt can use the SAME verified snapshot, not re-derive its own.
+#
+# Round 7 (2026-12-03, R868-17) — this USED to be a plain `node ownership-cli.mjs get`, which
+# calls acceptance-ownership.mjs's collapsing getOwnership(): ANY read failure (a transient
+# GitHub API error, a search-API denial, a malformed record) silently returns the SAME
+# EMPTY_OWNERSHIP shape a genuinely released slot would. Confirmed failure scenario: PR A owns
+# Test; GitHub fails to return A's record; getOwnership() returns EMPTY_OWNERSHIP; this script
+# captured that as "no previous owner" and proceeded; if THIS deploy then failed early, the
+# early-failure reconciliation trusted that snapshot and cleared ownership outright — losing the
+# ownership record for a PR (A) that was never actually unowned, Test still serving it the whole
+# time. A failed read must never be mistaken for a verified empty record.
+#
+# Fixed by establishing a TRUSTWORTHY precondition before claiming anything: reuses
+# verify-recovery-ownership.sh (the SAME ownership-diagnostic read plus independent alias-metadata
+# check cleanup.sh and manual recovery already rely on) with a PR-level-only request for this
+# PR's own number — not to ask "should I restore," but to classify the CURRENT state into exactly
+# the three outcomes that matter here, each one already a side effect of decideRestoreBaseline's
+# own existing logic (no new decision function needed):
+#   PROCEED (exit 0) — this exact PR's own record is already verified "owned" (a same-PR retry
+#     after an incomplete prior cleanup) — safe to capture and proceed; R868-12's own supersession
+#     check already no-ops for a same-PR previous record.
+#   STALE (exit 2) — a DIFFERENT PR verifiably owns the slot (the normal case when this PR starts
+#     a fresh deploy while another PR's accepted deployment is still current) — a trustworthy,
+#     "found" record naming a real owner; safe to capture.
+#   NO_OP (exit 3) — nobody owns the slot, independently verified against Test's own alias
+#     metadata (never merely "the ownership record happened to be empty") — safe to capture as a
+#     genuinely released/empty previous state.
+#   UNKNOWN (exit 1, or anything unexpected) — the read failed, is malformed, or disagrees with
+#     the observed environment. This deployment must not claim ownership or mutate ANY shared
+#     resource on top of an untrustworthy picture of what it would be displacing — refuses via
+#     on_failure before PREVIOUS_OWNERSHIP_JSON is ever set, which (see
+#     reconcile-ownership-after-early-failure.sh's own "no snapshot provided" branch) is already
+#     the correct, safe, non-destructive outcome for an unset snapshot.
+echo "== Verifying the existing Test-slot ownership record is trustworthy before claiming it =="
+# All of this script's own required env (PR_NUMBER, GH_TOKEN) plus GITHUB_REPOSITORY (a standard
+# GitHub Actions built-in) and the VERCEL_* vars already required above are already present in
+# this shell's own environment — verify-recovery-ownership.sh (a child process) inherits them
+# without needing to be told again.
+#
+# Deliberately an `if`, not `set +e ... set -e`: `trap on_failure ERR` fires on ANY failing
+# command subject to bash's own documented ERR-trap exemption list — being "part of the test
+# following the if" is on that list, but toggling `set +e`/`set -e` around the SAME command is
+# NOT (a real bug caught while writing this round's own tests: the trap fired here even with
+# `set +e` active, since the ERR trap's exemptions are evaluated independently of errexit's own
+# on/off state, not merely whenever errexit itself would not exit).
+if PRECONDITION_OUTPUT="$(bash "$SCRIPT_DIR/verify-recovery-ownership.sh")"; then
+  PRECONDITION_EXIT=0
+else
+  PRECONDITION_EXIT=$?
+fi
+PRECONDITION_DECISION="$(echo "$PRECONDITION_OUTPUT" | sed -n '1p')"
+
+case "$PRECONDITION_EXIT" in
+  0 | 2) # PROCEED or STALE: a trustworthy "found" record exists (this PR's own, or a different PR's).
+    PREVIOUS_OWNERSHIP_JSON="$(node "$SCRIPT_DIR/ownership-cli.mjs" get-diagnostic | jq -c '.ownership // empty')"
+    if [ -z "$PREVIOUS_OWNERSHIP_JSON" ] || [ "$PREVIOUS_OWNERSHIP_JSON" = "null" ]; then
+      echo "deploy.sh: the ownership precondition reported ${PRECONDITION_DECISION} (a found record), but re-reading it for capture came back empty — treating as untrustworthy rather than guessing." >&2
+      on_failure
+    fi
+    ;;
+  3) # NO_OP: independently verified nobody owns the slot.
+    PREVIOUS_OWNERSHIP_JSON='{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"workflowRunAttempt":null,"status":"released","claimedAt":null}'
+    ;;
+  *) # UNKNOWN (1) or anything unrecognized — refuse before claiming or mutating anything.
+    echo "deploy.sh: the existing Test-slot ownership record could not be verified as trustworthy (precondition decision: ${PRECONDITION_DECISION:-UNKNOWN}, exit ${PRECONDITION_EXIT}) — refusing to claim ownership or mutate any shared resource." >&2
+    on_failure
+    ;;
+esac
 export PREVIOUS_OWNERSHIP_JSON
+echo "PREVIOUS_OWNERSHIP_JSON=${PREVIOUS_OWNERSHIP_JSON}" >> "$GITHUB_ENV"
 
 # Phase 1 of 2 (R868-7): claim a "transitioning" ownership record BEFORE mutating any shared
 # resource (Neon branch, env vars, alias) — the previous design only claimed ownership AFTER the
@@ -157,6 +251,7 @@ if ! verify_ownership_matches "$TRANSITIONING_BODY" "$TRANSITIONING_READBACK"; t
 fi
 MUTATION_PHASE="TRANSITION_CLAIMED"
 export MUTATION_PHASE
+write_mutation_phase_to_github_env
 
 NEON_PARENT_BRANCH="${NEON_PARENT_BRANCH:-test}"
 NEON_DATABASE_NAME="${NEON_DATABASE_NAME:-neondb}"
@@ -189,6 +284,7 @@ echo "== Pointing the test Custom Environment at ${BRANCH_NAME} =="
 # full, verified restore path, never the lightweight early-failure reconciliation.
 MUTATION_PHASE="PARTIAL_SHARED_MUTATION"
 export MUTATION_PHASE
+write_mutation_phase_to_github_env
 # Environment-wide, not per-branch (Custom Environments don't support git-branch-scoped env
 # vars — see vercel-api.sh's upsert_test_env_var comment) — safe only because the shared Test
 # slot is itself serialized one-PR-at-a-time, and restore-baseline-alias.sh always restores the
@@ -222,6 +318,7 @@ echo "== Aliasing test.matchboard.football -> this deployment =="
 vercel_ alias set "$DEPLOY_URL" test.matchboard.football
 MUTATION_PHASE="DEPLOYMENT_ALIASED"
 export MUTATION_PHASE
+write_mutation_phase_to_github_env
 
 # Phase 2 of 2 (R868-5, tightened by R868-7) — claim "owned" now that the Test slot genuinely,
 # verifiably serves this PR's commit, WITH the same write-then-read-back verification as Phase 1
@@ -250,6 +347,7 @@ if ! verify_ownership_matches "$OWNED_BODY" "$OWNED_READBACK"; then
 fi
 MUTATION_PHASE="OWNERSHIP_VERIFIED"
 export MUTATION_PHASE
+write_mutation_phase_to_github_env
 
 # Test Acceptance Recovery, Round 5 (2026-12-03, R868-12) — this PR's ownership transfer is now
 # VERIFIED (the read-back above matched), so if a DIFFERENT PR genuinely owned the slot a moment

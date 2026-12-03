@@ -16,8 +16,18 @@
 #
 # Usage: post-status-comment.sh <STATE> [DETAIL]
 #   STATE  DEPLOYED_PENDING_ACCEPTANCE | ACCEPTED_ON_TEST | ACCEPTED_SUPERSEDED | FAILED_RESTORED |
-#          RESTORE_FAILED | RECOVERY_REQUIRED | RECOVERY_STALE_SUPERSEDED | RECOVERY_UNKNOWN_STATE
+#          FAILED_PREVIOUS_OWNER_PRESERVED | FAILED_ALREADY_BASELINE | RESTORE_FAILED |
+#          RECOVERY_REQUIRED | RECOVERY_STALE_SUPERSEDED | RECOVERY_UNKNOWN_STATE
 #   DETAIL optional extra line of context (e.g. the specific restore failure)
+#
+# Round 7 (2026-12-03, R868-18) — FAILED_RESTORED means Test was ACTUALLY restored to the main
+# baseline (a real alias/env-var mutation occurred). FAILED_PREVIOUS_OWNER_PRESERVED and
+# FAILED_ALREADY_BASELINE both mean the opposite: no shared mutation occurred at all, because
+# either a previous owner's deployment was independently verified still intact, or Test already
+# verifiably served the baseline before this attempt started. Conflating these with
+# FAILED_RESTORED previously made an accurate "nothing was touched" outcome falsely claim an
+# action that never happened — see reconcile-ownership-after-early-failure.sh's own comment for
+# the full incident.
 #
 # Required env: PR_NUMBER, GH_TOKEN, GITHUB_REPOSITORY (all three are either job-level env already
 # set by test-acceptance.yml, or — GITHUB_REPOSITORY — a standard GitHub Actions built-in).
@@ -71,6 +81,14 @@ case "$STATE" in
   FAILED_RESTORED)
     TITLE="🔴 Acceptance failed — Test slot restored to the main baseline"
     BODY="Functional acceptance did not pass (or the run was cancelled). \`test.matchboard.football\` has been restored to the \`main\` baseline — it no longer serves this PR."
+    ;;
+  FAILED_PREVIOUS_OWNER_PRESERVED)
+    TITLE="🟢 Acceptance failed — no shared resource was touched, so nothing needed restoring"
+    BODY="This PR's own acceptance attempt failed. No shared Vercel/Neon resource (\`test.matchboard.football\`'s alias, or its \`DATABASE_URL\`/\`DIRECT_URL\` env vars) was ever mutated by this attempt — either because the failure happened before any such mutation was attempted, or because whatever this attempt may have displaced was independently re-verified and reconciled. \`test.matchboard.football\` still serves exactly what it served before this attempt started. **This is not a restoration — nothing needed restoring.**"
+    ;;
+  FAILED_ALREADY_BASELINE)
+    TITLE="🟢 Acceptance failed — Test already served the main baseline; no restoration was necessary"
+    BODY="This PR's own acceptance attempt failed. \`test.matchboard.football\` already verifiably served the \`main\` baseline before this attempt started, and no shared Vercel/Neon resource was mutated by it — so no restoration was necessary, and none was performed."
     ;;
   RESTORE_FAILED)
     TITLE="🚨 Acceptance failed AND restoring the Test slot also failed — manual intervention required"
