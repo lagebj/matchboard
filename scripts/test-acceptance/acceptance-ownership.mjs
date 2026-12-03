@@ -24,11 +24,20 @@
 
 const OWNERSHIP_ISSUE_TITLE = "Test Acceptance: shared Test-slot ownership record (automated — do not close)";
 
+// Test Acceptance Recovery, Round 5 (2026-12-03, R868-11) — workflowRunAttempt added alongside
+// the pre-existing workflowRunId. A PR number and commit SHA alone cannot distinguish two separate
+// acceptance attempts for the SAME PR and commit (an interrupted run, re-labeled and re-run) —
+// workflowRunId distinguishes separate `pull_request` events (a re-label creates a new run), and
+// workflowRunAttempt additionally distinguishes a manually re-run ATTEMPT of the same run_id
+// (GitHub's "re-run failed jobs"). Together with prNumber and commitSha, this is the full
+// attempt-identity tuple scripts/test-acceptance/recovery-decision.mjs's shared decision layer
+// compares — see that file's own comment for the exact rule.
 export const EMPTY_OWNERSHIP = {
   prNumber: null,
   commitSha: null,
   deploymentUrl: null,
   workflowRunId: null,
+  workflowRunAttempt: null,
   status: "released",
   claimedAt: null,
 };

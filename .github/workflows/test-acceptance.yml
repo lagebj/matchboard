@@ -37,6 +37,22 @@ on:
         description: "PR number whose status comment should be updated once the Test slot is restored (required so the comment reflects reality, not a guess)."
         required: true
         type: number
+      # Test Acceptance Recovery, Round 5 (2026-12-03, R868-11): a bare PR number cannot
+      # distinguish two separate acceptance attempts for the SAME PR (an interrupted run,
+      # re-labeled and re-run to a later success) — both required_check_runs share the PR number
+      # AND, if re-run against the identical commit, the commit SHA too. The run ID (and, for a
+      # manually re-run job, the run attempt) is the only identity that actually disambiguates
+      # which specific interrupted attempt this recovery request means to act on. Resolved from
+      # the authoritative ownership record by the decision layer, not manually typed deployment
+      # metadata the maintainer would otherwise have to copy without any way to verify it.
+      workflow_run_id:
+        description: "The run ID of the SPECIFIC interrupted acceptance-deploy run to recover (find it on that run's own Actions page). Required so this request can only affect the exact attempt it names, never a newer run of the same PR that happens to share its PR number."
+        required: true
+        type: number
+      workflow_run_attempt:
+        description: "Optional: the specific run ATTEMPT number, only if the run above was itself manually re-run (GitHub's \"Re-run failed jobs\"). Leave blank for an ordinary, never-re-run run."
+        required: false
+        type: number
 
 # Only one feature candidate may occupy the shared Test slot at a time (PROGRAMME.md §8).
 # cancel-in-progress: false is deliberate — a run already in flight (deploy or cleanup) must
@@ -395,6 +411,11 @@ jobs:
       issues: write
     env:
       PR_NUMBER: ${{ inputs.pr_number }}
+      # Test Acceptance Recovery, Round 5 (2026-12-03, R868-11): threaded through to
+      # verify-recovery-ownership.sh, which only requires an exact-attempt match when these are
+      # non-empty — see that script's own comment.
+      WORKFLOW_RUN_ID: ${{ inputs.workflow_run_id }}
+      WORKFLOW_RUN_ATTEMPT: ${{ inputs.workflow_run_attempt }}
       NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
       NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -439,7 +460,7 @@ jobs:
           set +e
           bash scripts/test-acceptance/verify-recovery-ownership.sh
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
-      - name: Report a stale/superseded recovery request — a newer PR owns the slot, nothing was touched
+      - name: Report a stale/superseded recovery request — a different PR or newer attempt owns the slot, nothing was touched
         if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '2'
         run: bash scripts/test-acceptance/post-status-comment.sh RECOVERY_STALE_SUPERSEDED
       - name: Report that ownership could not be established — nothing was touched, manual investigation required
@@ -447,6 +468,17 @@ jobs:
         run: |
           bash scripts/test-acceptance/post-status-comment.sh RECOVERY_UNKNOWN_STATE
           exit 1
+      # Test Acceptance Recovery, Round 5 (2026-12-03, R868-10/11): NO_OP (exit 3) means Test
+      # already verifiably serves the baseline — restore-baseline-alias.sh is still safe to call
+      # again (idempotent), but calling it is unnecessary shared-environment mutation the Round 5
+      # brief explicitly asks this job to avoid; reported with the same FAILED_RESTORED state
+      # (the end result — Test correctly serving the baseline — is identical) but a distinct detail
+      # rather than claiming something was actively restored when nothing needed to be.
+      - name: Confirm Test slot already serves the baseline — no restoration needed
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '3'
+        run: |
+          bash scripts/test-acceptance/post-status-comment.sh FAILED_RESTORED \
+            "Test already verifiably served the main baseline — no shared mutation was necessary."
       - name: Restore Test slot to main baseline
         if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '0'
         run: |

@@ -15,8 +15,8 @@
 # distinction explicit and never let a stale "serves this PR" claim survive a restore.
 #
 # Usage: post-status-comment.sh <STATE> [DETAIL]
-#   STATE  DEPLOYED_PENDING_ACCEPTANCE | ACCEPTED_ON_TEST | FAILED_RESTORED | RESTORE_FAILED |
-#          RECOVERY_REQUIRED | RECOVERY_STALE_SUPERSEDED | RECOVERY_UNKNOWN_STATE
+#   STATE  DEPLOYED_PENDING_ACCEPTANCE | ACCEPTED_ON_TEST | ACCEPTED_SUPERSEDED | FAILED_RESTORED |
+#          RESTORE_FAILED | RECOVERY_REQUIRED | RECOVERY_STALE_SUPERSEDED | RECOVERY_UNKNOWN_STATE
 #   DETAIL optional extra line of context (e.g. the specific restore failure)
 #
 # Required env: PR_NUMBER, GH_TOKEN, GITHUB_REPOSITORY (all three are either job-level env already
@@ -63,6 +63,10 @@ case "$STATE" in
   ACCEPTED_ON_TEST)
     TITLE="✅ Accepted on Test"
     BODY="All required functional acceptance checks passed, and \`test.matchboard.football\` still points at this commit's deployment, verified against Vercel's own deployment metadata (not merely the commit an earlier event asserted)."
+    ;;
+  ACCEPTED_SUPERSEDED)
+    TITLE="↪️ Accepted, now superseded — no longer the current Test-slot occupant"
+    BODY="This PR's deployment previously passed all required functional acceptance checks — that historical result remains true and is not erased here. A newer PR's accepted deployment has since taken ownership of the shared Test slot, so \`test.matchboard.football\` no longer serves this PR's commit. Re-apply the \`acceptance\` label to request acceptance again for a current commit."
     ;;
   FAILED_RESTORED)
     TITLE="🔴 Acceptance failed — Test slot restored to the main baseline"

@@ -1,29 +1,38 @@
 #!/usr/bin/env bash
-# Test Acceptance Recovery, Round 3/4 (2026-12-03, R868-5/R868-8) — verifies a manually-triggered
-# recovery request still owns (or the Test slot is verifiably at the baseline) before anything is
-# restored. Concurrency alone (the `test-slot` group) only proves no OTHER run is executing AT THE
-# SAME INSTANT — it does not prove a recovery request, queued behind an interruption and acted on
-# by a human at some later point, still targets the attempt that actually owns the slot BY THEN. A
-# newer PR may have deployed, been accepted, and still legitimately own the slot by the time an
-# old recovery request for a long-dead attempt finally runs.
+# Test Acceptance Recovery, Rounds 3-5 (2026-12-03, R868-5/8/10/11) — the shared verification
+# entry point for EVERY operation that might restore the shared Test slot to the baseline:
+# PR-close cleanup (cleanup.sh, R868-10) and manual recovery (the acceptance-manual-recovery
+# workflow job, R868-11). Both callers run this exact script rather than each encoding their own
+# ownership rule — see recovery-decision.mjs's own comment for the full architectural rationale.
 #
-# Pure I/O glue: gathers the two real inputs — a RICH ownership-read result that distinguishes WHY
-# a trustworthy record could not be read (get-diagnostic, not plain get — R868-8), and Vercel's
-# own recorded commit SHA + git ref for whatever test.matchboard.football currently aliases to
-# (get_deployment_meta, not just get_deployment_commit_sha — the ref is what lets a VERIFIED
-# baseline be told apart from "some PR's deployment" even with no ownership record at all) — and
-# hands both to the pure decision function in recovery-decision.mjs (see that file's own comment,
-# and __tests__/recovery-decision.test.ts for its direct unit coverage).
+# Concurrency alone (the `test-slot` group) only proves no OTHER run is executing AT THE SAME
+# INSTANT — it does not prove the calling operation, acted on at some later point (a human
+# triggering recovery, or GitHub's own `closed` event firing for a PR that's no longer the current
+# owner), still targets the attempt that actually owns the slot BY THEN.
+#
+# Pure I/O glue: gathers the real inputs — a RICH ownership-read result that distinguishes WHY a
+# trustworthy record could not be read (get-diagnostic, not plain get), Vercel's own recorded
+# commit SHA + git ref for whatever test.matchboard.football currently aliases to
+# (get_deployment_meta), and the caller's own requested identity — and hands all three to the pure
+# decision function in recovery-decision.mjs.
 #
 # Usage: verify-recovery-ownership.sh
-# Required env: PR_NUMBER (the recovery request's target), GH_TOKEN, GITHUB_REPOSITORY,
-#               VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID
-# Exit codes (deliberately distinct, matching recovery-decision.mjs):
-#   0 - safe to proceed (this request's PR still owns the slot, or the slot is verifiably at the
-#       baseline)
-#   1 - unknown/uncertain state — manual investigation required, do not proceed
-#   2 - a DIFFERENT, newer PR currently owns the slot — this request is stale/superseded, do not
-#       proceed, but this is not itself an error requiring investigation
+# Required env: PR_NUMBER, GH_TOKEN, GITHUB_REPOSITORY, VERCEL_TOKEN, VERCEL_ORG_ID,
+#               VERCEL_PROJECT_ID
+# Optional env: WORKFLOW_RUN_ID, WORKFLOW_RUN_ATTEMPT — when BOTH are left unset (PR-close
+#   cleanup, R868-10: the `closed` event is PR-scoped, not attempt-scoped, so only the PR number
+#   is ever known), the decision only requires the PR number to match. When WORKFLOW_RUN_ID is
+#   set (manual recovery, R868-11), the decision ALSO requires the recorded owner's own run
+#   identity to match the exact requested attempt — same PR, a different run is still refused.
+# Exit codes (deliberately distinct, matching recovery-decision.mjs's DECISION enum):
+#   0 - PROCEED  — safe to actually restore the baseline.
+#   1 - UNKNOWN  — uncertain state, manual investigation required — never proceed, never delete a
+#                  Neon branch that might still be referenced.
+#   2 - STALE    — a different PR, or a different attempt of the same PR, owns the slot — never
+#                  proceed, but this is not itself an error requiring investigation.
+#   3 - NO_OP    — Test already verifiably serves the baseline — nothing needs to change; the
+#                  caller should skip the restore call entirely, not treat this as authorization
+#                  to mutate anything.
 
 set -uo pipefail
 
@@ -37,7 +46,7 @@ source "$SCRIPT_DIR/vercel-api.sh"
 
 OWNERSHIP_RESULT_JSON="$(node "$SCRIPT_DIR/ownership-cli.mjs" get-diagnostic)" || {
   echo "verify-recovery-ownership.sh: could not even determine WHY the Test-slot ownership record is unreadable — treating as unknown/uncertain. Manual investigation required." >&2
-  echo "unknown"
+  echo "UNKNOWN"
   exit 1
 }
 if [ -z "$OWNERSHIP_RESULT_JSON" ]; then
@@ -47,7 +56,8 @@ fi
 # get_deployment_meta's REST endpoint also accepts a bare alias hostname as idOrUrl, not only a
 # deployment URL/id — so this resolves "whatever test.matchboard.football currently points to"
 # with the same underlying call deploy.sh already uses for its own R868-3 verification, no new
-# Vercel API surface needed.
+# Vercel API surface needed. Best-effort: a transient failure here must not itself block a
+# legitimate restore (handled below by only using it when it successfully resolved).
 ALIAS_META_JSON="$(get_deployment_meta "test.matchboard.football" 2>/dev/null || true)"
 if [ -n "$ALIAS_META_JSON" ]; then
   ALIAS_INFO_JSON="$(echo "$ALIAS_META_JSON" | jq -c '{commitSha: .commitSha, commitRef: .commitRef, resolved: true}')"
@@ -55,4 +65,8 @@ else
   ALIAS_INFO_JSON='{"commitSha":null,"commitRef":null,"resolved":false}'
 fi
 
-node "$SCRIPT_DIR/recovery-decision.mjs" "$PR_NUMBER" "$OWNERSHIP_RESULT_JSON" "$ALIAS_INFO_JSON"
+REQUESTED_JSON="$(jq -nc \
+  --arg pr "$PR_NUMBER" --arg run "${WORKFLOW_RUN_ID:-}" --arg attempt "${WORKFLOW_RUN_ATTEMPT:-}" \
+  '{prNumber: $pr, workflowRunId: (if $run == "" then null else $run end), workflowRunAttempt: (if $attempt == "" then null else $attempt end)}')"
+
+node "$SCRIPT_DIR/recovery-decision.mjs" "$REQUESTED_JSON" "$OWNERSHIP_RESULT_JSON" "$ALIAS_INFO_JSON"

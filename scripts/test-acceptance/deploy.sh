@@ -72,9 +72,18 @@ trap on_failure TERM INT
 verify_ownership_matches() {
   local expected="$1" actual="$2"
   jq -e --argjson expected "$expected" --argjson actual "$actual" -n \
-    '($expected.prNumber == $actual.prNumber) and ($expected.commitSha == $actual.commitSha) and ($expected.deploymentUrl == $actual.deploymentUrl) and ($expected.workflowRunId == $actual.workflowRunId) and ($expected.status == $actual.status)' \
+    '($expected.prNumber == $actual.prNumber) and ($expected.commitSha == $actual.commitSha) and ($expected.deploymentUrl == $actual.deploymentUrl) and ($expected.workflowRunId == $actual.workflowRunId) and ($expected.workflowRunAttempt == $actual.workflowRunAttempt) and ($expected.status == $actual.status)' \
     >/dev/null
 }
+
+# Test Acceptance Recovery, Round 5 (2026-12-03, R868-12) — captured BEFORE the Phase 1 claim
+# below overwrites it, so the superseded-PR notice later in this script (if any) can show THAT
+# PR's own real commit/deployment facts. Capturing it any later (even between Phase 1 and Phase
+# 2) would read back THIS deploy's own "transitioning" claim instead — a real bug caught in this
+# round's own test suite. Safe to read now and trust for the rest of this run: nothing else can
+# be mutating this record concurrently (the test-slot concurrency lock serializes whole job
+# runs), so whoever owned it a moment ago is still exactly who owned it when this deploy started.
+PREVIOUS_OWNERSHIP_JSON="$(node "$SCRIPT_DIR/ownership-cli.mjs" get)"
 
 # Phase 1 of 2 (R868-7): claim a "transitioning" ownership record BEFORE mutating any shared
 # resource (Neon branch, env vars, alias) — the previous design only claimed ownership AFTER the
@@ -85,8 +94,8 @@ verify_ownership_matches() {
 # for exactly this half-claimed state; only the later "owned" claim below is treated as actually
 # safe to restore over.
 TRANSITIONING_BODY="$(jq -nc \
-  --arg pr "$PR_NUMBER" --arg run "${GITHUB_RUN_ID:-}" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{prNumber: ($pr | tonumber), commitSha: null, deploymentUrl: null, workflowRunId: (if $run == "" then null else $run end), status: "transitioning", claimedAt: $now}')"
+  --arg pr "$PR_NUMBER" --arg run "${GITHUB_RUN_ID:-}" --arg attempt "${GITHUB_RUN_ATTEMPT:-}" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{prNumber: ($pr | tonumber), commitSha: null, deploymentUrl: null, workflowRunId: (if $run == "" then null else $run end), workflowRunAttempt: (if $attempt == "" then null else $attempt end), status: "transitioning", claimedAt: $now}')"
 echo "== Establishing Test-slot ownership (transitioning) before mutating the shared environment =="
 node "$SCRIPT_DIR/ownership-cli.mjs" set "$TRANSITIONING_BODY"
 TRANSITIONING_READBACK="$(node "$SCRIPT_DIR/ownership-cli.mjs" get)"
@@ -165,15 +174,47 @@ vercel_ alias set "$DEPLOY_URL" test.matchboard.football
 # FAILED_RESTORED/RESTORE_FAILED) rather than being silently swallowed; this PR's deploy does not
 # get to claim acceptance without verified ownership, even though the underlying Vercel deployment
 # and alias were themselves perfectly correct.
+#
 OWNED_BODY="$(jq -nc \
   --arg pr "$PR_NUMBER" --arg sha "$DEPLOYED_COMMIT_SHA" --arg url "$DEPLOY_URL" \
-  --arg run "${GITHUB_RUN_ID:-}" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{prNumber: ($pr | tonumber), commitSha: $sha, deploymentUrl: $url, workflowRunId: (if $run == "" then null else $run end), status: "owned", claimedAt: $now}')"
+  --arg run "${GITHUB_RUN_ID:-}" --arg attempt "${GITHUB_RUN_ATTEMPT:-}" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{prNumber: ($pr | tonumber), commitSha: $sha, deploymentUrl: $url, workflowRunId: (if $run == "" then null else $run end), workflowRunAttempt: (if $attempt == "" then null else $attempt end), status: "owned", claimedAt: $now}')"
 node "$SCRIPT_DIR/ownership-cli.mjs" set "$OWNED_BODY"
 OWNED_READBACK="$(node "$SCRIPT_DIR/ownership-cli.mjs" get)"
 if ! verify_ownership_matches "$OWNED_BODY" "$OWNED_READBACK"; then
   echo "deploy.sh: Test-slot ownership could not be verified after establishing it (write/read-back mismatch) — the deployment and alias succeeded, but acceptance cannot be considered safe without verified ownership. Restoring the baseline." >&2
   on_failure
+fi
+
+# Test Acceptance Recovery, Round 5 (2026-12-03, R868-12) — this PR's ownership transfer is now
+# VERIFIED (the read-back above matched), so if a DIFFERENT PR genuinely owned the slot a moment
+# ago, mark that PR's own status comment as superseded rather than leaving its old
+# ACCEPTED_ON_TEST claim to silently contradict this one. "status": "owned" in
+# PREVIOUS_OWNERSHIP_JSON is the load-bearing condition here, not merely a different prNumber
+# being present: by construction of the test-slot concurrency lock (one whole job run at a time),
+# the ONLY way a PREVIOUS owner's record can still say "owned" at this exact point is if that PR's
+# own functional acceptance had already passed before its job released the lock — any failure
+# path (deploy.sh's own trap, or the workflow's later catch-all) always clears ownership first.
+# A merely "transitioning" or already-"released" previous record means no PR genuinely held a
+# confirmed, accepted deployment to supersede — nothing to report in either case.
+PREVIOUS_OWNER_PR="$(echo "$PREVIOUS_OWNERSHIP_JSON" | jq -r '.prNumber // empty')"
+PREVIOUS_OWNER_STATUS="$(echo "$PREVIOUS_OWNERSHIP_JSON" | jq -r '.status // empty')"
+if [ -n "$PREVIOUS_OWNER_PR" ] && [ "$PREVIOUS_OWNER_PR" != "$PR_NUMBER" ] && [ "$PREVIOUS_OWNER_STATUS" = "owned" ]; then
+  echo "== PR #${PREVIOUS_OWNER_PR}'s accepted deployment is being superseded by this one — updating its status =="
+  PREVIOUS_OWNER_SHA="$(echo "$PREVIOUS_OWNERSHIP_JSON" | jq -r '.commitSha // empty')"
+  PREVIOUS_OWNER_URL="$(echo "$PREVIOUS_OWNERSHIP_JSON" | jq -r '.deploymentUrl // empty')"
+  PREVIOUS_OWNER_RUN="$(echo "$PREVIOUS_OWNERSHIP_JSON" | jq -r '.workflowRunId // empty')"
+  # Best-effort, like every other status-comment call (post-status-comment.sh's own contract never
+  # fails its caller) — a reporting failure here must not fail THIS PR's own otherwise-successful
+  # deploy, and must not be retried in a loop against a possibly-unavailable GitHub API.
+  PR_NUMBER="$PREVIOUS_OWNER_PR" \
+    PR_HEAD_SHA="$PREVIOUS_OWNER_SHA" \
+    DEPLOY_VERIFIED_COMMIT_SHA="$PREVIOUS_OWNER_SHA" \
+    DEPLOY_URL="$PREVIOUS_OWNER_URL" \
+    GITHUB_RUN_ID="$PREVIOUS_OWNER_RUN" \
+    NEON_BRANCH_NAME="pr-${PREVIOUS_OWNER_PR}" \
+    "$SCRIPT_DIR/post-status-comment.sh" ACCEPTED_SUPERSEDED \
+    "Superseded by PR #${PR_NUMBER} (commit ${DEPLOYED_COMMIT_SHA}), which now occupies the shared Test slot."
 fi
 
 # Test Acceptance Recovery (2026-12-03, Remediation D): exported via GITHUB_ENV so the later
