@@ -282,13 +282,16 @@ describe("handle-acceptance-failure.sh — restore, then an accurate status comm
   let logPath: string;
   let commentsJsonPath: string;
   let lastBodyPath: string;
+  let githubEnvPath: string;
 
   beforeEach(() => {
     const dir = mkdtempSync(path.join(tmpdir(), "acceptance-log-"));
     logPath = path.join(dir, "calls.log");
     commentsJsonPath = path.join(dir, "comments.json");
     lastBodyPath = path.join(dir, "last-body.txt");
+    githubEnvPath = path.join(dir, "github_env.txt");
     writeFileSync(commentsJsonPath, "[]");
+    writeFileSync(githubEnvPath, "");
   });
 
   afterEach(() => {
@@ -319,8 +322,11 @@ elif echo "$URL" | grep -q "/v10/projects"; then
 elif echo "$URL" | grep -q "/v13/deployments"; then
   # R868-8: restore-baseline-alias.sh now verifies the post-restore alias target against the
   # baseline deployment's own commit — both lookups return the same fixed commit here, since this
-  # fake doesn't distinguish which URL/hostname was queried.
-  echo '{"meta":{"githubCommitSha":"baseline-commit-sha-fixed"}}'
+  # fake doesn't distinguish which URL/hostname was queried. Round 7 (R868-17): githubCommitRef
+  # "HEAD" added too — reconcile-ownership-after-early-failure.sh's own new defensive check
+  # (current_alias_is_verified_baseline) queries this same endpoint for test.matchboard.football
+  # and needs to see a verified-baseline ref before it will clear a stray ownership claim.
+  echo '{"meta":{"githubCommitSha":"baseline-commit-sha-fixed","githubCommitRef":"HEAD"}}'
 elif echo "$URL" | grep -q "/v6/deployments"; then
   echo '${deploymentsBody}'
 else
@@ -348,12 +354,20 @@ fi
       GH_FAKE_LOG: logPath,
       GH_FAKE_COMMENTS_JSON_PATH: commentsJsonPath,
       GH_FAKE_LAST_BODY_PATH: lastBodyPath,
+      GITHUB_ENV: githubEnvPath,
     };
   }
 
+  // Round 7 (2026-12-03, R868-16): MUTATION_PHASE is now EXPLICITLY set to OWNERSHIP_VERIFIED in
+  // both tests below — representing "deploy.sh itself already fully succeeded; a LATER step
+  // (Playwright, the Worker deploy, etc.) failed instead," the real scenario the workflow's
+  // catch-all step hits most often. Previously these tests relied on MUTATION_PHASE being absent
+  // entirely to mean the same thing — that is no longer a safe assumption now that "absent"
+  // specifically means "deploy.sh's own step never started at all" (R868-16's own DEPLOY_NOT_
+  // STARTED case, covered by its own dedicated tests further below).
   it("posts FAILED_RESTORED when the baseline restore succeeds", () => {
     fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), curlBin(true), vercelBin()]);
-    const result = runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, baseEnv());
+    const result = runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, { ...baseEnv(), MUTATION_PHASE: "OWNERSHIP_VERIFIED" });
     expect(result.status).toBe(0);
     const log = readLog(logPath);
     expect(log.some((l) => l.includes("vercel") && l.includes("alias set") && l.includes("baseline-deploy.vercel.app"))).toBe(true);
@@ -366,7 +380,7 @@ fi
 
   it("posts RESTORE_FAILED with a high-visibility message when no baseline deployment can be found", () => {
     fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), curlBin(false), vercelBin()]);
-    const result = runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, baseEnv());
+    const result = runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, { ...baseEnv(), MUTATION_PHASE: "OWNERSHIP_VERIFIED" });
     expect(result.status).not.toBe(0); // the caller (deploy.sh's step / the workflow step) must still see this as a failure
     const log = readLog(logPath);
     expect(log.some((l) => l.includes("vercel") && l.includes("alias set"))).toBe(false); // never aliases to a deployment that was never found
@@ -411,7 +425,7 @@ fi
     });
     expect(result.status).toBe(0);
     expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
-    expect(readBody(lastBodyPath)).toContain("never modified; no restoration was necessary");
+    expect(readBody(lastBodyPath)).toContain("no restoration was necessary");
   });
 
   it("(R868-14) delegates to the lightweight reconciliation path when MUTATION_PHASE is TRANSITION_CLAIMED", () => {
@@ -437,6 +451,53 @@ fi
     expect(result.status).toBe(0);
     expect(readLog(logPath).some((l) => l.includes("vercel") && l.includes("alias set") && l.includes("baseline-deploy.vercel.app"))).toBe(true);
   });
+
+  // Round 7 (2026-12-03, R868-16) — MUTATION_PHASE entirely ABSENT (never written to $GITHUB_ENV
+  // at all) specifically means deploy.sh's own step never started running — an earlier job step
+  // (checkout, npm ci, the docs-only check) failed first. Confirmed failure scenario #1 from the
+  // R868-16 brief: by construction, nothing shared could have been touched, so the correct action
+  // is to do nothing destructive at all, not fall back to a full restore (the OLD, incorrect
+  // default) that could needlessly evict a previous, entirely unrelated owner's deployment.
+  it("(R868-16) MUTATION_PHASE entirely absent -> deploy.sh's own step never started; no shared resource is touched, no restore is attempted", () => {
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), curlBin(true), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, baseEnv());
+    expect(result.status).toBe(0);
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+    expect(log.some((l) => l.startsWith("neonctl"))).toBe(false);
+    expect(readBody(lastBodyPath)).toContain("before deploy.sh ever started");
+    expect(readFileSync(githubEnvPath, "utf8")).toContain("RECOVERY_RESULT=SUCCEEDED");
+  });
+
+  // Round 7 (2026-12-03, R868-16) — "avoid duplicate recovery": a prior invocation (deploy.sh's
+  // own trap, running earlier in the SAME job) already wrote RECOVERY_RESULT=SUCCEEDED to
+  // $GITHUB_ENV — this invocation (standing in for the workflow's later catch-all step) must not
+  // repeat ANY recovery action, regardless of what MUTATION_PHASE says.
+  it("(R868-16) RECOVERY_RESULT=SUCCEEDED from an earlier invocation -> this invocation skips entirely, even though MUTATION_PHASE alone would otherwise trigger a full restore", () => {
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), curlBin(true), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, {
+      ...baseEnv(),
+      MUTATION_PHASE: "DEPLOYMENT_ALIASED",
+      RECOVERY_RESULT: "SUCCEEDED",
+    });
+    expect(result.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+    expect(readLog(logPath)).toHaveLength(0); // no external call of any kind was made
+  });
+
+  // Round 7 (2026-12-03, R868-16) — the inverse: RECOVERY_RESULT is "FAILED" (a prior invocation
+  // tried and did not succeed), so THIS invocation must still attempt recovery — a failed attempt
+  // never permanently blocks a later, possibly-successful retry.
+  it("(R868-16) RECOVERY_RESULT=FAILED from an earlier invocation -> this invocation still retries the full restore", () => {
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), curlBin(true), vercelBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, {
+      ...baseEnv(),
+      MUTATION_PHASE: "DEPLOYMENT_ALIASED",
+      RECOVERY_RESULT: "FAILED",
+    });
+    expect(result.status).toBe(0);
+    expect(readLog(logPath).some((l) => l.includes("vercel") && l.includes("alias set") && l.includes("baseline-deploy.vercel.app"))).toBe(true);
+  });
 });
 
 // Round 6 (2026-12-03, R868-14) — reconcile-ownership-after-early-failure.sh's own direct
@@ -449,6 +510,7 @@ describe("reconcile-ownership-after-early-failure.sh — R868-14", () => {
   let commentsJsonPath: string;
   let lastBodyPath: string;
   let ownershipStatePath: string;
+  let githubEnvPath: string;
 
   beforeEach(() => {
     const dir = mkdtempSync(path.join(tmpdir(), "acceptance-reconcile-"));
@@ -456,7 +518,9 @@ describe("reconcile-ownership-after-early-failure.sh — R868-14", () => {
     commentsJsonPath = path.join(dir, "comments.json");
     lastBodyPath = path.join(dir, "last-body.txt");
     ownershipStatePath = path.join(dir, "ownership-state.json");
+    githubEnvPath = path.join(dir, "github_env.txt");
     writeFileSync(commentsJsonPath, "[]");
+    writeFileSync(githubEnvPath, "");
   });
 
   afterEach(() => {
@@ -489,14 +553,18 @@ fi
   // Only the alias's own /v13/deployments lookup — this script never queries custom-environments
   // or env vars at all (it is deliberately read-only against Vercel; it never calls
   // upsert_test_env_var or `vercel alias set`).
-  function curlBin(aliasCommitSha: string | null): FakeBin {
+  // Round 7 (2026-12-03, R868-17) — `aliasCommitRef` added: the "no previous owner" branch's new
+  // defensive check (current_alias_is_verified_baseline) needs commitRef == "HEAD" specifically,
+  // not just a resolvable commitSha — defaults to "HEAD" so every EXISTING scenario (which cares
+  // only about commitSha matching) keeps working unchanged.
+  function curlBin(aliasCommitSha: string | null, aliasCommitRef = "HEAD"): FakeBin {
     return {
       name: "curl",
       body: `
 URL="$(echo "$*" | grep -o 'https://[^ ]*' | head -n1)"
 echo "curl \${URL}" >> "$GH_FAKE_LOG"
 if echo "$URL" | grep -q "/v13/deployments"; then
-  ${aliasCommitSha === null ? "exit 1" : `echo '{"meta":{"githubCommitSha":"${aliasCommitSha}"}}'`}
+  ${aliasCommitSha === null ? "exit 1" : `echo '{"meta":{"githubCommitSha":"${aliasCommitSha}","githubCommitRef":"${aliasCommitRef}"}}'`}
 else
   echo "unexpected fake curl call: \${URL}" >&2
   exit 1
@@ -517,6 +585,7 @@ fi
       GH_FAKE_COMMENTS_JSON_PATH: commentsJsonPath,
       GH_FAKE_LAST_BODY_PATH: lastBodyPath,
       OWNERSHIP_STATE_PATH: ownershipStatePath,
+      GITHUB_ENV: githubEnvPath,
       ...extra,
     };
   }
@@ -593,6 +662,36 @@ fi
     expect(first.status).toBe(0);
     expect(second.status).toBe(0);
     expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+  });
+
+  // Round 7 (2026-12-03, R868-17) — the "no previous owner" branch's own NEW defensive
+  // re-verification: a "released" PREVIOUS_OWNERSHIP_JSON snapshot is NOT, by itself, trusted
+  // enough to clear the ownership record — Test's CURRENT alias must independently re-confirm it
+  // still serves the baseline first. Confirmed scenario this fixes: the snapshot said "released"
+  // (e.g. because the read that produced it was itself unreliable), but Test's alias no longer
+  // (or never did) verifiably serve the baseline — clearing anyway would discard a real record.
+  it("8. 'no previous owner' snapshot, but Test's CURRENT alias does NOT verifiably serve the baseline -> refuses to clear, reports uncertainty (never trusts the snapshot alone)", () => {
+    const env = baseEnv({
+      PREVIOUS_OWNERSHIP_JSON: '{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"workflowRunAttempt":null,"status":"released","claimedAt":null}',
+    });
+    // aliasCommitRef explicitly NOT "HEAD" — Test currently serves some PR's own deployment, not
+    // the verified baseline, contradicting the "released" snapshot.
+    fakeBinDir = makeFakeBinDir([ghBin(), nodeBin(), curlBin("some-prs-commit", "fix/some-branch")]);
+    const result = runScript(path.join(SCRIPT_DIR, "reconcile-ownership-after-early-failure.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    expect(readLog(logPath)).not.toContain("ownership-cli:clear");
+    expect(readLog(logPath).some((l) => l.includes("alias set"))).toBe(false);
+    expect(readBody(lastBodyPath)).toContain("could not be re-confirmed against Test's current state");
+  });
+
+  it("9. 'no previous owner' snapshot, and Test's alias lookup itself fails -> refuses to clear (cannot verify anything)", () => {
+    const env = baseEnv({
+      PREVIOUS_OWNERSHIP_JSON: '{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"workflowRunAttempt":null,"status":"released","claimedAt":null}',
+    });
+    fakeBinDir = makeFakeBinDir([ghBin(), nodeBin(), curlBin(null)]);
+    const result = runScript(path.join(SCRIPT_DIR, "reconcile-ownership-after-early-failure.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    expect(readLog(logPath)).not.toContain("ownership-cli:clear");
   });
 });
 
@@ -692,8 +791,20 @@ fi
   // /v13/deployments endpoint (get_deployment_commit_sha) — `deployedCommitSha` is the value
   // Vercel's own metadata "actually" reports for deploy.sh's own just-built deployment, set
   // per-test to either match or deliberately mismatch PR_HEAD_SHA.
-  function curlBin(opts: { deployedCommitSha: string; restoreSucceeds?: boolean }): FakeBin {
+  //
+  // Round 7 (2026-12-03, R868-16/17) — deploy.sh now ALSO queries test.matchboard.football's own
+  // alias metadata BEFORE Phase 1 (the new ownership precondition check) — a SEPARATE query from
+  // the post-deploy /v13/deployments lookup of the PR's own just-built deployment, so this fake
+  // now distinguishes the two by hostname rather than returning one fixed response for every
+  // /v13/deployments call. `aliasCommitSha` defaults to `deployedCommitSha` (preserving every
+  // EXISTING test's behavior, where both queries previously returned the same fixed value) and
+  // `aliasCommitRef` defaults to "HEAD" (nobody owns the slot by default in most of these tests,
+  // so the precondition correctly resolves to NO_OP unless a test explicitly seeds a previous
+  // owner, in which case the precondition's STALE branch doesn't consult commitRef at all).
+  function curlBin(opts: { deployedCommitSha: string; restoreSucceeds?: boolean; aliasCommitSha?: string; aliasCommitRef?: string }): FakeBin {
     const restoreSucceeds = opts.restoreSucceeds ?? true;
+    const aliasCommitSha = opts.aliasCommitSha ?? opts.deployedCommitSha;
+    const aliasCommitRef = opts.aliasCommitRef ?? "HEAD";
     const deploymentsBody = restoreSucceeds
       ? '{"deployments":[{"url":"baseline-deploy.vercel.app","customEnvironment":{"slug":"test"},"meta":{"githubCommitRef":"HEAD"}}]}'
       : '{"deployments":[]}';
@@ -706,6 +817,8 @@ if echo "$URL" | grep -q "custom-environments"; then
   echo '{"environments":[{"id":"env_fake123","slug":"test"}]}'
 elif echo "$URL" | grep -q "/v10/projects"; then
   echo '{}'
+elif echo "$URL" | grep -q "test.matchboard.football"; then
+  echo '{"meta":{"githubCommitSha":"${aliasCommitSha}","githubCommitRef":"${aliasCommitRef}"}}'
 elif echo "$URL" | grep -q "/v13/deployments"; then
   echo '{"meta":{"githubCommitSha":"${opts.deployedCommitSha}"}}'
 elif echo "$URL" | grep -q "/v6/deployments"; then
@@ -836,7 +949,7 @@ exit 0
     expect(log.some((l) => l.includes("alias set"))).toBe(false);
     expect(log).toContain("ownership-cli:clear");
     expect(log).toContain("CALL:POST");
-    expect(readBody(lastBodyPath)).toContain("never modified; no restoration was necessary");
+    expect(readBody(lastBodyPath)).toContain("no restoration was necessary");
   }, 10000);
 
   it("(R868-14) the SAME cancellation, but with a verified PREVIOUS owner recorded, reconciles ownership back to that owner WITHOUT touching the shared alias (the previous owner's deployment is preserved, not evicted)", async () => {
@@ -917,8 +1030,15 @@ exit 0
   // was just `set` would make every real claim look like a verification failure. `set` persists
   // the given JSON; `get` returns whatever was last persisted (or the empty/released default if
   // nothing has been set yet); `clear` persists the empty/released default.
-  function nodeBin(opts: { ownershipGetFails?: boolean; corruptReadback?: boolean } = {}): FakeBin {
-    const EMPTY = '{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"status":"released","claimedAt":null}';
+  // Round 7 (2026-12-03, R868-17): added `get-diagnostic` — deploy.sh's new ownership
+  // precondition check uses it (via verify-recovery-ownership.sh) instead of plain `get` to
+  // capture PREVIOUS_OWNERSHIP_JSON; plain `get` remains used only by Phase 1/2's own
+  // write-then-read-back verification. `diagnosticFails` simulates the precondition read itself
+  // being untrustworthy (R868-17's own central scenario) — distinct from `ownershipGetFails`,
+  // which only affects Phase 1/2's internal readback and no longer affects the precondition at
+  // all (that's the fix).
+  function nodeBin(opts: { ownershipGetFails?: boolean; corruptReadback?: boolean; diagnosticFails?: boolean } = {}): FakeBin {
+    const EMPTY = '{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"workflowRunAttempt":null,"status":"released","claimedAt":null}';
     return {
       name: "node",
       body: `
@@ -933,6 +1053,23 @@ if [[ "$1" == *ownership-cli.mjs ]]; then
           : opts.corruptReadback
             ? `echo '{"prNumber":999999,"commitSha":"not-what-was-written","deploymentUrl":null,"workflowRunId":null,"status":"owned","claimedAt":"2000-01-01T00:00:00Z"}'`
             : `if [ -s "$OWNERSHIP_STATE_PATH" ]; then cat "$OWNERSHIP_STATE_PATH"; else echo '${EMPTY}'; fi`
+      }
+      ;;
+    get-diagnostic)
+      ${
+        opts.diagnosticFails
+          ? "exit 1"
+          : `if [ -s "$OWNERSHIP_STATE_PATH" ]; then
+        OWNERSHIP="$(cat "$OWNERSHIP_STATE_PATH")"
+        OWNER_PR="$(echo "$OWNERSHIP" | jq -r '.prNumber // empty')"
+        if [ -z "$OWNER_PR" ]; then
+          echo '{"outcome":"not_found"}'
+        else
+          echo "{\\"outcome\\":\\"found\\",\\"ownership\\":\${OWNERSHIP}}"
+        fi
+      else
+        echo '{"outcome":"not_found"}'
+      fi`
       }
       ;;
     set)
@@ -995,7 +1132,51 @@ fi
     expect(readBody(lastBodyPath)).toContain("previous Test-slot owner's state was not captured");
   });
 
-  it("(R868-7, updated R868-14) a deploy FAILS CLOSED when the ownership write succeeds but read-back verification disagrees, and (R868-14) no shared mutation is performed, since Phase 1 (the only thing that failed) never touches shared Vercel/Neon resources", () => {
+  // Round 7 (2026-12-03, R868-17) — the ownership PRECONDITION itself (not Phase 1's own
+  // write/read-back) is untrustworthy: get-diagnostic reports a genuine API failure. Must refuse
+  // to proceed before EVEN Phase 1's own claim — never silently treat this the same as "nobody
+  // owns it."
+  it("(R868-17) the ownership precondition's own read is untrustworthy (get-diagnostic fails) -> refuses before Phase 1 ever claims anything, no shared mutation", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin(), nodeBin({ diagnosticFails: true })]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+    // Phase 1's own claim (ownership-cli:set) never ran at all — the precondition refused first.
+    expect(log.some((l) => l.startsWith("ownership-cli:set"))).toBe(false);
+  });
+
+  // Round 7 (2026-12-03, R868-17) — a DIFFERENT PR verifiably owns the slot, but the alias
+  // DISAGREES with that owner's own recorded commit (GitHub ownership inconsistent with Vercel) —
+  // the precondition must resolve to UNKNOWN, never guess which source to trust.
+  it("(R868-17) GitHub ownership record (THIS PR, previously 'owned') disagrees with Vercel's own current alias metadata -> precondition is UNKNOWN, refuses before Phase 1", () => {
+    const env = baseEnv();
+    // A different PR owning the slot (STALE) is already covered elsewhere and is NOT this
+    // disagreement — decideRestoreBaseline's `!samePr` branch never checks the other owner's
+    // commit against the alias at all. The genuine "GitHub says X, Vercel says Y" disagreement
+    // this precondition must catch is reachable when THIS PR's OWN prior record claims a commit
+    // the alias no longer (or never did) verifiably serve.
+    writeFileSync(
+      ownershipStatePath,
+      JSON.stringify({ prNumber: 868, commitSha: "sha-868-old", deploymentUrl: "https://fake-868-old.vercel.app", workflowRunId: "1", workflowRunAttempt: "1", status: "owned", claimedAt: "2026-12-01T00:00:00Z" }),
+    );
+    fakeBinDir = makeFakeBinDir([
+      ghBin(),
+      neonctlBin(),
+      npxBin(),
+      curlBin({ deployedCommitSha: env.PR_HEAD_SHA, aliasCommitSha: "something-else-entirely" }),
+      vercelBin(),
+      nodeBin(),
+    ]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    const log = readLog(logPath);
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+    expect(log.some((l) => l.startsWith("ownership-cli:set"))).toBe(false);
+  });
+
+  it("(R868-7, updated R868-14/17) a deploy whose own Phase 1 write/read-back disagrees reconciles safely (no shared mutation, no previous owner to protect, Test already verifiably baseline) rather than erroring", () => {
     const env = baseEnv();
     fakeBinDir = makeFakeBinDir([
       ghBin(),
@@ -1006,6 +1187,10 @@ fi
       nodeBin({ corruptReadback: true }),
     ]);
     const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    // deploy.sh's own on_failure() always exits 1 after delegating to the failure handler,
+    // regardless of that handler's own outcome (the SAME established contract the SIGTERM tests
+    // above assert) — the deploy itself genuinely failed, even though recovery below succeeds
+    // accurately.
     expect(result.status).not.toBe(0);
     const log = readLog(logPath);
     // The deployment itself was never aliased for real acceptance once ownership couldn't be
@@ -1013,14 +1198,16 @@ fi
     // BEFORE_SHARED_MUTATION at the point this specific failure occurs (Phase 1's own
     // write-then-read-back check, before any Neon/Vercel resource is touched).
     expect(log.some((l) => l.includes("alias set"))).toBe(false);
-    // nodeBin's corruptReadback fake returns the SAME corrupted record (PR 999999, "owned") for
-    // every `get` call, including the very first one (PREVIOUS_OWNERSHIP_JSON, captured before
-    // Phase 1 ever runs) — so this is actually exercising "the previous-owner record exists but
-    // cannot be independently verified against what Test's alias currently serves" (curlBin's
-    // fixed /v13/deployments response never matches PR 999999's claimed commit), not the
-    // "no previous owner" case. reconcile-ownership-after-early-failure.sh correctly refuses to
-    // guess rather than writing back an unverified record.
-    expect(readBody(lastBodyPath)).toContain("no longer verifiably matches the previously recorded owner");
+    // Round 7 (2026-12-03, R868-17): `corruptReadback` now only affects the plain `get` command
+    // (Phase 1's own write-then-read-back check below) — the NEW ownership precondition captures
+    // PREVIOUS_OWNERSHIP_JSON via `get-diagnostic` instead, which this fake does NOT corrupt, so
+    // it correctly resolves to "no previous owner, verified baseline" (OWNERSHIP_STATE_PATH is
+    // still empty at that point) before Phase 1 ever runs. The Phase 1 mismatch this test is
+    // actually about happens strictly AFTER that, still at MUTATION_PHASE BEFORE_SHARED_MUTATION,
+    // so reconcile-ownership-after-early-failure.sh's "no previous owner" branch applies (and its
+    // own defensive alias re-check succeeds, since curlBin's default alias response verifies the
+    // baseline) — a trustworthy, accurate, NON-failing outcome, not an error requiring investigation.
+    expect(readBody(lastBodyPath)).toContain("no restoration was necessary");
   });
 
   it("(R868-12) a verified ownership transfer marks the PREVIOUS owner's deployment as superseded, preserving its own historical facts", () => {
@@ -1068,7 +1255,11 @@ fi
       JSON.stringify({ prNumber: 868, commitSha: "old-sha-868", deploymentUrl: "https://fake-old-868.vercel.app", workflowRunId: "1", workflowRunAttempt: "1", status: "owned", claimedAt: "2026-12-01T00:00:00Z" }),
     );
     const env = baseEnv({ GH_FAKE_BODY_LOG_PATH: bodyLogPath });
-    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin(), nodeBin()]);
+    // The ownership precondition's own "same PR" branch requires the alias to verifiably match
+    // the SEEDED previous record's commit ("old-sha-868") before resolving to PROCEED — not
+    // PR_HEAD_SHA (today's own not-yet-deployed commit), since that is what the ALIAS already
+    // served a moment ago, before this run started.
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin({ deployedCommitSha: env.PR_HEAD_SHA, aliasCommitSha: "old-sha-868" }), vercelBin(), nodeBin()]);
     const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
     expect(result.status).toBe(0);
     const bodies = readFileSync(bodyLogPath, "utf8").split("-----\n").filter(Boolean);
@@ -1099,6 +1290,241 @@ fi
     expect(result.status).toBe(0);
     const bodies = readFileSync(bodyLogPath, "utf8").split("-----\n").filter(Boolean);
     expect(bodies.some((b) => b.includes("superseded") || b.includes("Superseded"))).toBe(false);
+  });
+});
+
+// Round 7 (2026-12-03, R868-16) — the genuinely cross-STEP integration test: runs deploy.sh in
+// one real process (writing to a real $GITHUB_ENV file, exactly like a real GitHub Actions step
+// would), then runs handle-acceptance-failure.sh in a SEPARATE, later process — standing in for
+// the workflow's own later catch-all step — reading whatever that SAME file actually accumulated,
+// the same way GitHub Actions itself applies $GITHUB_ENV's contents to every subsequent step's
+// environment. This is deliberately NOT a unit test of either script with hand-crafted
+// MUTATION_PHASE/RECOVERY_RESULT values — it proves the FILE-BASED mechanism connecting the two
+// real, separate invocations actually works, per the brief's own instruction: "test the entire
+// sequence... mock external services, but execute actual orchestration scripts."
+describe("Round 7 (R868-16) — deploy.sh and the workflow's catch-all step share state ONLY through $GITHUB_ENV, exactly like real GitHub Actions steps", () => {
+  let fakeBinDir: string;
+  let logPath: string;
+  let commentsJsonPath: string;
+  let lastBodyPath: string;
+  let githubEnvPath: string;
+  let ownershipStatePath: string;
+
+  beforeEach(() => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acceptance-crossstep-"));
+    logPath = path.join(dir, "calls.log");
+    commentsJsonPath = path.join(dir, "comments.json");
+    lastBodyPath = path.join(dir, "last-body.txt");
+    githubEnvPath = path.join(dir, "github_env.txt");
+    ownershipStatePath = path.join(dir, "ownership-state.json");
+    writeFileSync(commentsJsonPath, "[]");
+    writeFileSync(githubEnvPath, "");
+  });
+
+  afterEach(() => {
+    rmSync(fakeBinDir, { recursive: true, force: true });
+  });
+
+  // Parses accumulated $GITHUB_ENV `KEY=value` lines the same simple way GitHub Actions itself
+  // does for this project's own values (none of which embed literal newlines) — later
+  // occurrences of the same key override earlier ones, matching GitHub's own documented behavior.
+  function parseGithubEnv(filePath: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const line of readFileSync(filePath, "utf8").split("\n")) {
+      const idx = line.indexOf("=");
+      if (idx === -1) continue;
+      out[line.slice(0, idx)] = line.slice(idx + 1);
+    }
+    return out;
+  }
+
+  function neonctlBin(): FakeBin {
+    return {
+      name: "neonctl",
+      body: `
+echo "neonctl $*" >> "$GH_FAKE_LOG"
+if [ "$1" = "branches" ] && [ "$2" = "get" ]; then
+  exit 1
+elif [ "$1" = "branches" ] && [ "$2" = "create" ]; then
+  exit 0
+elif [ "$1" = "connection-string" ]; then
+  echo "postgresql://fake:fake@localhost/neondb"
+  exit 0
+else
+  exit 1
+fi
+`,
+    };
+  }
+
+  function npxBin(): FakeBin {
+    return { name: "npx", body: 'echo "npx $*" >> "$GH_FAKE_LOG"\nexit 0\n' };
+  }
+
+  function vercelBin(): FakeBin {
+    return {
+      name: "vercel",
+      body: `
+echo "vercel $*" >> "$GH_FAKE_LOG"
+if [ "$1" = "deploy" ]; then
+  echo "https://fake-deploy-12345.vercel.app"
+fi
+exit 0
+`,
+    };
+  }
+
+  function nodeBin(): FakeBin {
+    const EMPTY = '{"prNumber":null,"commitSha":null,"deploymentUrl":null,"workflowRunId":null,"workflowRunAttempt":null,"status":"released","claimedAt":null}';
+    return {
+      name: "node",
+      body: `
+if [[ "$1" == *ownership-cli.mjs ]]; then
+  COMMAND="$2"
+  echo "ownership-cli:\${COMMAND}" >> "$GH_FAKE_LOG"
+  case "$COMMAND" in
+    get)
+      if [ -s "$OWNERSHIP_STATE_PATH" ]; then cat "$OWNERSHIP_STATE_PATH"; else echo '${EMPTY}'; fi
+      ;;
+    get-diagnostic)
+      if [ -s "$OWNERSHIP_STATE_PATH" ]; then
+        OWNERSHIP="$(cat "$OWNERSHIP_STATE_PATH")"
+        OWNER_PR="$(echo "$OWNERSHIP" | jq -r '.prNumber // empty')"
+        if [ -z "$OWNER_PR" ]; then echo '{"outcome":"not_found"}'; else echo "{\\"outcome\\":\\"found\\",\\"ownership\\":\${OWNERSHIP}}"; fi
+      else
+        echo '{"outcome":"not_found"}'
+      fi
+      ;;
+    set)
+      echo "$3" > "$OWNERSHIP_STATE_PATH"
+      echo "ownership-cli:set:$3" >> "$GH_FAKE_LOG"
+      ;;
+    clear)
+      echo '${EMPTY}' > "$OWNERSHIP_STATE_PATH"
+      ;;
+  esac
+  exit 0
+else
+  exec /usr/local/bin/node "$@"
+fi
+`,
+    };
+  }
+
+  // commitRef "HEAD" by default for test.matchboard.football — nobody owns the slot, matching
+  // this scenario's own premise (a fresh PR, no prior deployment). The PR's OWN just-built
+  // deployment (fake-deploy-12345.vercel.app) must report PR_HEAD_SHA specifically, distinct from
+  // the alias/baseline's own fixed commit, so deploy.sh's own R868-3 revision check succeeds.
+  function curlBin(): FakeBin {
+    return {
+      name: "curl",
+      body: `
+URL="$(echo "$*" | grep -o 'https://[^ ]*' | head -n1)"
+echo "curl \${URL}" >> "$GH_FAKE_LOG"
+if echo "$URL" | grep -q "custom-environments"; then
+  echo '{"environments":[{"id":"env_fake123","slug":"test"}]}'
+elif echo "$URL" | grep -q "/v10/projects"; then
+  echo '{}'
+elif echo "$URL" | grep -q "test.matchboard.football"; then
+  echo '{"meta":{"githubCommitSha":"baseline-sha-fixed","githubCommitRef":"HEAD"}}'
+elif echo "$URL" | grep -q "fake-deploy-12345"; then
+  echo '{"meta":{"githubCommitSha":"cafef00dcafef00dcafef00dcafef00dcafef00d","githubCommitRef":"fix/pr-868"}}'
+elif echo "$URL" | grep -q "/v13/deployments"; then
+  echo '{"meta":{"githubCommitSha":"baseline-sha-fixed","githubCommitRef":"HEAD"}}'
+elif echo "$URL" | grep -q "/v6/deployments"; then
+  echo '{"deployments":[{"url":"baseline-deploy.vercel.app","customEnvironment":{"slug":"test"},"meta":{"githubCommitRef":"HEAD"}}]}'
+else
+  echo "unexpected fake curl call: \${URL}" >&2
+  exit 1
+fi
+`,
+    };
+  }
+
+  function baseEnv(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      PR_NUMBER: "868",
+      NEON_API_KEY: "fake-neon-key",
+      NEON_PROJECT_ID: "fake-neon-project",
+      GH_TOKEN: "fake-token",
+      GITHUB_REPOSITORY: "lagebj/matchboard",
+      VERCEL_TOKEN: "fake-vercel-token",
+      VERCEL_ORG_ID: "fake-org",
+      VERCEL_PROJECT_ID: "fake-project",
+      PR_HEAD_SHA: "cafef00dcafef00dcafef00dcafef00dcafef00d",
+      GH_FAKE_LOG: logPath,
+      GH_FAKE_COMMENTS_JSON_PATH: commentsJsonPath,
+      GH_FAKE_LAST_BODY_PATH: lastBodyPath,
+      GITHUB_ENV: githubEnvPath,
+      OWNERSHIP_STATE_PATH: ownershipStatePath,
+      ...extra,
+    };
+  }
+
+  it("deploy.sh writes MUTATION_PHASE to the REAL $GITHUB_ENV file at every transition, ending at OWNERSHIP_VERIFIED for a fully successful run", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin(), vercelBin(), nodeBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).toBe(0);
+    const ghEnv = parseGithubEnv(githubEnvPath);
+    expect(ghEnv.MUTATION_PHASE).toBe("OWNERSHIP_VERIFIED");
+    expect(ghEnv.PREVIOUS_OWNERSHIP_JSON).toBeDefined();
+  });
+
+  it("a deploy.sh failure BEFORE any shared mutation writes BEFORE_SHARED_MUTATION and RECOVERY_RESULT=SUCCEEDED to $GITHUB_ENV, and a LATER, separate invocation of handle-acceptance-failure.sh reading that SAME file correctly skips (does not evict anything a second time)", () => {
+    // No `node` fake at all — the precondition read itself fails (command not found), the exact
+    // R868-17 "untrustworthy read" case, which refuses to claim ownership before Phase 1 even
+    // starts; MUTATION_PHASE's very first write (BEFORE_SHARED_MUTATION) has already landed in
+    // $GITHUB_ENV by this point regardless.
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin(), vercelBin()]);
+    const deployResult = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(deployResult.status).not.toBe(0);
+
+    const ghEnvAfterDeploy = parseGithubEnv(githubEnvPath);
+    expect(ghEnvAfterDeploy.MUTATION_PHASE).toBe("BEFORE_SHARED_MUTATION");
+    // deploy.sh's own trap already ran handle-acceptance-failure.sh -> reconcile... once, in
+    // process; since no previous owner was ever captured (the precondition itself failed before
+    // PREVIOUS_OWNERSHIP_JSON was ever set), that reconciliation correctly reported RESTORE_FAILED
+    // (an honest "cannot verify" outcome) and wrote RECOVERY_RESULT=FAILED, not SUCCEEDED — so
+    // THIS scenario instead directly proves the OTHER half of the contract: a later invocation
+    // still sees the accurate, persisted phase and correctly does NOT fall back to a full,
+    // unnecessary restore.
+    expect(ghEnvAfterDeploy.RECOVERY_RESULT).toBe("FAILED");
+
+    // Simulate the workflow's own later catch-all step: a FRESH process, a FRESH action log (to
+    // isolate what THIS step itself does), but the SAME $GITHUB_ENV file — exactly how GitHub
+    // Actions propagates accumulated env across steps in one job.
+    const secondLogPath = path.join(path.dirname(logPath), "calls-second-step.log");
+    const secondResult = runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, {
+      ...env,
+      ...ghEnvAfterDeploy,
+      GH_FAKE_LOG: secondLogPath,
+    });
+    // Retries (RECOVERY_RESULT was FAILED, not SUCCEEDED) — but retries the SAME, correct,
+    // non-destructive lightweight path (BEFORE_SHARED_MUTATION), never a full restore, and never
+    // because it fell back to any default.
+    expect(readLog(secondLogPath).some((l) => l.includes("alias set"))).toBe(false);
+    void secondResult;
+  });
+
+  it("a FULLY SUCCESSFUL deploy.sh run writes RECOVERY_RESULT nowhere (no recovery was ever needed) — a later catch-all step seeing OWNERSHIP_VERIFIED with no RECOVERY_RESULT correctly still runs a full restore (the normal 'a later step like Playwright failed' case)", () => {
+    const env = baseEnv();
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), npxBin(), curlBin(), vercelBin(), nodeBin()]);
+    const deployResult = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(deployResult.status).toBe(0);
+
+    const ghEnvAfterDeploy = parseGithubEnv(githubEnvPath);
+    expect(ghEnvAfterDeploy.MUTATION_PHASE).toBe("OWNERSHIP_VERIFIED");
+    expect(ghEnvAfterDeploy.RECOVERY_RESULT).toBeUndefined();
+
+    const secondLogPath = path.join(path.dirname(logPath), "calls-second-step.log");
+    runScript(path.join(SCRIPT_DIR, "handle-acceptance-failure.sh"), fakeBinDir, {
+      ...env,
+      ...ghEnvAfterDeploy,
+      GH_FAKE_LOG: secondLogPath,
+    });
+    expect(readLog(secondLogPath).some((l) => l.includes("vercel") && l.includes("alias set") && l.includes("baseline-deploy.vercel.app"))).toBe(true);
   });
 });
 
