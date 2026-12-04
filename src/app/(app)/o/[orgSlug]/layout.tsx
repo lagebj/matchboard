@@ -23,6 +23,8 @@ export default async function OrgLayout({
 
   const content = (
     <OrgSlugProvider orgSlug={orgSlug}>
+      {/* Always authoritative here — `orgSlug` is this route's own `[orgSlug]` segment, never a
+          default/fallback. No `deferToNestedRoute` — see org-slug-cookie-setter.tsx's doc comment. */}
       <OrgSlugCookieSetter orgSlug={orgSlug} />
       {children}
     </OrgSlugProvider>

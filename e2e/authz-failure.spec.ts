@@ -18,7 +18,17 @@ test.describe("VIEWER role cannot perform a mutation", () => {
     const uniqueName = `E2E VIEWER Denied ${Date.now()}`;
 
     await page.goto("/o/test-club-a/teams/new");
-    await page.locator("#name").fill(uniqueName);
+    // Test Acceptance Recovery (2026-12-03, Remediation B): a bare `#name` CSS id locator, not a
+    // stable accessible one — a real production acceptance run observed a strict-mode violation
+    // here ("resolved to 2 elements"), traced to a confirmed, separate defect (two nested layouts
+    // each independently firing the org-slug cookie Server Action, racing Next.js's automatic
+    // post-action router refresh — see org-slug-cookie-setter.tsx's doc comment), not a genuine
+    // second Team name form in this page's composition (confirmed: teams/new/page.tsx renders
+    // exactly one `id="name"` input, grep-verified with no other call site anywhere in the
+    // codebase). `getByLabel` targets the field via its real `<label htmlFor="name">` association
+    // instead of DOM position, so it still correctly fails with its own strict-mode violation if
+    // this page ever genuinely grows a second Team name field.
+    await page.getByLabel("Team name", { exact: true }).fill(uniqueName);
     await page.getByRole("button", { name: "Create team" }).click();
 
     await expect(page.getByText("Something went wrong")).toBeVisible();

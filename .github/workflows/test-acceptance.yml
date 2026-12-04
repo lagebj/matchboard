@@ -21,6 +21,38 @@ on:
   pull_request:
     types: [labeled, synchronize, closed]
     branches: [main]
+  # Test Acceptance Recovery, Round 2 (2026-12-03, R868-2): an independent recovery path for an
+  # interruption severe enough (host/runner failure, or a cancellation too abrupt for the
+  # in-job TERM/INT trap to complete — see deploy.sh's own comment) that neither deploy.sh's ERR
+  # trap nor acceptance-deploy's own later catch-all step ever got to run. Manually triggered only
+  # — never on a schedule, so it never races an active run on its own initiative — and placed in
+  # the SAME `test-slot` concurrency group as every other job here, which is what actually
+  # guarantees it never runs concurrently with (and so never overwrites) a genuinely still-active
+  # acceptance-deploy/cleanup run: GitHub Actions itself queues it behind any in-flight job in that
+  # group, exactly the "establish ownership before mutating" requirement this satisfies for free,
+  # with no new bespoke coordination logic.
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "PR number whose status comment should be updated once the Test slot is restored (required so the comment reflects reality, not a guess)."
+        required: true
+        type: number
+      # Test Acceptance Recovery, Round 5 (2026-12-03, R868-11): a bare PR number cannot
+      # distinguish two separate acceptance attempts for the SAME PR (an interrupted run,
+      # re-labeled and re-run to a later success) — both required_check_runs share the PR number
+      # AND, if re-run against the identical commit, the commit SHA too. The run ID (and, for a
+      # manually re-run job, the run attempt) is the only identity that actually disambiguates
+      # which specific interrupted attempt this recovery request means to act on. Resolved from
+      # the authoritative ownership record by the decision layer, not manually typed deployment
+      # metadata the maintainer would otherwise have to copy without any way to verify it.
+      workflow_run_id:
+        description: "The run ID of the SPECIFIC interrupted acceptance-deploy run to recover (find it on that run's own Actions page). Required so this request can only affect the exact attempt it names, never a newer run of the same PR that happens to share its PR number."
+        required: true
+        type: number
+      workflow_run_attempt:
+        description: "Optional: the specific run ATTEMPT number, only if the run above was itself manually re-run (GitHub's \"Re-run failed jobs\"). Leave blank for an ordinary, never-re-run run."
+        required: false
+        type: number
 
 # Only one feature candidate may occupy the shared Test slot at a time (PROGRAMME.md §8).
 # cancel-in-progress: false is deliberate — a run already in flight (deploy or cleanup) must
@@ -55,9 +87,28 @@ jobs:
     name: Deploy PR to Test slot
     if: github.event.action == 'labeled' && github.event.label.name == 'acceptance'
     runs-on: ubuntu-24.04
+    # Test Acceptance Recovery, Round 4 (2026-12-03, R868-7): this job's deploy.sh claims Test-slot
+    # ownership (acceptance-ownership.mjs, a GitHub Issue) immediately after aliasing — without
+    # `issues: write` here, that write always fails with 403, which deploy.sh's own R868-5 design
+    # then (correctly, as of this round) treats as fatal: a missing permission would make every
+    # real acceptance deploy fail. Job-level `permissions:` REPLACES the workflow-level block
+    # entirely for this job, not merge with it — `contents: read` and `pull-requests: write` are
+    # restated here so nothing this job already relied on (checkout; `gh pr comment`/`gh api`
+    # issue-comment calls inside post-status-comment.sh) is accidentally narrowed.
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     env:
       PR_NUMBER: ${{ github.event.pull_request.number }}
-      GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
+      # Test Acceptance Recovery (2026-12-03, Remediation D): renamed from GITHUB_SHA. That name
+      # collides with GitHub Actions' own *built-in* GITHUB_SHA — for a pull_request event, the
+      # runner sets its built-in GITHUB_SHA to the synthetic refs/pull/<PR>/merge commit, not this
+      # PR's real head commit, and confirmed live (this incident) that built-in wins over a
+      # same-named job-level `env:` entry in practice: the deployment-success comment reported the
+      # merge commit, not the PR HEAD, despite this override already being present. A distinct
+      # name has no such collision to lose.
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
       NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -152,6 +203,22 @@ jobs:
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         with:
           ref: ${{ github.head_ref }}
+      # Test Acceptance Recovery, Round 2 (2026-12-03, R868-3): `ref: github.head_ref` above checks
+      # out a branch NAME, not an immutable revision — switching to a raw SHA checkout here would
+      # fix that but silently break resolve_test_baseline_deployment_url's own baseline-vs-PR
+      # deployment classification (it depends on `vercel deploy`'s git-metadata auto-detection
+      # recording a REAL branch name for every PR deployment, which only happens with a real
+      # branch checked out — see vercel-api.sh's own comment and ARR-0024). Keeping the checkout
+      # mechanism unchanged and instead VERIFYING the result closes the actual gap: if new commits
+      # reached this branch between the labeling event and this checkout, PR_HEAD_SHA (captured at
+      # event time) and the commit actually checked out here would now differ, and every later
+      # step — including the deployment itself — would silently operate on the wrong revision.
+      # Failing fast here, before any Neon/Vercel resource is touched, is strictly cheaper than
+      # deploy.sh's own later, equivalent check against the actual Vercel deployment's metadata
+      # (which still runs too, as the authoritative final proof of what was actually built).
+      - name: Verify the checked-out commit matches the intended PR HEAD
+        if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
+        run: bash scripts/test-acceptance/verify-revision.sh "$(git rev-parse HEAD)" "$PR_HEAD_SHA" "checked-out commit"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         with:
@@ -163,6 +230,11 @@ jobs:
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         run: npm install -g neonctl vercel
       - name: Deploy PR commit to isolated Test slot
+        # `id` kept for diagnostics/future use (e.g. a step summary distinguishing "deploy itself
+        # failed" from "a later step failed") — Round 2 (R868-2) removed the one place that used
+        # `steps.deploy.outcome` to gate the later catch-all step, since that gate was itself a
+        # safety gap (see that step's own comment).
+        id: deploy
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         run: bash scripts/test-acceptance/deploy.sh
       # ADR-0112: the Worker serving realtime-test.matchboard.football otherwise always runs
@@ -191,6 +263,16 @@ jobs:
       - name: Functional acceptance (Playwright, against the aliased Test slot)
         if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
         run: npm run test:e2e
+      # Test Acceptance Recovery (2026-12-03, Remediation D): this step only runs when every prior
+      # step — crucially, the Playwright run above — has already succeeded (GitHub Actions' default
+      # step condition). A successful deploy was previously, incorrectly, reported as if it were
+      # already a final, accepted result; this is the one and only place that status is actually
+      # earned, and it updates the SAME status comment deploy.sh already posted
+      # (DEPLOYED_PENDING_ACCEPTANCE -> ACCEPTED_ON_TEST), never leaving two contradictory PR
+      # comments behind.
+      - name: Mark Test-slot acceptance as passed
+        if: steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
+        run: bash scripts/test-acceptance/post-status-comment.sh ACCEPTED_ON_TEST
       # Without this, a Playwright failure's only diagnostic evidence is the console summary
       # (call log + surrounding source lines) — no screenshot, no DOM snapshot, no trace. This
       # gap materially slowed diagnosing a 2026-08-24 flaky-fixture failure (root cause required
@@ -213,9 +295,33 @@ jobs:
       # indefinitely (observed live: PR #306's Playwright step failed and the shared
       # test.matchboard.football slot stayed stuck on its deployment until manually restored).
       # `if: failure()` covers every prior step in the job, not just this one.
-      - name: On any failure, restore Test slot to main baseline
-        if: failure() && steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
-        run: bash scripts/test-acceptance/restore-baseline-alias.sh
+      #
+      # Test Acceptance Recovery (2026-12-03, Remediation D):
+      # - `|| cancelled()` added — a run cancelled after the alias was assigned previously left the
+      #   Test slot stuck exactly like the PR #306 incident above; GitHub Actions does not run
+      #   `failure()`-gated steps on cancellation, only `cancelled()`- or `always()`-gated ones.
+      # - delegates to handle-acceptance-failure.sh (restore, then an accurate status comment)
+      #   instead of calling restore-baseline-alias.sh directly with no PR-visible record of the
+      #   outcome — see that script's own doc comment.
+      #
+      # Test Acceptance Recovery, Round 2 (2026-12-03, R868-2): Round 1 added
+      # `steps.deploy.outcome == 'success'` here specifically to avoid a harmless, redundant
+      # second restore+report when deploy.sh's OWN ERR trap had already handled a failure inside
+      # that one process. That gate is a real safety gap: a CANCELLED deploy step reports its
+      # outcome as `cancelled`, never `success` — so a run cancelled WHILE deploy.sh was mid-flight
+      # (after it had already created the Neon branch, pointed the Test environment's DATABASE_URL
+      # at it, and/or assigned the alias) skipped this step entirely, exactly the scenario this
+      # finding described. Removed: restore-baseline-alias.sh and post-status-comment.sh are both
+      # idempotent (re-asserting the same baseline, re-editing the same marked comment), so running
+      # this step unconditionally on every failure/cancellation — even when deploy.sh's own trap
+      # also ran — trades a harmless, occasional redundant call for never missing a required one.
+      # Neither this step nor deploy.sh's own TERM/INT trap is a *guarantee*: a sufficiently abrupt
+      # termination (a runner/host failure, or a kill too fast for either's grace period) can still
+      # leave nothing able to run at all — see the `acceptance-manual-recovery` job below, the
+      # independent path for exactly that remaining gap.
+      - name: On any failure or cancellation, restore Test slot to main baseline
+        if: (failure() || cancelled()) && steps.check.outputs.configured == 'true' && steps.docs-only.outputs.only_docs != 'true'
+        run: bash scripts/test-acceptance/handle-acceptance-failure.sh
 
   acceptance-cleanup:
     name: Clean up PR's Test slot resources
@@ -265,3 +371,163 @@ jobs:
       - name: Restore Test slot to main baseline, delete isolated resources
         if: steps.check.outputs.configured == 'true'
         run: bash scripts/test-acceptance/cleanup.sh
+
+  # Test Acceptance Recovery, Round 2 (2026-12-03, R868-2) — independent recovery path for an
+  # interruption severe enough that neither deploy.sh's own TERM/INT trap nor acceptance-deploy's
+  # later catch-all step ever got to run (e.g. a runner/host failure, or a cancellation killed too
+  # abruptly for either's grace period). Manually triggered only (see the `workflow_dispatch`
+  # trigger's own comment for why this never needs, and must never gain, a schedule). The shared
+  # `test-slot` concurrency group is what actually makes this safe to run at all: GitHub Actions
+  # queues this job behind any genuinely still-active acceptance-deploy/cleanup run rather than
+  # letting it execute concurrently, so it can never race or overwrite a newer, valid Test-slot
+  # owner — the exact "establish ownership before mutating" requirement this satisfies, entirely
+  # through infrastructure this file already has, with no new bespoke coordination logic.
+  acceptance-manual-recovery:
+    name: Manually restore Test slot to main baseline (independent recovery)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    # Test Acceptance Recovery, Round 3 (2026-12-03, R868-6): deliberately NOT declared here. This
+    # workflow already declares `concurrency: group: test-slot` at the WORKFLOW level above (line
+    # ~47), which governs every job in every run of this file, including this one — a job-level
+    # declaration of the SAME group name on a job inside that SAME run was pure duplication, not a
+    # second, independent safeguard: per GitHub Actions' own documented precedence rule, a job-level
+    # concurrency entry overrides (replaces, not adds to) the workflow-level one FOR THAT JOB alone,
+    # so this job would have been asking to additionally acquire a lock the run itself already
+    # holds — a redundant, confusing structure the run cannot cleanly reason about. The three OTHER
+    # files sharing this exact group name (test-db-migrate.yml's deploy-test-baseline job,
+    # ci-checks.yml's e2e job, visual-review-deploy.yml's own workflow-level declaration) are each
+    # the ONLY concurrency declaration in their file, so they don't have this problem — this was
+    # specific to declaring it twice, in the same file, for the same group.
+    #
+    # Test Acceptance Recovery, Round 4 (2026-12-03, R868-7): `issues: write` is required here too
+    # — this job both reads (verify-recovery-ownership.sh) and clears (restore-baseline-alias.sh)
+    # the Test-slot ownership record, the same GitHub Issue acceptance-deploy's own permissions
+    # comment above describes. Without it, the recovery job can never distinguish "nobody owns the
+    # slot" from "the ownership record is unreadable because this job lacks permission" — exactly
+    # the ambiguity R868-8's fail-closed decision logic depends on NOT existing.
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    env:
+      PR_NUMBER: ${{ inputs.pr_number }}
+      # Test Acceptance Recovery, Round 5 (2026-12-03, R868-11): threaded through to
+      # verify-recovery-ownership.sh, which only requires an exact-attempt match when these are
+      # non-empty — see that script's own comment.
+      WORKFLOW_RUN_ID: ${{ inputs.workflow_run_id }}
+      WORKFLOW_RUN_ATTEMPT: ${{ inputs.workflow_run_attempt }}
+      NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+      NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: Check required secrets are configured
+        id: check
+        run: |
+          if [ -z "$NEON_API_KEY" ] || [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
+            echo "Required secrets not fully configured; cannot run recovery."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.check.outputs.configured == 'true'
+      # Test Acceptance Recovery, Round 3 (2026-12-03, R868-5): concurrency only proves no OTHER
+      # run is executing at this exact instant — it does not prove THIS request, acted on by a
+      # human at some arbitrary later time, still targets the attempt that currently owns the
+      # slot. A newer PR may have deployed and been accepted in the meantime, and still
+      # legitimately owns it. Verify ownership BEFORE touching anything; see
+      # verify-recovery-ownership.sh's own comment for the full rationale and
+      # recovery-decision.mjs for the exact, unit-tested decision rule.
+      #
+      # Round 6 (2026-12-03, R868-15) — moved to run BEFORE any status comment is posted at all
+      # (previously "Record that manual recovery is in progress" ran first, unconditionally).
+      # Confirmed failure this fixes: PR A run 100 is interrupted; PR A run 101 later succeeds and
+      # now owns Test; a maintainer requests recovery of run 100; the OLD ordering posted
+      # RECOVERY_REQUIRED to PR A's SINGLE authoritative comment immediately — overwriting run
+      # 101's own ACCEPTED_ON_TEST status — before this check even ran, then overwrote it AGAIN
+      # with RECOVERY_STALE_SUPERSEDED once the (correct) staleness was established. Either write
+      # clobbers run 101's genuinely current, valid status, even though "nothing was touched" on
+      # the Vercel/Neon side. This step now runs FIRST and also exposes
+      # same_pr_different_attempt (recovery-decision.mjs's isSamePrDifferentAttempt, line 3 of
+      # verify-recovery-ownership.sh's output) — true exactly when the recorded owner is this SAME
+      # PR but a DIFFERENT (or unconfirmable) run, the one case where ANY write to the main
+      # comment — even "stale, superseded" — would overwrite a newer, currently valid attempt's
+      # own report. Every step below that touches the main comment is additionally gated on this
+      # being false.
+      - name: Verify this recovery request still owns (or nothing owns) the Test slot
+        id: verify-ownership
+        if: steps.check.outputs.configured == 'true'
+        run: |
+          set +e
+          OUTPUT="$(bash scripts/test-acceptance/verify-recovery-ownership.sh)"
+          EXIT_CODE=$?
+          set -e
+          echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
+          echo "same_pr_different_attempt=$(echo "$OUTPUT" | sed -n '3p')" >> "$GITHUB_OUTPUT"
+      # Round 6 (2026-12-03, R868-15) — recorded in THIS run's own job summary, never on the PR's
+      # single authoritative comment: "historical recovery outcomes can be recorded separately
+      # without creating another competing authoritative status." This run genuinely changed
+      # nothing (same_pr_different_attempt is only ever true alongside a STALE or UNKNOWN restore
+      # decision — see isSamePrDifferentAttempt's own comment for why PROCEED/NO_OP can never
+      # co-occur with it), so there is nothing destructive to report here, only an honest record
+      # of why this specific request was a no-op.
+      - name: Record a stale/unconfirmable recovery request for an older attempt of this PR — the current attempt's own status is left untouched
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.same_pr_different_attempt == 'true'
+        run: |
+          {
+            echo "### Manual recovery request did not affect PR #${PR_NUMBER}'s current attempt"
+            echo
+            echo "This request targeted run \`${WORKFLOW_RUN_ID}\`${WORKFLOW_RUN_ATTEMPT:+ (attempt \`${WORKFLOW_RUN_ATTEMPT}\`)} of PR #${PR_NUMBER}, but the Test-slot ownership record now names a different (newer, or at least not confirmably the same) attempt of this same PR as the current owner."
+            echo
+            echo "**Nothing was changed** — no shared Vercel/Neon resource was touched, and this PR's own authoritative status comment was deliberately left untouched, since overwriting it here could have clobbered a newer, currently valid attempt's own reported status."
+            echo
+            echo "Restore-decision exit code for the requested attempt: \`${{ steps.verify-ownership.outputs.exit_code }}\` (2 = a different attempt/PR owns the slot; 1 = could not be reliably determined)."
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Posted BEFORE attempting the restore itself, so there is an honest record that this PR's
+      # Test-slot state was uncertain and a maintainer intervened manually — even if this recovery
+      # attempt is itself then interrupted, the PR is left with "uncertain, recovery in progress"
+      # rather than whatever stale state its own run last managed to report. Only reached once the
+      # check above has confirmed this recovery request actually concerns the CURRENT attempt (or
+      # a genuinely different PR/unowned slot) — never when it would risk overwriting a newer
+      # attempt of the same PR.
+      - name: Record that manual recovery is in progress
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.same_pr_different_attempt != 'true'
+        run: bash scripts/test-acceptance/post-status-comment.sh RECOVERY_REQUIRED
+      - name: Install neonctl and vercel CLIs
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.same_pr_different_attempt != 'true'
+        run: npm install -g neonctl vercel
+      - name: Report a stale/superseded recovery request — a different PR owns the slot, nothing was touched
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '2' && steps.verify-ownership.outputs.same_pr_different_attempt != 'true'
+        run: bash scripts/test-acceptance/post-status-comment.sh RECOVERY_STALE_SUPERSEDED
+      - name: Report that ownership could not be established — nothing was touched, manual investigation required
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '1' && steps.verify-ownership.outputs.same_pr_different_attempt != 'true'
+        run: |
+          bash scripts/test-acceptance/post-status-comment.sh RECOVERY_UNKNOWN_STATE
+          exit 1
+      # Test Acceptance Recovery, Round 5 (2026-12-03, R868-10/11): NO_OP (exit 3) means Test
+      # already verifiably serves the baseline — restore-baseline-alias.sh is still safe to call
+      # again (idempotent), but calling it is unnecessary shared-environment mutation the Round 5
+      # brief explicitly asks this job to avoid; reported with the same FAILED_RESTORED state
+      # (the end result — Test correctly serving the baseline — is identical) but a distinct detail
+      # rather than claiming something was actively restored when nothing needed to be.
+      - name: Confirm Test slot already serves the baseline — no restoration needed
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '3'
+        run: |
+          bash scripts/test-acceptance/post-status-comment.sh FAILED_RESTORED \
+            "Test already verifiably served the main baseline — no shared mutation was necessary."
+      - name: Restore Test slot to main baseline
+        if: steps.check.outputs.configured == 'true' && steps.verify-ownership.outputs.exit_code == '0'
+        run: |
+          if bash scripts/test-acceptance/restore-baseline-alias.sh; then
+            bash scripts/test-acceptance/post-status-comment.sh FAILED_RESTORED \
+              "Restored via the independent manual-recovery workflow, not the automatic acceptance pipeline — the prior automatic status may have been stale."
+          else
+            echo "Manual recovery's own restore attempt failed." >&2
+            bash scripts/test-acceptance/post-status-comment.sh RESTORE_FAILED \
+              "Manual recovery's own restore attempt failed — see this workflow run's logs."
+            exit 1
+          fi

@@ -84,7 +84,10 @@ export default async function AppLayout({
 
   const content = (
     <OrgSlugProvider orgSlug={orgSlug}>
-      <OrgSlugCookieSetter orgSlug={orgSlug} />
+      {/* Test Acceptance Recovery, Round 2: deferToNestedRoute — on an org-scoped route, the
+          nested (app)/o/[orgSlug]/layout.tsx's own instance is always also active and is the sole
+          authoritative owner of this cookie there; see org-slug-cookie-setter.tsx's doc comment. */}
+      <OrgSlugCookieSetter orgSlug={orgSlug} deferToNestedRoute />
       {/* Touchline hoisted to the shell root (ADR-0134 Phase 10) — every route now renders
           inside this scope; PS 1.0's old bare-:root color tokens were removed from
           globals.css since nothing renders outside `.touchline` anymore. */}
