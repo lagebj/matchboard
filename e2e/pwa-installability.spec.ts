@@ -188,7 +188,18 @@ test.describe("standalone launch & start_url", () => {
     const page = await ctx.newPage();
     await page.goto("/o/test-club-a/settings");
 
-    const card = page.getByText("Install Matchboard", { exact: true });
+    // Test Acceptance Recovery (2026-12-03, Remediation A): scoped to the specific "App
+    // installation" section (settings-discovery-sections.tsx) via its stable, semantic heading,
+    // rather than a bare page-wide exact-text match — a real production acceptance run observed
+    // a strict-mode violation here ("resolved to 2 elements"), traced to a confirmed, separate
+    // defect (two nested layouts each independently firing the org-slug cookie Server Action,
+    // racing Next.js's automatic post-action router refresh — see
+    // org-slug-cookie-setter.tsx's doc comment) rather than this section ever intentionally
+    // containing two install cards. Scoping here is not a `.first()`/`.nth()` suppression: if
+    // this specific section ever genuinely contained two matching cards, this locator would still
+    // correctly fail with its own strict-mode violation.
+    const installSection = page.locator("section").filter({ has: page.getByRole("heading", { name: "App installation" }) });
+    const card = installSection.getByText("Install Matchboard", { exact: true });
     await expect(card).toBeVisible();
     // We never fake standalone here — the emulated browser is a normal tab.
     expect(await page.evaluate(() => matchMedia("(display-mode: browser)").matches)).toBe(true);

@@ -143,6 +143,11 @@ export default defineConfig({
         /ui-lab-gate-d\.spec\.ts/,
         /ui-lab-gate-e\.spec\.ts/,
         /scorebook-match-row-regression\.spec\.ts/,
+        // Test Acceptance Recovery, Round 3 (R868-4): needs the coach-multi-ab persona (real
+        // access to two organisations) to exercise the actual cross-organisation, same-cookie-jar
+        // scenario — running it under single-organisation coach-all-a as well would be redundant
+        // at best and silently non-representative at worst. See "chromium-multi-org" below.
+        /org-slug-cookie-tabs\.spec\.ts/,
       ],
     },
     {
@@ -153,6 +158,15 @@ export default defineConfig({
       },
       dependencies: ["setup"],
       testMatch: /authz-failure\.spec\.ts/,
+    },
+    {
+      name: "chromium-multi-org",
+      use: {
+        ...devices["Desktop Chrome"],
+        storageState: "e2e/.auth/coach-multi-ab.json",
+      },
+      dependencies: ["setup"],
+      testMatch: /org-slug-cookie-tabs\.spec\.ts/,
     },
     // Phone/tablet viewport matrix (Phase 2.18) — scoped to accessibility.spec.ts only, not
     // every spec: the point is catching responsive/adaptive-layout a11y issues at real device

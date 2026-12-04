@@ -1,6 +1,22 @@
 import { test, expect } from "@playwright/test";
 import { randomFutureMatchDate } from "./helpers/live-match-fixtures";
 
+// Test Acceptance Recovery (2026-12-03, Remediation C) — the canonical seed roster names every
+// A1 Blues player `Blues Player${i + 1}` (scripts/seed-test-dataset.ts), so an unanchored
+// `new RegExp(evidencePlayerName)` against "Blues Player1" also matches "Blues Player10"/"Blues
+// Player11" (any index sharing that numeric prefix) — confirmed directly: a local run against a
+// freshly seeded database produced a genuine `strict mode violation: ... resolved to 3 elements`
+// for exactly this reason, a reproducible "incorrect locator" defect independent of the originally
+// reported timeout flake, caught while verifying this file's other fix. Word-boundary-anchoring
+// (`\b`) disambiguates "Player1" from "Player10"/"Player11" — "1" and the following "0" are both
+// \w characters, so no boundary exists between them — while still matching inside the row's
+// longer accessible name (team name + the evidence caption text), which a full `^...$` anchor
+// would break.
+function wordBoundaryRegExp(text: string): RegExp {
+  const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${escaped}\\b`);
+}
+
 // C06-B (Gate C W2 remediation — PR #829) browser-level integration coverage: proves the real
 // completed-match positional evidence integration lands in the ACTUAL production Lineup/
 // Formation editor (`src/components/matches/match-tactics-panel.tsx` → `PlayerPicker`/
@@ -56,9 +72,18 @@ test("the real Lineup editor shows a candidate's real completed-match evidence, 
   // own history match rather than resetting it (the same disclosed tradeoff
   // live-match-fixtures.ts's own fixtures already accept), so a prior run's accumulated
   // evidence for the same real player is expected, not a bug.
-  const candidateRow = dialog.getByRole("button", { name: new RegExp(evidencePlayerName) });
-  await expect(candidateRow).toBeVisible();
-  await expect(candidateRow.getByText(/Played here in \d+ matches? \(\d+ min\)/)).toBeVisible();
+  const candidateRow = dialog.getByRole("button", { name: wordBoundaryRegExp(evidencePlayerName) });
+  // Test Acceptance Recovery (2026-12-03, Remediation C): both of these were the only two
+  // assertions in this spec with no explicit timeout (silently falling back to the global
+  // 5000ms default), inconsistent with every other real-data-dependent wait in this same test
+  // (10_000-20_000ms, immediately above and below). A real acceptance run's first attempt failed
+  // here ("element(s) not found", Timeout: 5000ms) and passed on retry — a flaky timeout, not a
+  // data or sync defect: the seed endpoint's POST response is awaited before navigation, so the
+  // evidence row genuinely exists in the database by the time the dialog opens; the candidate
+  // list's own positional-fit evidence computation simply needs more than 5s under real load,
+  // exactly like every other wait in this file already budgets for.
+  await expect(candidateRow).toBeVisible({ timeout: 10_000 });
+  await expect(candidateRow.getByText(/Played here in \d+ matches? \(\d+ min\)/)).toBeVisible({ timeout: 10_000 });
   await test.info().attach("c06b-player-picker-evidence", { body: await page.screenshot(), contentType: "image/png" });
 
   // Assign the evidence player — the coach's manual choice remains authoritative; evidence never

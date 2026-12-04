@@ -15,6 +15,12 @@ import { test as setup, type APIRequestContext } from "@playwright/test";
 //   following along" persona in a genuine two-actor scenario (reporter + follower), opened via
 //   a manual browser.newContext({ storageState }) rather than a dedicated Playwright project,
 //   since both personas are needed within the same test.
+// - coach-multi-ab: COACH role in BOTH Organisation A and Organisation B (Test Acceptance
+//   Recovery, Round 3, R868-4) — every other persona above has access to exactly one
+//   organisation, so none can exercise a real cross-organisation, same-cookie-jar scenario. Used
+//   by e2e/org-slug-cookie-tabs.spec.ts, whose whole point is two tabs of ONE session genuinely
+//   contending over the one shared x-matchboard-org-slug cookie across two different, equally
+//   legitimate organisations.
 
 const NAMESPACE = process.env.TEST_AGENT_AUTH_NAMESPACE ?? "test-agent.matchboard.football";
 // Auth.js's callback route is /api/auth/callback/<provider id>, not the generic "credentials" —
@@ -73,4 +79,8 @@ setup("authenticate as viewer-a", async ({ request }) => {
 
 setup("authenticate as coach-a1", async ({ request }) => {
   await authenticateAndSaveState(request, `coach-a1@${NAMESPACE}`, "e2e/.auth/coach-a1.json");
+});
+
+setup("authenticate as coach-multi-ab", async ({ request }) => {
+  await authenticateAndSaveState(request, `coach-multi-ab@${NAMESPACE}`, "e2e/.auth/coach-multi-ab.json");
 });
