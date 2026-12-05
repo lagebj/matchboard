@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
 // Test Acceptance Recovery, Round 4 (2026-12-03) — R868-9 real browser-level coverage.
 //
@@ -22,15 +22,34 @@ import { test, expect } from "@playwright/test";
 // production navigation. The Settings page additionally renders the organisation's own name
 // ("Matchboard Test Club" for test-club-a, "Other Test Club" for test-club-b), giving a reliable,
 // content-level signal for the authorization-integrity scenario below.
+//
+// Confirmed live (2026-12-05, PR #867/#868/#879 investigation) — once the membership-fixture gap
+// (issue tracked separately) stopped masking this file's real first-ever execution, two further,
+// independent pre-existing defects surfaced:
+//   1. A page-wide `getByText(..., { exact: true })` for the organisation name resolves to TWO
+//      elements (one inside `main`, one elsewhere in the DOM — Next.js keeps a hidden prefetched
+//      copy of a page's own content around during client-side navigation; getByText matches that
+//      hidden duplicate's text even though it never becomes visible). Scoping to `getByRole("main")`
+//      disambiguates without weakening what's asserted — it still requires the exact org name to be
+//      visible, just unambiguously in the actual rendered content area.
+//   2. `page.goBack({ waitUntil: "networkidle" })` times out outright — this app, like most with
+//      any background polling/analytics, never reaches a sustained zero-in-flight-requests window,
+//      which is exactly why the Playwright team documents `networkidle` as discouraged. The
+//      subsequent locator action (`.click()` on the next link) already auto-waits for the page to
+//      be interactive, so no explicit wait condition is needed on `goBack()` itself.
+function mainText(page: Page, text: string) {
+  return page.getByRole("main").getByText(text, { exact: true });
+}
+
 test.describe("org-slug cookie remains correct across two real organisations and two tabs (coach-multi-ab)", () => {
   // Scenarios 1 + 2 (cross-tab organisation switching; cached-layout sibling-route navigation).
   test("two tabs, two organisations: each tab reestablishes its own org on sibling-route client-side navigation, surviving the other tab's concurrent write", async ({ page }) => {
     await page.goto("/o/test-club-a/settings");
-    await expect(page.getByText("Matchboard Test Club", { exact: true })).toBeVisible();
+    await expect(mainText(page, "Matchboard Test Club")).toBeVisible();
 
     const tabB = await page.context().newPage();
     await tabB.goto("/o/test-club-b/settings");
-    await expect(tabB.getByText("Other Test Club", { exact: true })).toBeVisible();
+    await expect(mainText(tabB, "Other Test Club")).toBeVisible();
 
     const cookieValue = async () =>
       (await page.context().cookies()).find((c) => c.name === "x-matchboard-org-slug")?.value;
@@ -55,14 +74,15 @@ test.describe("org-slug cookie remains correct across two real organisations and
     await expect.poll(cookieValue).toBe("test-club-b");
 
     // Repeat A -> B -> A, proving this isn't a one-shot correction. `goBack()` still exercises
-    // Next.js's own client-side router (popstate), never a full reload.
-    await page.goBack({ waitUntil: "networkidle" });
+    // Next.js's own client-side router (popstate), never a full reload. No `waitUntil` here — see
+    // this file's top-of-file comment; the following `.click()` already auto-waits for the page.
+    await page.goBack();
     await page.getByRole("link", { name: /Rules and policy/i }).click();
     await expect(page).toHaveURL(/\/o\/test-club-a\/rules/);
     await expect(page.getByText("Something went wrong")).toHaveCount(0);
     await expect.poll(cookieValue).toBe("test-club-a");
 
-    await tabB.goBack({ waitUntil: "networkidle" });
+    await tabB.goBack();
     await tabB.getByRole("link", { name: /Rules and policy/i }).click();
     await expect(tabB).toHaveURL(/\/o\/test-club-b\/rules/);
     await expect(tabB.getByText("Something went wrong")).toHaveCount(0);
@@ -87,7 +107,7 @@ test.describe("org-slug cookie remains correct across two real organisations and
     await expect(page.getByText("Something went wrong")).toHaveCount(0);
     await page.getByRole("link", { name: /Groups and access/i }).click();
     await expect(page).toHaveURL(/\/o\/test-club-a\/groups/);
-    await page.goBack({ waitUntil: "networkidle" });
+    await page.goBack();
     await page.getByRole("link", { name: /Rules and policy/i }).click();
     await expect(page).toHaveURL(/\/o\/test-club-a\/rules/);
 
@@ -130,17 +150,17 @@ test.describe("org-slug cookie remains correct across two real organisations and
   // authorization error.
   test("explicit URL organisation context remains authoritative regardless of the shared cookie's recent history — no cross-organisation content leakage", async ({ page }) => {
     await page.goto("/o/test-club-b/settings");
-    await expect(page.getByText("Other Test Club", { exact: true })).toBeVisible();
+    await expect(mainText(page, "Other Test Club")).toBeVisible();
     await expect(page.getByText("Matchboard Test Club", { exact: true })).toHaveCount(0);
 
     await page.goto("/o/test-club-a/settings");
-    await expect(page.getByText("Matchboard Test Club", { exact: true })).toBeVisible();
+    await expect(mainText(page, "Matchboard Test Club")).toBeVisible();
     await expect(page.getByText("Other Test Club", { exact: true })).toHaveCount(0);
 
     // Immediately back to B, right after A's navigation just wrote the cookie to "a" — the
     // stalest-cookie moment possible for B's own page.
     await page.goto("/o/test-club-b/settings");
-    await expect(page.getByText("Other Test Club", { exact: true })).toBeVisible();
+    await expect(mainText(page, "Other Test Club")).toBeVisible();
     await expect(page.getByText("Matchboard Test Club", { exact: true })).toHaveCount(0);
   });
 });

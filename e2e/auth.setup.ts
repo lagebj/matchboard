@@ -69,6 +69,39 @@ async function authenticateAndSaveState(
   await request.storageState({ path: storageStatePath });
 }
 
+// Confirmed failure (2026-12-04/05, PR #867/#868 investigation) — a successful sign-in here only
+// proves `/api/auth/test-agent` upserted a `User` row and Auth.js issued a session; it proves
+// nothing about organisation membership, since that endpoint never touches
+// `OrganisationMembership` at all. A persona whose membership rows are missing from the deployed
+// Test database's isolated branch (confirmed root cause of a real incident: a long-lived,
+// reused PR branch predated this persona's own membership rows being added to the canonical
+// seed) still authenticates successfully here, then fails much later and much less clearly —
+// four separate org-slug-cookie-tabs.spec.ts tests each timing out on a redirect to
+// `/organisations`, with no indication *why* the authenticated user ended up there.
+//
+// This checks the real, deployed application's own authorization state directly — the actual
+// `/organisations` page this persona would see, server-rendered with its real
+// `OrganisationMembership` query — never the user's email address, and never a mock. A missing
+// membership fails fast, here, with an unambiguous message, instead of as a confusing pile of
+// browser-test timeouts in a completely different spec file.
+async function verifyOrganisationAccess(request: APIRequestContext, orgNames: readonly string[]): Promise<void> {
+  const response = await request.get("/organisations");
+  if (!response.ok()) {
+    throw new Error(`e2e/auth.setup.ts: GET /organisations returned ${response.status()} while verifying organisation access.`);
+  }
+  const html = await response.text();
+  const missing = orgNames.filter((name) => !html.includes(name));
+  if (missing.length > 0) {
+    throw new Error(
+      `Test prerequisite failed: this persona lacks membership in: ${missing.join(", ")}. ` +
+        "The deployed Test database's isolated branch is missing one or more canonical " +
+        "OrganisationMembership rows for this persona — see ensure-canonical-personas.ts " +
+        "(scripts/test-acceptance/) for the repair this acceptance deploy is supposed to have " +
+        "already applied.",
+    );
+  }
+}
+
 setup("authenticate as coach-all-a", async ({ request }) => {
   await authenticateAndSaveState(request, `coach-all-a@${NAMESPACE}`, "e2e/.auth/coach.json");
 });
@@ -83,4 +116,8 @@ setup("authenticate as coach-a1", async ({ request }) => {
 
 setup("authenticate as coach-multi-ab", async ({ request }) => {
   await authenticateAndSaveState(request, `coach-multi-ab@${NAMESPACE}`, "e2e/.auth/coach-multi-ab.json");
+  // Required by this persona's whole purpose (see the setup block comment above this file's
+  // namespace constant) — e2e/org-slug-cookie-tabs.spec.ts has no meaning at all for a
+  // single-organisation user.
+  await verifyOrganisationAccess(request, ["Matchboard Test Club", "Other Test Club"]);
 });

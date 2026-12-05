@@ -276,6 +276,22 @@ DATABASE_URL="$(neonctl_ connection-string "$BRANCH_NAME" --pooled \
 echo "== Applying migrations to ${BRANCH_NAME} =="
 DIRECT_URL="$DIRECT_URL" npx prisma migrate deploy
 
+# Confirmed failure (2026-12-04/05, PR #867/#868 investigation) — a long-lived, REUSED PR branch
+# (deploy.sh never recreates one that already exists) does not retroactively pick up canonical
+# test-persona fixture data added to scripts/seed-test-dataset.ts AFTER that branch was first
+# created; a brand-new branch forked from a `test` parent that itself predates such an addition
+# has the identical gap. `coach-multi-ab`'s two documented organisation memberships were missing
+# this way, which authenticated successfully (the test-agent auth provider only ever upserts the
+# `User` row) but made every real authorization check correctly find zero eligible memberships
+# and redirect to `/organisations` — see ensure-canonical-personas.ts's own header comment for
+# the full root-cause trace. Isolated to this PR's own Neon branch, exactly like the migration
+# just above — never touches the shared Vercel/Neon resources MUTATION_PHASE is tracking, so no
+# phase transition is needed here. Deliberately additive/idempotent (see that script's own
+# comment) — this never deletes or weakens anything, and fails loudly if a persona or
+# organisation the canonical seed is supposed to have already created is missing outright.
+echo "== Ensuring canonical test-persona organisation memberships on ${BRANCH_NAME} =="
+MATCHBOARD_ENV=test DIRECT_URL="$DIRECT_URL" npx tsx "$SCRIPT_DIR/ensure-canonical-personas.ts"
+
 echo "== Pointing the test Custom Environment at ${BRANCH_NAME} =="
 # Round 6 (2026-12-03, R868-14): set BEFORE attempting either call below, pessimistically — an
 # uncertain outcome from either upsert_test_env_var call (a command that returns an error after
