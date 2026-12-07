@@ -2,11 +2,18 @@
 
 Architectural and policy decisions that block one or more adoption units in
 `PRODUCTION_CONTRACTS.md`. Each entry states the exact decision required, the consequence of each
-viable option, a recommendation where evidence supports one, and which contracts it blocks. Items
-already decided (even if not yet implemented) are listed in "Already decided" for traceability,
-not because they're open — see each adoption unit's own classification for implementation status.
+viable option, a recommendation where evidence supports one, and which contracts it blocks.
 
-## Open decisions
+**Status as of 2026-12-08 (PR #881 remediation):** all twelve decisions below (`DR-1` through
+`DR-12`) have been explicitly approved by the product owner and are recorded as ADR-0163 through
+ADR-0172 — except `DR-8` (an engineering remediation, not a policy decision, per the product
+owner's explicit instruction not to generate an ADR for it) and `DR-12` (an audit requirement,
+likewise deliberately not recorded as a new ADR). **A decision being recorded here is not the
+same as it being implemented** — every entry below states its implementation status explicitly;
+most read "not started." Items that were already decided before this remediation (e.g. ADR-0160)
+remain in the separate "Already decided" table below, unchanged.
+
+## Decisions
 
 ### DR-1 — Selection vs. MatchLineup: which model owns "who's playing"?
 
@@ -172,19 +179,84 @@ not because they're open — see each adoption unit's own classification for imp
   migration work.
 - **Blocks:** `AU-A5`.
 
-### DR-8 — Backfill `sourcePr` on Gate C W2–W3 / D / E manifests
+### DR-8 — Cross-PR approval-provenance remediation for `visual-authority:status`
 
-- **Record:** none — a tooling gap found during this Gate F pass, documented in
-  `DESIGN_AUTHORITY_REGISTER.md`'s "Tooling gap" section.
-- **Decision required:** none, really — this is a mechanical fix, not a policy question. Listed
-  here only so it isn't lost: backfill the `sourcePr` field (or an equivalent provenance pointer)
-  on the 53 manifests this register had to reconstruct by hand, so
-  `npm run visual-authority:status` stops reporting `UNVERIFIABLE` for them.
-- **Recommendation:** file as a GitHub issue per `docs/agents/issue-and-arr-workflow.md` (a plain
-  defect, not architectural residue) rather than fixed inline in this Gate F PR, since Gate F does
-  not change production/tooling code.
-- **Blocks:** nothing functionally (the live gate is unaffected) — it blocks future *retrospective
-  traceability*, which is exactly what this register needed to reconstruct by hand.
+**Status: engineering remediation, not a new product-policy decision (per the product owner's
+explicit instruction, 2026-12-08) — recorded here as a specification, not implemented in this
+docs-only PR.**
+
+- **Record:** none — a tooling gap found during the original Gate F pass, re-specified during the
+  2026-12-08 PR #881 remediation after independent review (F881-03) found the originally proposed
+  fix ("backfill `sourcePr` on 53 manifests") insufficient and potentially unsafe.
+- **Why the original proposal was insufficient:** a bare metadata backfill does not, by itself,
+  make `visual-authority:status` correct, for two reasons confirmed by reading the actual
+  resolution code (`scripts/visual-authority/status-report.mjs`, `run-gate.mjs`,
+  `resolve-approval.mjs`, `fingerprint.mjs`):
+  1. **The retrospective reporter only ever checks one PR's comment thread per scenario** — the
+     PR named by `sourcePr`. A real approval posted on a *later* PR that touched the same
+     scenario's `componentOwners` (the documented, disclosed limitation in
+     `status-report.mjs`'s own header comment) is invisible to it regardless of whether
+     `sourcePr` is populated, unless the resolver is changed to look across every PR that could
+     plausibly apply.
+  2. **Fingerprint currency must be verified, not assumed.** Both `run-gate.mjs` and
+     `status-report.mjs` compute each scenario's visual-content fingerprint from the content of
+     its own `componentOwners` files (`computeFingerprint(scenario.componentOwners, ...)`) — not
+     from `candidate_manifest.json`'s own JSON content. Under today's exact wiring, adding a
+     `sourcePr` field to a manifest entry does **not** itself change that computation. However,
+     `fingerprint.mjs` also exports `isFingerprintRelevant()`/`stripApprovalMetadata()` —
+     broader, manifest-inclusive fingerprint scaffolding that is currently **unused** by either
+     real call site (confirmed by grep: referenced only from that module's own unit test). This is
+     either dead code or an intended-but-unfinished broader fingerprint. Any remediation work
+     must explicitly re-verify which is true, and re-verify it again after any future change to
+     `fingerprint.mjs`'s call sites — a careless backfill implementation is exactly the kind of
+     change that could silently start mattering if that scaffolding is ever wired in.
+- **Required result — a technically sound remediation specification** (not implemented here):
+  1. **Authoritative approval source:** the full GitHub PR-comment ledger across every PR whose
+     diff intersects a scenario's `componentOwners` (not limited to one "introducing" PR) — the
+     same set `resolve-approval.mjs`'s `unscopedScenarioIds()` already knows how to compute for a
+     single PR, generalized across all PRs touching that scenario over time.
+  2. **Historical revision verification:** for any candidate approval record (existing
+     `sourcePr`, or a resolved cross-PR match), verify it against the scenario's own
+     `computeFingerprint(componentOwners)` output at that revision vs. the current revision —
+     never trust a bare PR pointer or a backfilled field without this check.
+  3. **Cross-PR decision ordering:** when more than one PR's comment thread could apply to a
+     scenario (because its `componentOwners` were touched by multiple PRs over time), evaluate
+     all of them and take the chronologically most recent applicable command — not just the
+     introducing PR's thread.
+  4. **Rejection precedence:** a `/visual-reject` must override an earlier `/visual-approve` for
+     the same scenario when it is the more recent command across the full cross-PR ledger, exactly
+     as the existing single-PR resolver already does within one PR's thread.
+  5. **Scenario-specific scope:** apply `resolve-approval.mjs`'s existing scoped/unscoped
+     resolution rule per PR, using that PR's own diff — never treat an unscoped approval on one PR
+     as blanket coverage for every PR that ever touched the scenario.
+  6. **Fingerprint preservation:** confirm (test, don't assume) that any implementation change
+     does not alter any existing scenario's computed fingerprint as a side effect of the fix
+     itself — if `isFingerprintRelevant()` is deliberately wired in as part of this fix, its
+     interaction with `sourcePr`/`approval` field changes must be explicitly tested, not inferred
+     from today's `componentOwners`-only behavior.
+  7. **Missing or incomplete evidence:** a scenario with no resolvable approval across the full
+     cross-PR ledger must continue to report `UNVERIFIABLE` — never guess, never default to
+     `CANDIDATE` or `APPROVED`.
+  8. **Regression cases to cover:** (a) a scenario approved on PR A, whose `componentOwners`
+     are later touched and re-approved on PR B — the resolver must report PR B's state, not PR
+     A's stale one; (b) the same scenario later rejected on PR C — rejection wins; (c) a
+     backfilled or inferred `sourcePr` must never retroactively mark a scenario `APPROVED` if no
+     comment ever actually approved it at a verified-current fingerprint.
+- **Recommendation:** file this specification as a GitHub issue per `docs/agents/issue-and-arr-
+  workflow.md` (a plain defect/tooling gap, not architectural residue) rather than implemented
+  inline in this Gate F PR, since Gate F does not change production/tooling code. The approval
+  resolver and manifests remain unmodified by this PR.
+- **Interim guidance for Gate G:** every `OWNER_APPROVED*` (asterisked) entry in
+  `DESIGN_AUTHORITY_REGISTER.md` is a manual reconstruction from the PR-comment ledger, **not**
+  independently fingerprint-reverified by this mechanism. Treat it as provisional evidence of a
+  real historical approval, not as equivalent confidence to a tool-verified `OWNER_APPROVED`/
+  `GOLDEN_PUBLISHED` state. Do not assume a historical `/visual-approve` remains valid for a
+  scenario's *current* content without independently checking its fingerprint (e.g. by touching
+  that scenario's files in a PR and letting the live, PR-scoped gate evaluate it fresh).
+- **Blocks:** nothing functionally (the live, PR-scoped gate is unaffected by this gap — it only
+  ever evaluates its own PR's diff and comment thread) — it blocks *retrospective traceability*,
+  which is exactly what this register needed to reconstruct by hand, and leaves the 53
+  `OWNER_APPROVED*` entries provisional until fixed.
 
 ## Already decided (cited for traceability, not open)
 

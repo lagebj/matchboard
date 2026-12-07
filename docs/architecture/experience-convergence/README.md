@@ -5,6 +5,16 @@ production implementation contracts. It is a specification and readiness phase o
 **not** authorize Gate G production implementation, does not promote any candidate to golden
 status, and does not change production UI, schema, or business logic.
 
+**2026-12-08 remediation note:** the twelve decisions this document set originally left open in
+`DECISION_REGISTER.md` have since been explicitly approved by the product owner and recorded as
+ADR-0163 through ADR-0172 (`docs/adr/`), with the affected ARRs (`ARR-0051`, `ARR-0052`,
+`ARR-0055`, `ARR-0056`, `ARR-0057`) updated to `Dispositioned`. This same pass corrected two
+factual errors an independent review found (`F881-01`: `AU-A8`/`AU-D6c` wrongly claimed
+Assistant Coach promote/dismiss was simulated — it is real and already shipped; `F881-02`: three
+`NEW_CAPABILITY` contracts had vague acceptance criteria masquerading as implementation-ready) and
+replaced an insufficient tooling-remediation proposal with a sound one (`F881-03`, `DR-8`). See
+`GATE_F_ACCEPTANCE.md` §D/§E for the full decision-consolidation and remediation record.
+
 Read this file first, then the document that matches what you need:
 
 | Document | Answers |

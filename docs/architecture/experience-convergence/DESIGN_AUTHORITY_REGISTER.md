@@ -57,8 +57,12 @@ Gate D, or all of Gate E** — 53 of 118 scenarios. For those, the tool reports 
 comment naming that exact scenario exists on a later PR. This register reconstructs those 53
 states by hand (see each row's evidence column); the live, PR-scoped `Visual Authority Gate` CI
 check is unaffected by this gap (it only ever evaluates its own PR's diff and comment thread), so
-no merged PR was incorrectly gated — this is a reporting/traceability gap, not a safety gap. See
-`DECISION_REGISTER.md` for the recommended fix (backfill `sourcePr` on the affected manifests).
+no merged PR was incorrectly gated — this is a reporting/traceability gap, not a safety gap.
+**Correction (2026-12-08, F881-03):** a bare metadata backfill of `sourcePr` is not by itself a
+sufficient fix — see `DECISION_REGISTER.md`'s `DR-8` for the full technical remediation
+specification (cross-PR provenance resolution, fingerprint re-verification, rejection precedence),
+none of which is implemented by this PR. Every `OWNER_APPROVED*` entry below remains **provisional**
+until that remediation ships and re-verifies it.
 
 ## PR #867's approval, scoped precisely (per the brief's explicit instruction)
 

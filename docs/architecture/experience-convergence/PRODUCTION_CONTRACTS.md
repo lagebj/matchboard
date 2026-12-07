@@ -41,10 +41,10 @@ stays conditional regardless of how approved its visual design is.
 - **Owners (existing, real):** the production evidence engine and match-report read paths (per Gate A reconciliation).
 - **Design authority:** `GOLDEN_PUBLISHED`.
 - **Current state:** reuses the real evidence engine and match reports read-only; correct for 5 of 6 sub-scenarios.
-- **Target behavior:** A04-S4 ("CONFLICT" — two sources disagree) has no owner-approved priority order for which source wins.
-- **Domain contract:** blocked on `DR-9` (see below) for S4 only; S1/S2/S3/S5/S6 need no new decision.
-- **Classification:** `PRESENTATION_ADOPTION` (S1/S2/S3/S5/S6) + `POLICY_DECISION_REQUIRED` (S4).
-- **Acceptance criteria:** S1/S2/S3/S5/S6 adopt directly; S4 is not implemented until a conflicting-source priority rule is decided (new Decision Register item `DR-9`, added below).
+- **Target behavior:** A04-S4 ("CONFLICT" — two sources disagree) is now governed by `DR-9`/ADR-0170 (2026-12-08): display the contradiction with provenance for each source, never fabricate a consensus value.
+- **Domain contract:** `DR-9`/ADR-0170 for S4 only; S1/S2/S3/S5/S6 need no decision at all. The presentation itself (authoritative-fact / supporting / contradicting / unresolved-conflict vocabulary) has not been built yet.
+- **Classification:** `PRESENTATION_ADOPTION` (S1/S2/S3/S5/S6) + `POLICY_DECISION_REQUIRED` (S4 — decision recorded, implementation pending).
+- **Acceptance criteria:** S1/S2/S3/S5/S6 adopt directly; S4 implements ADR-0170's unresolved-conflict presentation exactly (both sources shown with provenance, no fabricated single value).
 
 ### `AU-A4` — Position visualization refactor (A06)
 
@@ -85,9 +85,9 @@ stays conditional regardless of how approved its visual design is.
 - **Design authority:** `INVALID_OR_STALE`, same note as `AU-A6a`.
 - **Current state:** illustrative only — `MatchLineupAssignment` has no revision/version/fingerprint field (`prisma/schema.prisma`, independently confirmed).
 - **Target behavior:** detect and surface a genuine concurrent-edit conflict, not simulate one.
-- **Domain contract:** blocked on `DR-1` (Selection/MatchLineup ownership) then `DR-3` (concurrency field) — do not add a revision field to `MatchLineupAssignment` until `DR-1` names it the canonical "who's playing" model, or the field may land on the wrong table.
-- **Classification:** `NEW_CAPABILITY` + `POLICY_DECISION_REQUIRED`.
-- **Acceptance criteria:** not started until `DR-1` and `DR-3` resolve; once resolved, a Gate G slice adds the concurrency field to whichever model was named canonical and wires real conflict detection, with its own acceptance criteria defined at that time.
+- **Domain contract:** `DR-1`/ADR-0163 (Selection/MatchLineup stay distinct, consistency contract) and `DR-3`/ADR-0165 (concurrency) are both **decided** — implementation is sequenced as Slice G8 then Slice G9 in `DEPENDENCY_GRAPH.md`: do not add a revision field to `MatchLineupAssignment` until Slice G8's consistency-contract enforcement lands, or the field may land ahead of the model it depends on.
+- **Classification:** `NEW_CAPABILITY` + `POLICY_DECISION_REQUIRED` (decision recorded; implementation pending).
+- **Acceptance criteria:** not started until Slices G8 and G9 land; once they do, this slice adds the concurrency field to the model ADR-0163 names canonical and wires real conflict detection, with its own acceptance criteria defined at that time.
 
 ### `AU-A7a` — Match-day quick-add (A09-S6)
 
@@ -110,13 +110,39 @@ stays conditional regardless of how approved its visual design is.
 ### `AU-A8` — Assistant Coach presentation/activation parity (A05, A08)
 
 - **Target:** Player Detail Assistant Coach region.
-- **Owners:** `src/components/ai/assistant-coach-hypothesis-panel.tsx`, `src/components/touchline/today/today-assistant-coach-panel.tsx`, `src/app/(app)/o/[orgSlug]/players/[playerId]/assistant-coach-actions.ts`.
+- **Owners:** `src/components/ai/assistant-coach-hypothesis-panel.tsx`, `src/lib/ai/presentation/player-assistant-coach-hypotheses.ts` (`getPlayerAssistantCoachHypotheses()`), `src/app/(app)/o/[orgSlug]/players/[playerId]/assistant-coach-actions.ts`, `src/app/(app)/o/[orgSlug]/players/[playerId]/page.tsx` (lines 378, 466).
 - **Design authority:** `GOLDEN_PUBLISHED`.
-- **Current state:** real pipeline, gating (`isAiCapabilityEnabled`), and mutation actions already exist. `AssistantCoachHypothesisPanel` calls `useOrgSlug()` directly and self-fetches — not fixture-injectable.
-- **Target behavior:** no behavior change; same panel, adoptable via props instead of self-fetch.
+- **Correction (F881-01, independent review, 2026-12-08):** the original version of this contract
+  claimed `AssistantCoachHypothesisPanel` "calls `useOrgSlug()` directly and self-fetches — not
+  fixture-injectable" and classified this unit `PRESENTATION_REFACTOR` pending a props-injection
+  seam. **That was factually wrong, confirmed by re-reading the component and its production call
+  site directly:**
+  - `AssistantCoachHypothesisPanel({ hypotheses, actions? })` already takes `hypotheses` as a prop
+    (never self-fetched) and an optional `actions` override, added during Gate C W3 remediation
+    specifically so a non-production caller (UI Lab) can substitute its own confirm/dismiss
+    handlers. `useOrgSlug()` is used only to pass an argument to the *real* Server Action when no
+    override is supplied — it is not a self-fetch.
+  - Production already mounts this exact component with real data:
+    `players/[playerId]/page.tsx:378` calls the real `getPlayerAssistantCoachHypotheses()` loader,
+    and line 466 renders `<AssistantCoachHypothesisPanel hypotheses={assistantCoachHypotheses} />`
+    with no override — the real actions run directly.
+  - `confirmAssistantCoachHypothesisAction()`/`dismissAssistantCoachHypothesisAction()`
+    (`assistant-coach-actions.ts`) are real, authenticated, tenant-scoped Server Actions that
+    already persist the decision (state → `PROMOTED`/`DISMISSED`; promotion creates a real
+    `DevelopmentThread` + observation with provenance preserved).
+  - The one real gap the original A05 manifest disclosed (`knownGaps`: "Promote/dismiss are
+    simulated locally, not the real server actions — see BLOCKERS.md W4-BLK-10") was true **when
+    Gate A W4 was authored**, before the `actions` override existed — it was closed by Gate C W3's
+    later production remediation and is stale, not current.
+- **Current state:** fully conformant. Real loader → real hypotheses → real panel (with its
+  already-existing injection seam) → real, persisting actions, already wired together in
+  production exactly as A05/A08 demonstrate.
+- **Target behavior:** no change — the approved design is already what production does.
 - **Domain contract:** unchanged.
-- **Classification:** `PRESENTATION_REFACTOR`.
-- **Acceptance criteria:** `AssistantCoachHypothesisPanel` accepts injected state as an alternative to self-fetching (same real data shape either way); existing self-fetching call sites keep working unmodified; UI Lab and production can mount the identical component.
+- **Classification:** `ALREADY_CONFORMANT`.
+- **Acceptance criteria:** none — adopt directly. (Evidence this finding is closed: direct
+  reads of `assistant-coach-hypothesis-panel.tsx`, `assistant-coach-actions.ts`, and
+  `players/[playerId]/page.tsx` on 2026-12-08, cited above by line number.)
 
 ### `AU-A9` — Structured lineup proposal review (A10-*)
 
@@ -124,9 +150,9 @@ stays conditional regardless of how approved its visual design is.
 - **Design authority:** `INVALID_OR_STALE` (stale since 2026-10-16) — needs a fresh `/visual-approve`.
 - **Current state:** no structured mutation payload exists anywhere in production; `PlannedMatchAdvisorViewModel` only carries free-text `insights`.
 - **Target behavior:** out of scope to define here — this is A10's Gate A-side instance of the same capability Gate E's E08 demonstrates (see `AU-E8`); the two should ship as one capability, not two.
-- **Domain contract:** blocked on `DR-1`, `DR-3`, `DR-4` (all below).
-- **Classification:** `NEW_CAPABILITY` + `POLICY_DECISION_REQUIRED`.
-- **Acceptance criteria:** not started until `DR-1`/`DR-3`/`DR-4` resolve; re-approval of A10 obtained before any implementation PR references it as approved.
+- **Domain contract:** `DR-1`/ADR-0163, `DR-3`/ADR-0165, `DR-4`/ADR-0166 are all **decided** — see `AU-E8` for the full reference pipeline shape to reuse. Implementation sequenced as Slices G8→G9→G10 in `DEPENDENCY_GRAPH.md`.
+- **Classification:** `NEW_CAPABILITY` + `POLICY_DECISION_REQUIRED` (decision recorded; implementation pending).
+- **Acceptance criteria:** not started until Slices G8/G9/G10 land; re-approval of A10 obtained before any implementation PR references it as approved (its design authority is currently `INVALID_OR_STALE`).
 
 ### `AU-A10` — Qualitative evidence extraction & guarded profile-change review (A11-*)
 
@@ -178,17 +204,48 @@ stays conditional regardless of how approved its visual design is.
 - **Target:** a dedicated Event Match Details route (does not exist today).
 - **Design authority:** `OWNER_APPROVED`.
 - **Current state:** no dedicated Event Match Details route; issue #696 (OPEN) names the gap at the Match Insights domain-layer level.
-- **Domain contract:** blocked on `DR-6` (does Event get a standalone route, or does parity stop at the already-shared post-match shell?).
-- **Classification:** `NEW_CAPABILITY` + `POLICY_DECISION_REQUIRED`.
-- **Acceptance criteria:** not started until `DR-6` resolves.
+- **Domain contract:** `DR-6`/ADR-0168 (2026-12-08) — **decided**: Event gets a dedicated route with League parity, built on shared Match Details components, not an independent reimplementation.
+- **Classification:** `NEW_CAPABILITY` + `POLICY_DECISION_REQUIRED` (decision recorded; implementation pending — see `DEPENDENCY_GRAPH.md` Slice G13).
+- **Acceptance criteria:** ships as one implementation with `AU-E2a`, per ADR-0168; not started yet.
 
 ### `AU-B4` — Assistant Coach longitudinal match context (B07-*)
 
-- **Target:** `CompletedMatchAdvisorPanel` / `src/lib/ai/presentation/completed-match-advisor.ts`.
+- **Target:** `CompletedMatchAdvisorPanel` / `src/lib/ai/presentation/completed-match-advisor.ts` —
+  **not** the same component as `AU-A8`'s `AssistantCoachHypothesisPanel`; do not conflate the two
+  when scoping Gate G work (F881-01 correction note).
 - **Design authority:** `OWNER_APPROVED`.
-- **Current state:** B07-TRIVIAL-FACT's presentation is `ALREADY_CONFORMANT`-adjacent (real pipeline, needs the same injection-seam work as `AU-A8`/`AU-B1`). B07-HISTORICAL-PATTERN's 6-`SourceRecord` cross-match evidence drilldown is new — production's Advisor pipeline doesn't yet persist/expose evidence at that granularity.
+- **Current state:** B07-TRIVIAL-FACT's presentation is `ALREADY_CONFORMANT`-adjacent (real
+  pipeline; `viewModel` is already a prop, not self-fetched). It genuinely still needs an
+  actions-injection seam, unlike `AU-A8`'s panel: `ClarifyCard`/`DevelopmentSuggestionCard` call
+  `answerAiInsightClarificationAction`/`confirmAiDevelopmentSuggestionAction` directly with no
+  override parameter (confirmed by reading the component, 2026-12-08 — this specific claim was
+  re-verified, not retracted, during the F881-01 correction pass). B07-HISTORICAL-PATTERN's
+  6-`SourceRecord` cross-match evidence drilldown is new — production's Advisor pipeline doesn't
+  yet persist/expose evidence at that granularity.
 - **Classification:** `PRESENTATION_ADOPTION` (trivial-fact) + `NEW_CAPABILITY` (historical-pattern drilldown).
-- **Acceptance criteria:** trivial-fact case adopts once `CompletedMatchAdvisorPanel` has an injection seam; historical-pattern case needs a new evidence-persistence design (not specified further here — scope it as its own Gate G slice once prioritized, since it is additive and not blocking anything else).
+- **Acceptance criteria (trivial-fact):** adopts once `CompletedMatchAdvisorPanel` has an
+  injection seam of its own (same pattern as `AssistantCoachHypothesisPanel`'s `actions?` override,
+  but implemented separately since it is a different component with different real actions).
+- **Historical-pattern half — readiness state (F881-02 correction, 2026-12-08): requires further
+  technical design, not independently implementable as written.** This entry previously implied
+  the only gap was "a new evidence-persistence design," without naming what that design must
+  actually specify. Corrected: before this half can be scoped as a Gate G slice, someone must
+  define:
+  1. **Storage shape** — what a "cross-match evidence record" (the UI Lab candidate's
+     6-`SourceRecord` drilldown) actually persists, and whether it extends an existing table
+     (e.g. an `AiAdvisorInsight`-adjacent record) or is new.
+  2. **Source of the records** — which existing computation (if any) already produces
+     match-level AI Advisor insights that could be aggregated across matches, versus whether this
+     requires a new aggregation job.
+  3. **Retention and volume** — how many historical records per player/opponent this persists and
+     for how long, since "cross-match" implies accumulation over a season or more.
+  4. **Read path** — how `CompletedMatchAdvisorPanel` (or a new component) queries "evidence
+     across matches for this exact recurring pattern," distinct from its existing single-match
+     `viewModel`.
+  - **No architectural or policy decision blocks this** — it is purely undone technical design
+    work, not a `DR`-numbered item. It does not block any other adoption unit in this register.
+  - **Acceptance criteria:** not defined until the above is specified; do not schedule Gate G
+    implementation against this half until a design answering all four points exists.
 
 ### `AU-B5` — Match lifecycle information ownership (B08-*)
 
@@ -196,9 +253,9 @@ stays conditional regardless of how approved its visual design is.
 - **Owners:** `match-preparation-widget.tsx` → `live-match-client.tsx`/`follow-live-client.tsx` → `match-events-panel.tsx`/`match-stats-panel.tsx`/`match-after-match-panel.tsx` → post-match report shell.
 - **Design authority:** `OWNER_APPROVED`.
 - **Current state:** live reporting itself (ADR-0138) is `ALREADY_CONFORMANT` and canonical; B08-LIVE's UI stand-in is a fixture-injection limitation (`FollowLiveClient` not mounted), not a production gap.
-- **Domain contract:** the real blocker is **`DR-1`** (ARR-0051, Selection vs. MatchLineup) — any lineup-touching part of this surface (B08-BEFORE's tactics display, specifically) must treat it as blocking, shared with `AU-A6a`/`AU-A6b`.
-- **Classification:** `ALREADY_CONFORMANT` (live reporting) + `POLICY_DECISION_REQUIRED` (lineup-touching parts, via `DR-1`).
-- **Acceptance criteria:** non-lineup-touching parts (B08-LIVE, B08-REPORT-*) adopt via the same injection-seam pattern as `AU-B1`; B08-BEFORE's tactics display waits on `DR-1`.
+- **Domain contract:** `DR-1`/ADR-0163 (Selection vs. MatchLineup) is now **decided** (stay distinct, consistency contract) — any lineup-touching part of this surface (B08-BEFORE's tactics display, specifically) must wait on Slice G8's implementation, shared with `AU-A6a`/`AU-A6b`.
+- **Classification:** `ALREADY_CONFORMANT` (live reporting) + `POLICY_DECISION_REQUIRED` (lineup-touching parts — decision recorded, implementation pending).
+- **Acceptance criteria:** non-lineup-touching parts (B08-LIVE, B08-REPORT-*) adopt via the same injection-seam pattern as `AU-B1`; B08-BEFORE's tactics display waits on Slice G8.
 
 ---
 
@@ -234,9 +291,9 @@ stays conditional regardless of how approved its visual design is.
 - **Target:** same Round Board.
 - **Design authority:** `OWNER_APPROVED*`.
 - **Current state:** `Selection` has no position field at all (`prisma/schema.prisma`, confirmed).
-- **Domain contract:** blocked on `DR-5`.
-- **Classification:** `POLICY_DECISION_REQUIRED`.
-- **Acceptance criteria:** not started until `DR-5` resolves; if Option A (the recommended, no-schema-change option) is chosen, this unit reduces to confirming the existing "Open Lineup →" navigation affordance meets the approved design, not a new feature.
+- **Domain contract:** `DR-5`/ADR-0167 (2026-12-08) — **decided**: Round Board stays assignment-only; exact tactical verification belongs to the Lineup/Formation editor.
+- **Classification:** `POLICY_DECISION_REQUIRED` (decision recorded — effectively ready now).
+- **Acceptance criteria:** this unit reduces to confirming the existing "Open Lineup →" navigation affordance meets the approved design — not a new feature, and no schema change. Ready to close in Slice G12 (`DEPENDENCY_GRAPH.md`).
 
 ### `AU-C4` — Today Assistant Coach fallback (C07-*)
 
@@ -318,10 +375,13 @@ stays conditional regardless of how approved its visual design is.
 ### `AU-D6a` — Assistant Coach development hypothesis & cross-source synthesis panel (D03-*, D06-*)
 
 - **Target:** Player Detail Assistant Coach / Development.
-- **Owners:** `assistant-coach-hypothesis-panel.tsx` (real, unmodified, reused directly).
+- **Owners:** `assistant-coach-hypothesis-panel.tsx` (real, unmodified, reused directly — the
+  identical component `AU-A8` covers; see that contract for its full data/action wiring).
 - **Design authority:** `OWNER_APPROVED*`.
 - **Classification:** `ALREADY_CONFORMANT`.
-- **Acceptance criteria:** none for the panel itself — adopt directly, subject to `AU-D6b`/`AU-D6c` below for the two real gaps found alongside it.
+- **Acceptance criteria:** none for the panel itself — adopt directly, subject to `AU-D6b` below
+  for the one real gap still found alongside it. (`AU-D6c`, originally a second real gap claimed
+  here, was retracted on 2026-12-08 review — see that entry's correction record.)
 
 ### `AU-D6b` — Evidence source inspection & honest insufficiency state
 
@@ -330,12 +390,31 @@ stays conditional regardless of how approved its visual design is.
 - **Classification:** `NEW_CAPABILITY`.
 - **Acceptance criteria:** `EvidenceRef` gains a real navigable source-detail view; each of OFF/EMPTY/ERROR/STALE renders a distinct, honest message; the kind-vs-provenance labeling bug is specifically checked against (not assumed absent from) every production surface that renders an `EvidenceRef`, not only the one this issue was found in.
 
-### `AU-D6c` — Hypothesis promote/dismiss write path
+### `AU-D6c` — Hypothesis promote/dismiss write path — RETRACTED (F881-01 correction, 2026-12-08)
 
 - **Target:** same panel.
-- **Current state:** Promote/Dismiss are simulated — no real Server Action, no persisted hypothesis-decision record exists today.
-- **Classification:** `DOMAIN_INTEGRATION`.
-- **Acceptance criteria:** a real Server Action persists a coach's promote/dismiss decision; the AI-hypothesis-vs-authoritative-fact distinction (per the brief's own instruction not to treat AI suggestions as facts) is enforced in the persisted record's shape, not just the UI copy.
+- **Original claim (now retracted):** "Promote/Dismiss are simulated — no real Server Action, no
+  persisted hypothesis-decision record exists today." Classified `DOMAIN_INTEGRATION`.
+- **Confirmed underlying problem:** this claim was factually wrong. It appears to have come from
+  reading the *UI Lab fixture's* own simulated interaction (necessary there, since a fixture's
+  synthetic hypothesis ids have no real `AssistantCoachHypothesis` row behind them — see
+  `assistant-coach-hypothesis-panel.tsx`'s own doc comment) without separately verifying whether
+  the equivalent *production* path was real.
+- **Corrected interpretation:** `confirmAssistantCoachHypothesisAction()`/
+  `dismissAssistantCoachHypothesisAction()` (`assistant-coach-actions.ts`) are real, already
+  shipped, authenticated, tenant-scoped Server Actions. Confirmation moves the hypothesis's state
+  to `PROMOTED`, creates a real `DevelopmentThread` + observation preserving provenance ("Promoted
+  from an Assistant Coach hypothesis"), and is audited (`logSecurityEvent`). Dismissal moves state
+  to `DISMISSED`, no canonical write. The AI-hypothesis-vs-authoritative-fact distinction the
+  original acceptance criteria asked for is already enforced in the persisted record's shape
+  (a hypothesis is never itself treated as the development-thread fact; promotion explicitly
+  creates a new, human-confirmed observation referencing it).
+- **Evidence this finding is closed:** direct read of `assistant-coach-actions.ts` (full file,
+  2026-12-08) and `assistant-coach-hypothesis-panel.tsx` (confirming the real actions are called
+  by default, with no override in production).
+- **Classification:** `ALREADY_CONFORMANT` (merged into `AU-D6a` — see that entry). This unit is
+  retained in this document only as the correction record, not as outstanding work.
+- **Acceptance criteria:** none — already satisfied in production.
 
 ---
 
@@ -354,11 +433,30 @@ stays conditional regardless of how approved its visual design is.
   6. **Requirements for safe application of a proposal** — a real "Apply" action would need to re-run the full L1–L6 validation pipeline server-side (never trust client-computed validation), then call the real mutation actions from item 3 — this wave proves the validation pipeline is buildable from real canonical functions, not that applying is safe yet.
   7. **Concurrency and stale-proposal protection** — this wave's staleness check (`inputFingerprint` vs. `computeFixtureFingerprint(match)`) is a fixture-local pattern proving the *shape* of a staleness check; it is not connected to any real optimistic-concurrency field, because none exists (`DR-3`).
   8. **Evidence provenance and explanation requirements** — this wave explicitly never reads `claimedEligible`/`claimedExactSlotId`/`claimedReadyToApply`/`claimedFormationCoverage` (untrusted provider claims) — confirmed by grep; distinguishes `proposedPlayerRef` from `resolvedPlayerRef` throughout. This pattern should carry over unchanged to a real implementation: provider output is always advisory, re-derived facts are always authoritative.
-  9. **Unresolved architectural decisions this depends on:** `DR-1` (ARR-0051, Selection/MatchLineup ownership — this wave deliberately scoped around it, a real implementation cannot), `DR-3` (concurrency field), `DR-4` (structured-proposal schema ownership — track as the same decision as `AU-A9`/A10, not a separate one).
-- **Target behavior:** out of scope to specify fully here until `DR-1`/`DR-3`/`DR-4` resolve — this contract documents the validated *shape* (the L1–L6 pipeline, the assignment-graph integrity stage, the disposition ladder `UNVERIFIABLE → STALE → INVALID_ALTERNATIVE → INCOMPLETE_ALTERNATIVE → VALID_ALTERNATIVE`) as the one a real implementation should reuse, not invent a second validation design.
-- **Domain contract:** reuse `src/domain/positions/*` and `src/lib/selection/*` functions directly, exactly as this wave does; call (never reproduce) `assertEligibleEventMatchPlayer()` for Event; define the new structured-proposal schema only after `DR-4` names its owner; re-run validation server-side before any real "Apply."
-- **Classification:** `NEW_CAPABILITY` + `POLICY_DECISION_REQUIRED`.
-- **Acceptance criteria (once `DR-1`/`DR-3`/`DR-4` resolve):** the disposition ladder and assignment-graph integrity stage are reused, not reimplemented; Event eligibility is a real call, not a reproduction; the "Apply" action re-validates server-side against current data immediately before mutating, and rejects on any staleness/conflict; provider-claimed fields remain non-authoritative inputs only; existing Event squad generation, League Round Board, and manual selection/lineup editing continue to work unmodified (explicit non-goals from this wave's own `BLOCKERS.md`, carried forward).
+  9. **Architectural decisions this depends on — all now decided (2026-12-08), none implemented
+     yet:** `DR-1`/ADR-0163 (Selection/MatchLineup stay distinct, enforced consistency contract —
+     this wave deliberately scoped around it, a real implementation cannot), `DR-3`/ADR-0165
+     (concurrency field on the model ADR-0163 names canonical), `DR-4`/ADR-0166 (the planning
+     domain owns the structured-proposal contract; A10 and E08 ship as one implementation, per
+     ADR-0166's explicit requirement).
+- **Target behavior:** out of scope to specify fully here until Slices G8→G9→G10
+  (`DEPENDENCY_GRAPH.md`) land — this contract documents the validated *shape* (the L1–L6
+  pipeline, the assignment-graph integrity stage, the disposition ladder
+  `UNVERIFIABLE → STALE → INVALID_ALTERNATIVE → INCOMPLETE_ALTERNATIVE → VALID_ALTERNATIVE`) as
+  the one ADR-0166 requires a real implementation to reuse, not invent a second validation design.
+- **Domain contract:** reuse `src/domain/positions/*` and `src/lib/selection/*` functions
+  directly, exactly as this wave does; call (never reproduce) `assertEligibleEventMatchPlayer()`
+  for Event; the structured-proposal schema's exact shape is Gate G design work under ADR-0166's
+  ownership rule; re-run validation server-side before any real "Apply."
+- **Classification:** `NEW_CAPABILITY` + `POLICY_DECISION_REQUIRED` (decision recorded;
+  implementation pending).
+- **Acceptance criteria (once Slices G8/G9/G10 land):** the disposition ladder and
+  assignment-graph integrity stage are reused, not reimplemented; Event eligibility is a real
+  call, not a reproduction; the "Apply" action re-validates server-side against current data
+  immediately before mutating, and rejects on any staleness/conflict; provider-claimed fields
+  remain non-authoritative inputs only; existing Event squad generation, League Round Board, and
+  manual selection/lineup editing continue to work unmodified (explicit non-goals from this
+  wave's own `BLOCKERS.md`, carried forward).
 
 ### `AU-E1` — League temporal orientation (E01-MID-SEASON, E01-SEASON-CLOSED)
 
@@ -391,7 +489,24 @@ stays conditional regardless of how approved its visual design is.
 - **Design authority:** `OWNER_APPROVED*`.
 - **Current state:** base surfaces `ALREADY_CONFORMANT`. A season-over-season comparator panel is new — `buildSeasonReviewViewModel()` has no comparator input today.
 - **Classification:** `ALREADY_CONFORMANT` (base) + `NEW_CAPABILITY` (comparator).
-- **Acceptance criteria:** base adopts directly; comparator panel needs `buildSeasonReviewViewModel()` extended with a real prior-season input before any UI ships — scope as its own slice, not blocking the base adoption.
+- **Acceptance criteria (base):** adopts directly.
+- **Comparator half — readiness state (F881-02 correction, 2026-12-08): requires further
+  technical design, not independently implementable as written.** Before this half can be scoped,
+  someone must define:
+  1. **Which prior season(s)** a comparison targets — immediately-preceding only, or any selected
+     past season, and how that selection is made.
+  2. **What is compared** — which fields of the season-review view model have a meaningful
+     season-over-season comparison (e.g. squad-size, result record, development-trend counts) and
+     which do not (a one-off qualitative observation has no obvious "compare to last season"
+     meaning).
+  3. **Data availability** — whether every org has usable prior-season data to compare against,
+     and what the comparator shows when it does not (this must follow ADR-0170's "unresolved,
+     never fabricated" principle if data is genuinely missing, not a zero/empty default).
+  4. **`buildSeasonReviewViewModel()`'s actual extension shape** — the added input/output
+     contract, not just "extended with a prior-season input."
+  - **No architectural or policy decision blocks this** — purely undone technical design, not a
+    `DR`-numbered item.
+  - **Acceptance criteria:** not defined until the above is specified.
 
 ### `AU-E7` — Season Review seasonal themes / Team Patterns (E07-INSUFFICIENT, E07-TWO-WINDOWS)
 
@@ -400,7 +515,22 @@ stays conditional regardless of how approved its visual design is.
 - **Design authority:** `OWNER_APPROVED*`.
 - **Current state:** base surface `ALREADY_CONFORMANT`. A per-window pattern breakdown is new — `TeamPatternsTab` never renders this today.
 - **Classification:** `ALREADY_CONFORMANT` (base) + `NEW_CAPABILITY` (per-window breakdown).
-- **Acceptance criteria:** base adopts directly; per-window breakdown needs its own data-shape design, scoped separately.
+- **Acceptance criteria (base):** adopts directly.
+- **Per-window breakdown half — readiness state (F881-02 correction, 2026-12-08): requires
+  further technical design, not independently implementable as written.** Before this half can be
+  scoped, someone must define:
+  1. **What "window" means here** — the existing `team-season-profile/*` modules' own windowing
+     concept (if any) must be identified and reused, or a new windowing definition specified; this
+     contract does not currently name which.
+  2. **The breakdown's exact shape** — per-window counts, per-window qualitative summaries, or
+     something else, and how it's distinct from the base (already-conformant) Team Patterns
+     presentation.
+  3. **Insufficient-data behavior** — E07-INSUFFICIENT already demonstrates a real "not enough
+     data" state for the base surface; the per-window breakdown needs its own equivalent, not an
+     assumption that every window has enough data.
+  - **No architectural or policy decision blocks this** — purely undone technical design, not a
+    `DR`-numbered item.
+  - **Acceptance criteria:** not defined until the above is specified.
 
 ### `AU-E4` — Opponent Detail ↔ Match Preparation (E04-KNOWN, E04-UNKNOWN)
 

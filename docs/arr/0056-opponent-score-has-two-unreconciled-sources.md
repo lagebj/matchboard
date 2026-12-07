@@ -2,7 +2,7 @@
 
 ## State
 
-Identified
+Dispositioned
 
 ## Identified
 
@@ -82,15 +82,26 @@ reconciliation, is an architectural decision not made here.
 
 ## Disposition
 
-Pending.
+**Decision recorded (ADR-0172, 2026-12-08): canonical Matchboard match results take precedence
+for matches Matchboard recorded** — the finalized canonical match/post-match result is
+authoritative when available and valid; `OpponentSportingEvidence` is a fallback for matches
+Matchboard did not itself record, never a co-equal source. A missing score must render as missing,
+never defaulted to zero; future/cancelled fixtures are excluded from completed-result claims.
+**Implementation pending** — `buildOpponentContext()` and `getOpponentHistory()` have not yet
+been updated to share one precedence rule, and issue #859 (the `?? 0` fallback bug this decision
+directly resolves) remains open. Not yet `Resolved`.
 
 ## Related decisions
 
 - ADR-0149 (Match Insights consolidation).
+- ADR-0170 (conflicting evidence sources, general principle) and ADR-0172 (2026-12-08) — records
+  the product owner's canonical-result-precedence decision for this specific residue, per Gate F
+  PR #881's Decision Register `DR-11`.
 - GitHub issue [#859](https://github.com/lagebj/matchboard/issues/859) — the related but distinct
   single-implementation bug (`buildOpponentContext()`'s own `?? 0` fallback fabricating a 0-0
   draw), filed alongside this ARR from the same investigation. That issue is about one function's
-  bug; this ARR is about the two-source structural duplication it sits on top of.
+  bug; this ARR is about the two-source structural duplication it sits on top of. ADR-0172's
+  decision directly governs issue #859's eventual fix.
 
 ## Related implementation
 
@@ -110,3 +121,10 @@ None.
 ### 2026-12-01
 
 Record created during Gate E Wave 4 (E04) implementation and remediation (PR #858).
+
+### 2026-12-08
+
+Gate F PR #881 remediation reconciled this ARR as Decision Register item `DR-11`. The product
+owner decided (ADR-0172) that canonical Matchboard match results take precedence. State moved to
+`Dispositioned`. Implementation (updating `buildOpponentContext()`/`getOpponentHistory()`, fixing
+issue #859) has not started; this ARR remains open until it does.

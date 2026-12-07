@@ -2,7 +2,8 @@
 
 ## State
 
-Open — tracked for project-owner decision in [issue #871](https://github.com/lagebj/matchboard/issues/871).
+Dispositioned — the Option A/B choice is decided (see Disposition below); tracked for
+implementation in [issue #871](https://github.com/lagebj/matchboard/issues/871).
 
 ## Identified
 
@@ -136,14 +137,44 @@ lesser evil for these two triggers.
 
 ## Resolution criteria
 
-- [ ] Project owner decides between Option A (both callers also prove authorization via the
-      shared decision layer) and Option B (the override-on-migration/release policy is extended to
-      acceptance ownership deliberately, with explicit `ACCEPTED_SUPERSEDED`-style reporting) —
-      applied consistently to both mechanism 2 and mechanism 3, not decided separately per caller.
+- [x] Project owner decides between Option A and Option B — **decided 2026-12-08 (ADR-0169,
+      Gate F PR #881): Option A**, applied consistently to both mechanism 2 and mechanism 3.
+      Routine baseline redeploys and `/visual-review release`/failed-deploy paths must not
+      silently preempt an active, valid acceptance owner; any forced restoration must go through
+      a separately defined, explicit, auditable emergency-override contract, not the default
+      unconditional path either mechanism uses today.
 - [ ] `deploy-test-baseline.sh` and `visual-review-deploy.yml`'s restore call sites implement
-      whichever option is chosen, reusing `recovery-decision.mjs`'s existing
-      `decideRestoreBaseline` rather than new, separate rules.
-- [ ] A regression test proves the chosen behaviour for both mechanisms: either that each refuses
-      to overwrite a verified, currently-owned acceptance deployment (Option A), or that each
-      overwrites it AND correctly reports the preemption on that PR's own status comment
-      (Option B).
+      Option A, reusing `recovery-decision.mjs`'s existing `decideRestoreBaseline` rather than new,
+      separate rules. **Not yet implemented.**
+- [ ] A regression test proves each refuses to overwrite a verified, currently-owned acceptance
+      deployment, and that the defined emergency-override path remains available and auditable
+      when deliberately invoked. **Not yet implemented.**
+
+## Disposition
+
+**Decision recorded (ADR-0169, 2026-12-08): Option A.** Active Test-slot ownership must not be
+silently preempted by either mechanism 2 (migration-triggered baseline redeploy) or mechanism 3
+(Visual Authority release/failure paths); both must prove authorization via the shared
+`decideRestoreBaseline` contract before aliasing, with a separately defined emergency-override
+path for deliberate forced restoration. **Implementation pending** — `deploy-test-baseline.sh`
+and `visual-review-deploy.yml` have not yet been updated, and issues #871–#874 remain open. This
+ARR becomes `Resolved` once both call sites implement Option A and the regression test above
+passes — a decided architecture is not the same as an implemented one.
+
+## Related decisions
+
+ADR-0169 (2026-12-08) — records the product owner's Option A decision, per Gate F PR #881's
+Decision Register `DR-7`. Does not itself modify any deployment workflow.
+
+## History
+
+### 2026-12-03
+
+Identified during PR #868 Round 5 final self-review remediation (R868-10/11/12).
+
+### 2026-12-08
+
+Gate F PR #881 remediation reconciled this ARR as Decision Register item `DR-7`. The product
+owner decided Option A (ADR-0169). State moved to `Dispositioned`. Implementation (updating
+`deploy-test-baseline.sh` and `visual-review-deploy.yml`, closing issues #871–#874) has not
+started; this ARR remains open until it does.
