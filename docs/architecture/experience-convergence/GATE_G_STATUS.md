@@ -74,4 +74,4 @@ ADR-0167) — no new ADR required.
 
 **Recommended next G1 unit:** `AU-D2` or `AU-D5` (per `DEPENDENCY_GRAPH.md`'s own recommendation —
 both are explicitly named as the lowest-risk units in the entire programme, and establish the
-same adoption pattern this unit used). The other nine Gate F G1 units remain unstarted.
+same adoption pattern this unit used). The other ten Gate F G1 units remain unstarted.
