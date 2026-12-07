@@ -41,6 +41,9 @@ const SUPPORT_BAND_LABELS: Record<string, string> = {
  */
 export function RoundBoardRail({ attention, onResolve, assistantCoach, fairnessMetrics, movementSummary, developmentContext, className }: RoundBoardRailProps) {
   const [mode, setMode] = useState<RailMode>("insights");
+  // AU-A2 (Gate G G1, A03-S4): at most one item's reason disclosed at a time — a lightweight
+  // toggle, not a new ranking/relevance system; the deterministic list order above is unchanged.
+  const [expandedAttentionId, setExpandedAttentionId] = useState<string | null>(null);
 
   return (
     <div className={`flex flex-col gap-3 ${className ?? ""}`}>
@@ -67,27 +70,57 @@ export function RoundBoardRail({ attention, onResolve, assistantCoach, fairnessM
             <TouchlineWidget>
               <WidgetHeader eyebrow="Needs attention" title={`${attention.length} decision${attention.length === 1 ? "" : "s"}`} />
               <ul className="mt-2 flex flex-col divide-y divide-[var(--border-soft)]">
-                {attention.map((item) => (
-                  <li key={item.id} className="flex items-center justify-between gap-3 py-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-[13px] font-[600] text-[var(--foreground)]">{item.summary}</p>
-                      <p className="truncate text-[11px] text-[var(--text-muted)]">{item.detail}</p>
-                    </div>
-                    {/* Gate C W2 (P1-01): render the control only when a legitimate resolution
-                        path actually exists (per-match boundary, not merely `onResolve` being
-                        provided) — a historical warning on a closed match must never offer an
-                        executable Resolve action, not just a visually different one. */}
-                    {onResolve && item.resolvable ? (
-                      <button
-                        type="button"
-                        onClick={() => onResolve(item)}
-                        className="shrink-0 rounded-full border border-[var(--border-soft)] px-3 py-1 text-[11px] font-medium text-[var(--text-soft)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                      >
-                        Resolve
-                      </button>
-                    ) : null}
-                  </li>
-                ))}
+                {attention.map((item) => {
+                  const hasReason = Boolean(item.consequence || item.reason);
+                  const isExpanded = hasReason && expandedAttentionId === item.id;
+                  return (
+                    <li key={item.id} className="flex flex-col gap-1.5 py-2">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="truncate text-[13px] font-[600] text-[var(--foreground)]">{item.summary}</p>
+                          <p className="truncate text-[11px] text-[var(--text-muted)]">{item.detail}</p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {/* AU-A2 (Gate G G1, A03-S4): the inspectable-reason zone — real
+                              `consequence`/`reason` from `PlanIntegritySignal`, never a second
+                              resolver or invented explanation. */}
+                          {hasReason && (
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onClick={() => setExpandedAttentionId(isExpanded ? null : item.id)}
+                              className="text-[11px] font-medium text-[var(--text-muted)] underline"
+                            >
+                              Why?
+                            </button>
+                          )}
+                          {/* Gate C W2 (P1-01): render the control only when a legitimate resolution
+                              path actually exists (per-match boundary, not merely `onResolve` being
+                              provided) — a historical warning on a closed match must never offer an
+                              executable Resolve action, not just a visually different one. */}
+                          {onResolve && item.resolvable ? (
+                            <button
+                              type="button"
+                              onClick={() => onResolve(item)}
+                              className="rounded-full border border-[var(--border-soft)] px-3 py-1 text-[11px] font-medium text-[var(--text-soft)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                            >
+                              Resolve
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                      {isExpanded && (
+                        <div
+                          data-testid={`attention-reason-${item.id}`}
+                          className="rounded-lg border border-[var(--border-soft)] bg-[var(--surface-muted)]/30 p-2.5 text-[11px] text-[var(--text-soft)]"
+                        >
+                          {item.consequence && <p>{item.consequence}</p>}
+                          {item.reason && <p className="mt-1 text-[var(--text-muted)]">{item.reason}</p>}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </TouchlineWidget>
           ) : (

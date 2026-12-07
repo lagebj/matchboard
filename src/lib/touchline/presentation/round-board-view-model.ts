@@ -117,6 +117,15 @@ export type RoundBoardAttentionItem = {
    * remediation, P1-01).
    */
   resolvable: boolean;
+  /**
+   * AU-A2 (Gate G G1, A03-S4 "plan-integrity signal with source context"): the real
+   * `consequence`/`classificationReason` fields `PlanIntegritySignal`
+   * (`compute-plan-integrity.ts`) already carries, threaded through unmodified — never a
+   * second, re-derived explanation. Optional only because historical tests and UI Lab fixtures
+   * predate these fields; a production signal always supplies both.
+   */
+  consequence?: string;
+  reason?: string;
 };
 
 export type RoundBoardSummary = {

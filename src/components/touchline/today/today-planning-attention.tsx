@@ -44,6 +44,15 @@ export function TodayPlanningAttention({
                 description={signal.currentState}
               />
               <span className="text-xs text-[var(--text-muted)]">{signal.consequence}</span>
+              {/* AU-A2 (Gate G G1): the inspectable-reason zone of the decision-anatomy grammar
+                  (A03-S1/S4) — previously dropped for every secondary signal even though
+                  `PlanIntegritySignal.classificationReason` already carries it; the primary
+                  action's own signal already shows this via `TodayDecisionWhy`. Always-visible,
+                  matching that existing inline convention (ADR-0142) rather than a new toggle. */}
+              <span className="text-[11px] text-[var(--text-muted)]">
+                <span className="font-semibold uppercase tracking-[0.08em]">Why </span>
+                {signal.classificationReason}
+              </span>
             </div>
             <TouchlineButton
               as={Link}

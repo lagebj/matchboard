@@ -473,6 +473,10 @@ export default async function RoundBoardPage({
     playerName: s.playerId ? playerNameById.get(s.playerId) : undefined,
     matchId: s.matchId,
     idempotencyKey: s.idempotencyKey,
+    // AU-A2 (Gate G G1): the real decision-anatomy consequence/reason from
+    // `PlanIntegritySignal` (compute-plan-integrity.ts), threaded to the rail's "Why?" disclosure.
+    consequence: s.consequence,
+    reason: s.classificationReason,
   }));
 
   const signalSummary = {
@@ -591,6 +595,7 @@ export default async function RoundBoardPage({
       <RoundBoard
         roundLabel={roundLabel}
         planningBoundaryOpen={roundPlanningBoundary.editable}
+        planningBoundaryReason={roundPlanningBoundary.reason}
         matchRoundId={matchRoundId}
         orgSlug={orgSlug}
         matches={boardMatches}
