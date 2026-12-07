@@ -9,7 +9,7 @@
       "status": "CANDIDATE",
       "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
       "fixtureVersion": 1,
-      "fixtureSha256": "4756462ab02785a247fa21783de3ad6e6611c9357d2d825c3544be7cfd20cedf",
+      "fixtureSha256": "7ec401cd0db6401318a03e4609208df8662fb05eab45068c1ed90898cead5d7c",
       "componentOwners": [
         "src/domain/positions/suitability.ts",
         "src/domain/positions/slot-target.ts",
@@ -44,7 +44,7 @@
       "status": "CANDIDATE",
       "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
       "fixtureVersion": 1,
-      "fixtureSha256": "4756462ab02785a247fa21783de3ad6e6611c9357d2d825c3544be7cfd20cedf",
+      "fixtureSha256": "7ec401cd0db6401318a03e4609208df8662fb05eab45068c1ed90898cead5d7c",
       "componentOwners": [
         "src/domain/positions/suitability.ts",
         "src/domain/positions/slot-target.ts",
@@ -78,7 +78,7 @@
       "status": "CANDIDATE",
       "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
       "fixtureVersion": 1,
-      "fixtureSha256": "4756462ab02785a247fa21783de3ad6e6611c9357d2d825c3544be7cfd20cedf",
+      "fixtureSha256": "7ec401cd0db6401318a03e4609208df8662fb05eab45068c1ed90898cead5d7c",
       "componentOwners": [
         "src/domain/positions/suitability.ts",
         "src/domain/positions/slot-target.ts",
@@ -113,7 +113,7 @@
       "status": "CANDIDATE",
       "fixtureId": "gate-e-w7-e08-structured-squad-proposal",
       "fixtureVersion": 1,
-      "fixtureSha256": "4756462ab02785a247fa21783de3ad6e6611c9357d2d825c3544be7cfd20cedf",
+      "fixtureSha256": "7ec401cd0db6401318a03e4609208df8662fb05eab45068c1ed90898cead5d7c",
       "componentOwners": [
         "src/domain/positions/formation-coverage.ts",
         "src/components/ui/surface.tsx",

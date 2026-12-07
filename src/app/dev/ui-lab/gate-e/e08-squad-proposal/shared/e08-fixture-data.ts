@@ -81,14 +81,20 @@ export function participant(ref: string): FixtureParticipant {
 
 export const FORMATION_NAME = "2-3-1 (7-a-side)";
 
+// `slot-lw`/`slot-rw` sit at gridY 1 ("attacking midfield" depth lane, `DEPTH_LANES[1]` in
+// `src/lib/formations/types.ts`), not gridY 0 alongside the striker — a visual-only correction
+// (PR #867 follow-up): `LW`/`RW` have a genuine two-cell canonical identity (ADR-0154 §3,
+// `src/domain/positions/grid.ts`'s `GRID_TABLE`) and resolve to the identical canonical position
+// at either y0 or y1, so this does not change `deriveExactTargetRole`'s output, eligibility, or
+// any validation outcome — only where the wide attackers render relative to the lone striker.
 export const FORMATION_SLOTS: FixtureFormationSlot[] = [
   { slotId: "slot-gk", roleType: "GOALKEEPER", gridX: 2, gridY: 5, label: "Goalkeeper" },
   { slotId: "slot-rb", roleType: "DEFENDER", gridX: 4, gridY: 4, label: "Right back" },
   { slotId: "slot-cb", roleType: "DEFENDER", gridX: 2, gridY: 4, label: "Centre back" },
   { slotId: "slot-cm", roleType: "MIDFIELDER", gridX: 2, gridY: 2, label: "Centre midfield" },
-  { slotId: "slot-lw", roleType: "FORWARD", gridX: 0, gridY: 0, label: "Left wing" },
+  { slotId: "slot-lw", roleType: "FORWARD", gridX: 0, gridY: 1, label: "Left wing" },
   { slotId: "slot-st", roleType: "FORWARD", gridX: 2, gridY: 0, label: "Striker" },
-  { slotId: "slot-rw", roleType: "FORWARD", gridX: 4, gridY: 0, label: "Right wing" },
+  { slotId: "slot-rw", roleType: "FORWARD", gridX: 4, gridY: 1, label: "Right wing" },
 ];
 
 /** Every slot FREE — derives no exact target role at all (section 6/9's "missing exact formation
