@@ -2,7 +2,7 @@
 
 ## State
 
-Identified
+Dispositioned
 
 ## Identified
 
@@ -98,13 +98,22 @@ made here — this record exists so that decision happens deliberately, not by a
 
 ## Disposition
 
-Pending.
+**Decision recorded (ADR-0171, 2026-12-07): one canonical opponent-evidence interpretation, with
+multiple contextual presentations** — Opponent Detail (comprehensive) and Match Preparation
+(concise, decision-relevant summary) must both derive from the same underlying computation; the
+decision does not mandate which of the two existing pipelines (or a merged successor) survives as
+that one computation. **Implementation pending** — the match-insights pattern system
+(`opponent-context.ts`) and the tactical tendency system (`playing-style-query.ts`) remain
+unreconciled as of this update. Not yet `Resolved`.
 
 ## Related decisions
 
 - ADR-0149 (Match Insights consolidation) — establishes `opponent-context.ts`'s own system but
   does not address the pre-existing `playing-style-query.ts` system.
 - ADR-0152 (Coach Learning Loop) §6 — opponent memory.
+- ADR-0170 (conflicting evidence sources, general principle) and ADR-0171 (2026-12-07) — records
+  the product owner's "one interpretation, multiple presentations" decision for this specific
+  residue, per Gate F PR #881's Decision Register `DR-10`.
 
 ## Related implementation
 
@@ -130,3 +139,10 @@ None.
 Record created during Gate E Wave 4 (E04) implementation and remediation (PR #858), where the two
 systems' divergence was confirmed by direct code audit while deciding which tactical-evidence
 source the new UI Lab candidate should reuse.
+
+### 2026-12-07
+
+Gate F PR #881 remediation reconciled this ARR as Decision Register item `DR-10`. The product
+owner decided (ADR-0171) on one canonical interpretation with multiple presentations. State moved
+to `Dispositioned`. Reconciliation of the two existing pipelines has not started; this ARR remains
+open until it does.

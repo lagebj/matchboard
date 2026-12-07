@@ -2,7 +2,7 @@
 
 ## State
 
-Identified
+Dispositioned
 
 ## Identified
 
@@ -114,25 +114,32 @@ some consumers read and others deliberately avoid.
 
 ## Resolution criteria
 
-Not yet decided. Two plausible resolutions: (a) stop writing/reading
-`PostMatchPlayerActual.actualPositions` entirely, migrating `position-exposure.ts` and
-`sporting-level-recording.ts` onto the same interval-based helper the rest of the codebase uses,
-or (b) formally document `actualPositions` as an intentional, League-only convenience cache with
-one enforced reconciliation point and update its remaining two consumers' comments to say so
-explicitly. Choosing between these (and handling any migration of historical data) needs its own
-ADR; this ARR does not prescribe the outcome.
+Decided by ADR-0164 (2026-12-07, Gate F PR #881 remediation, Decision Register `DR-2`): a
+variant of option (a) — `ActualPositionInterval` is canonical for all new consumers;
+`PostMatchPlayerActual.actualPositions` may remain temporarily as a derived compatibility
+snapshot but must not be treated as independent authority by any new consumer going forward. This
+is not yet resolution — it is the decided destination. Resolution still requires: auditing
+`position-exposure.ts` and `sporting-level-recording.ts` (the two direct-snapshot readers) and
+migrating each, consumer by consumer with verification at each step, onto the interval-derived
+path `position-usage-history.ts`/`get-player-match-history.ts` already use; and a separate future
+decision (not ADR-0164) on whether `actualPositions` is ultimately removed, kept read-only, or
+retained for a narrower purpose.
 
 ## Disposition
 
-Pending.
+**Decision recorded (ADR-0164, 2026-12-07): `ActualPositionInterval` is canonical going forward.
+Implementation pending** — `position-exposure.ts` and `sporting-level-recording.ts` have not yet
+been migrated off the `actualPositions` snapshot; no records were migrated or deleted by the
+decision itself. Not yet `Resolved`.
 
 ## Resolution
 
-Not yet resolved.
+Not yet resolved — see Disposition.
 
 ## Related decisions
 
-None yet.
+ADR-0164 (2026-12-07) — records the product owner's decision naming `ActualPositionInterval`
+canonical, per Gate F PR #881's Decision Register `DR-2`.
 
 ## Related implementation
 
@@ -154,3 +161,7 @@ None.
   prompted by the `Selection`/`MatchLineup` finding (ARR-0051). Verified independently: writer
   (`actual-timeline.ts`), the three distinct consumer code paths, and the League-only Event
   coverage gap for `actualPositions`.
+- 2026-12-07: Gate F PR #881 remediation reconciled this ARR as Decision Register item `DR-2`.
+  The product owner decided (ADR-0164) that `ActualPositionInterval` is canonical. State moved
+  from `Identified` to `Dispositioned`. Migration of `position-exposure.ts` and
+  `sporting-level-recording.ts` has not started; this ARR remains open until it does.
