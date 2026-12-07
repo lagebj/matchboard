@@ -876,6 +876,50 @@ exit 0
     expect(log.some((l) => l.includes("alias set") && l.includes("fake-deploy-12345"))).toBe(true);
     expect(log).toContain("CALL:POST");
     expect(readBody(lastBodyPath)).toContain("Deployed to Test");
+    // Confirmed failure (2026-12-04/05, PR #867/#868 investigation) — a long-lived, reused PR
+    // branch does not retroactively pick up canonical test-persona fixture data added after it
+    // was first created; deploy.sh must run this repair on every deploy, not just a fresh branch.
+    expect(log.some((l) => l.includes("npx") && l.includes("ensure-canonical-personas.ts"))).toBe(true);
+  });
+
+  // Confirmed failure (2026-12-04/05) — ensure-canonical-personas.ts fails loudly (non-zero exit)
+  // when a persona or organisation the canonical seed is supposed to have already created is
+  // missing outright (see that script's own comment) — deploy.sh must treat that as a genuine
+  // deploy failure (never silently continue to a doomed Playwright run), and since this step is
+  // isolated to this PR's own Neon branch (never a shared Vercel/Neon resource), the failure
+  // must route through the lightweight BEFORE_SHARED_MUTATION/TRANSITION_CLAIMED recovery path,
+  // never a full restore.
+  it("(fixture repair) fails closed via the lightweight recovery path when ensure-canonical-personas.ts itself fails, never a full restore", () => {
+    const env = baseEnv();
+    const failingNpxBin: FakeBin = {
+      name: "npx",
+      body: `
+echo "npx $*" >> "$GH_FAKE_LOG"
+if echo "$*" | grep -q "ensure-canonical-personas.ts"; then
+  echo "ensure-canonical-personas.ts failed: required persona does not exist" >&2
+  exit 1
+fi
+exit 0
+`,
+    };
+    fakeBinDir = makeFakeBinDir([ghBin(), neonctlBin(), failingNpxBin, curlBin({ deployedCommitSha: env.PR_HEAD_SHA }), vercelBin(), nodeBin()]);
+    const result = runScript(path.join(SCRIPT_DIR, "deploy.sh"), fakeBinDir, env);
+    expect(result.status).not.toBe(0);
+    const log = readLog(logPath);
+    // Never reached the deploy/alias steps at all. Checks for the fake `vercel` CLI's own log
+    // prefix specifically ("vercel deploy ...") — a bare "vercel" + "deploy" substring check
+    // would also match the read-only /v13/deployments curl query this script legitimately makes
+    // earlier (api.vercel.com contains "vercel"; "deployments" contains "deploy"), which is not
+    // the thing this assertion means to rule out.
+    expect(log.some((l) => l.startsWith("vercel deploy"))).toBe(false);
+    // Never aliases anything at all — not this PR's own deployment, and not the generic
+    // baseline either, which would indicate the (wrong) full-restore path ran instead of the
+    // lightweight one.
+    expect(log.some((l) => l.includes("alias set"))).toBe(false);
+    // Explicitly confirms the LIGHTWEIGHT recovery path ran, not the full restore — a status
+    // naming an actual restoration (FAILED_RESTORED) here would mean the wrong branch fired.
+    const posted = readBody(lastBodyPath);
+    expect(posted).not.toContain("Acceptance failed — Test slot restored");
   });
 
   it("(R868-3) fails closed and never aliases its own deployment when Vercel's own recorded commit does NOT match PR_HEAD_SHA, and still restores the baseline", () => {

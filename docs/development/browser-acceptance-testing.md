@@ -528,16 +528,47 @@ shared environment to anyone reading the PR's own status comment.
 
 ## Test data
 
-`e2e/auth.setup.ts` authenticates three personas from the canonical seed dataset
+`e2e/auth.setup.ts` authenticates four personas from the canonical seed dataset
 (`scripts/seed-test-dataset.ts`): `coach-all-a@test-agent.matchboard.football` (full access to
 Org A's two groups, A1/A2 — used by `smoke.spec.ts`, `accessibility.spec.ts`,
 `round-mutation.spec.ts`, and as the reporting coach in `live-reporting.spec.ts`/
 `follow-live.spec.ts`), `viewer-a@test-agent.matchboard.football` (VIEWER role, Org A only — used
-by `authz-failure.spec.ts`), and `coach-a1@test-agent.matchboard.football` (GROUP_COACH on group
+by `authz-failure.spec.ts`), `coach-a1@test-agent.matchboard.football` (GROUP_COACH on group
 A1 only — a second, genuinely distinct login used as the following coach in
 `follow-live.spec.ts`'s two-actor scenario, opened via a manual
 `browser.newContext({ storageState: "e2e/.auth/coach-a1.json" })` rather than a second Playwright
-project, since both personas are needed live within the same test).
+project, since both personas are needed live within the same test), and
+`coach-multi-ab@test-agent.matchboard.football` (COACH role in *both* Organisation A and
+Organisation B — the one persona with genuine access to two organisations, used by
+`org-slug-cookie-tabs.spec.ts`'s cross-organisation, same-session scenarios).
+
+**Authentication alone never proves organisation membership.** `/api/auth/test-agent` (the
+provider `e2e/auth.setup.ts` drives) only ever upserts the `User` row — it has no reason to touch
+`OrganisationMembership` at all, since every other persona's membership is expected to already
+exist from the canonical seed. Confirmed incident (2026-12-04/05): a long-lived, *reused* PR
+acceptance branch (Neon branches don't retroactively pick up later changes to their parent, and
+`deploy.sh` reuses an existing branch rather than recreating it) predated `coach-multi-ab`'s own
+membership rows being added to the canonical seed, so that persona authenticated successfully
+while having zero real access — the application's own authorization check
+(`getOrgSlugForUser()`/`resolveOrganisationAccess()`) correctly found no eligible memberships and
+redirected to `/organisations`, which then timed out four unrelated-looking Playwright assertions
+with no indication of the real cause.
+
+Two safeguards now exist for this specific gap, deliberately layered rather than relying on
+either alone:
+
+- **`deploy.sh` runs `scripts/test-acceptance/ensure-canonical-personas.ts`** immediately after
+  migrations, for every acceptance deploy (a fresh branch or a reused one). It is narrowly
+  additive — it never deletes or modifies anything, requires the persona's `User` row and both
+  `Organisation` rows to already exist (failing loudly if either is missing outright, rather than
+  attempting to recreate a fundamentally broken seed), and only ever creates the specific
+  `OrganisationMembership` rows that are missing. Running it when nothing is missing is a no-op.
+- **`e2e/auth.setup.ts`'s `coach-multi-ab` setup step verifies real access to both organisations**
+  immediately after authenticating, by requesting the real, deployed `/organisations` page (never
+  inferring anything from the persona's own email address) and asserting both organisation names
+  appear in it. A gap here fails fast, in the setup step itself, with an explicit
+  `Test prerequisite failed: ...` message — never as a pile of confusing navigation timeouts in a
+  completely different spec file.
 
 `round-mutation.spec.ts` is the one spec that mutates data. It's deliberately self-cleaning
 (generate → verify → clear, ending in the same not-generated state it started from), so it needs
