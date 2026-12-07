@@ -6,7 +6,7 @@ Accepted
 
 ## Date
 
-2026-12-08
+2026-12-07
 
 ## Context
 
@@ -19,7 +19,7 @@ Decision Register (`DR-3`) named this a required decision, deliberately sequence
 (ADR-0163) so the revision field lands on whichever model that decision treats as the relevant
 planning aggregate, not built speculatively on the wrong table first.
 
-The product owner resolved this on 2026-12-08: detect and reject stale planning mutations using
+The product owner resolved this on 2026-12-07: detect and reject stale planning mutations using
 explicit revision/version semantics.
 
 ## Decision
@@ -82,7 +82,7 @@ designed together rather than retrofitted onto each other.
 - **Related ADRs:** ADR-0166 (structured proposal contract) requires this decision's concurrency
   protection before a real "Apply" action can be built.
 - **Source:** Gate F Decision Register `DR-3` (`docs/architecture/experience-convergence/
-  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-08 in PR #881.
+  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-07 in PR #881.
 
 ## Implementation evidence
 
@@ -94,7 +94,7 @@ None.
 
 ## History
 
-### 2026-12-08
+### 2026-12-07
 
 Record created from the Gate F PR #881 remediation, resolving `DR-3` per the product owner's
 explicit decision. No implementation performed as part of this record.

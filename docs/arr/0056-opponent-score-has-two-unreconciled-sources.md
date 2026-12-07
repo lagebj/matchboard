@@ -82,7 +82,7 @@ reconciliation, is an architectural decision not made here.
 
 ## Disposition
 
-**Decision recorded (ADR-0172, 2026-12-08): canonical Matchboard match results take precedence
+**Decision recorded (ADR-0172, 2026-12-07): canonical Matchboard match results take precedence
 for matches Matchboard recorded** — the finalized canonical match/post-match result is
 authoritative when available and valid; `OpponentSportingEvidence` is a fallback for matches
 Matchboard did not itself record, never a co-equal source. A missing score must render as missing,
@@ -94,7 +94,7 @@ directly resolves) remains open. Not yet `Resolved`.
 ## Related decisions
 
 - ADR-0149 (Match Insights consolidation).
-- ADR-0170 (conflicting evidence sources, general principle) and ADR-0172 (2026-12-08) — records
+- ADR-0170 (conflicting evidence sources, general principle) and ADR-0172 (2026-12-07) — records
   the product owner's canonical-result-precedence decision for this specific residue, per Gate F
   PR #881's Decision Register `DR-11`.
 - GitHub issue [#859](https://github.com/lagebj/matchboard/issues/859) — the related but distinct
@@ -122,7 +122,7 @@ None.
 
 Record created during Gate E Wave 4 (E04) implementation and remediation (PR #858).
 
-### 2026-12-08
+### 2026-12-07
 
 Gate F PR #881 remediation reconciled this ARR as Decision Register item `DR-11`. The product
 owner decided (ADR-0172) that canonical Matchboard match results take precedence. State moved to

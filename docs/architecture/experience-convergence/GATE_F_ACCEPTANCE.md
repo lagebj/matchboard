@@ -1,6 +1,6 @@
 # Gate F Acceptance
 
-**Updated 2026-12-08** as part of the PR #881 remediation that recorded the twelve Gate F
+**Updated 2026-12-07** as part of the PR #881 remediation that recorded the twelve Gate F
 decisions as ADRs, corrected two independent-review findings (F881-01, F881-02), and specified
 (without implementing) a third (F881-03). See `DECISION_REGISTER.md` and
 `DEPENDENCY_GRAPH.md` for full detail; this document summarizes and gives the final verdict.
@@ -36,7 +36,7 @@ tag counts (a unit may carry more than one tag):
 
 | Classification | Count | Notable examples |
 |---|---:|---|
-| `ALREADY_CONFORMANT` | 16 | `AU-A1`, `AU-A8` (corrected 2026-12-08, see F881-01), `AU-D2`, `AU-D5`, `AU-D6a`, `AU-D6c` (corrected/retracted), `AU-E1`, `AU-B3a`, `AU-C1`, `AU-C2`, `AU-B5` (live reporting), `AU-E3`/`AU-E7` (base) |
+| `ALREADY_CONFORMANT` | 16 | `AU-A1`, `AU-A8` (corrected 2026-12-07, see F881-01), `AU-D2`, `AU-D5`, `AU-D6a`, `AU-D6c` (corrected/retracted), `AU-E1`, `AU-B3a`, `AU-C1`, `AU-C2`, `AU-B5` (live reporting), `AU-E3`/`AU-E7` (base) |
 | `PRESENTATION_ADOPTION` | 11 | `AU-A2`, `AU-A3` (5 of 6 sub-cases), `AU-A7a`, `AU-B1`, `AU-C5a`, `AU-D5`, `AU-E4` (panel), `AU-E6` |
 | `PRESENTATION_REFACTOR` | 9 | `AU-A4`, `AU-A5`, `AU-C3a`, `AU-E2b`, `AU-E5` |
 | `DOMAIN_INTEGRATION` | 6 | `AU-A10`/`AU-D3`, `AU-D4`, `AU-C4` |
@@ -67,13 +67,15 @@ tag counts (a unit may carry more than one tag):
 
 ## C. Dependencies — recommended Gate G sequence
 
-See `DEPENDENCY_GRAPH.md` in full (rebuilt 2026-12-08 to reflect all twelve recorded decisions).
+See `DEPENDENCY_GRAPH.md` in full (rebuilt 2026-12-07 to reflect all twelve recorded decisions).
 Summary: every `POLICY_DECISION_REQUIRED` unit now has its decision recorded as an ADR; none
 remain blocked on an undecided product-architecture question. Real engineering sequencing
 remains: Slice G8 (ADR-0163's consistency contract) is the highest-leverage remaining
 *implementation* dependency — it gates Slice G9 (concurrency, ADR-0165) and Slice G10 (structured
 proposals, ADR-0166). The first implementable Gate G slice (G1, zero prerequisites, zero open
-decisions) is 10 adoption units, including `AU-A8` following its 2026-12-08 correction.
+decisions) is 11 adoption units (6 already-conformant verification-only, 3 real presentation
+adoption, 2 base-surface-only sub-units — see `DEPENDENCY_GRAPH.md` Slice G1 for the breakdown),
+including `AU-A8` following its 2026-12-07 correction.
 
 ## D. Decision consolidation (DR-1 through DR-12)
 
@@ -103,7 +105,7 @@ anything new.
 - **Confirmed underlying problem:** `AU-A8` and `AU-D6c` claimed `AssistantCoachHypothesisPanel`'s
   promote/dismiss actions were simulated and that the panel needed a new props-injection seam.
   Both claims were false, confirmed by direct reads of `assistant-coach-hypothesis-panel.tsx`,
-  `assistant-coach-actions.ts`, and `players/[playerId]/page.tsx` (lines 378, 466) on 2026-12-08.
+  `assistant-coach-actions.ts`, and `players/[playerId]/page.tsx` (lines 378, 466) on 2026-12-07.
 - **Changed documentation:** `PRODUCTION_ADOPTION_MATRIX.md` (`AU-A8` row reclassified
   `ALREADY_CONFORMANT`; `AU-D6c` row marked retracted/merged into `AU-D6a`; `AU-B4`/`AU-B1`
   cross-references corrected to distinguish `AssistantCoachHypothesisPanel` from the genuinely
@@ -194,4 +196,4 @@ sequencing being respected.
 | 10 | Acceptance criteria testable | ✅ per-unit, named-issue or named-test criteria where applicable; vague criteria replaced with named design prerequisites where a unit wasn't ready (F881-02) |
 | 11 | No unexplained conflicts with active ADRs | ✅ the one apparent conflict found (`AU-A10` vs. ADR-0139) is explained and resolved via ADR-0160; no new conflicts introduced by ADR-0163–0172 |
 | 12 | First Gate G slice independently implementable | ✅ Slice G1, zero prerequisites, zero open decisions |
-| 13 | Documentation/validation checks pass | ✅ `terminology:check`, `docs:check` both pass (re-run 2026-12-08) |
+| 13 | Documentation/validation checks pass | ✅ `terminology:check`, `docs:check` both pass (re-run 2026-12-07) |

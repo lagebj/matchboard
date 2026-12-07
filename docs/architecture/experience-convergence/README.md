@@ -5,7 +5,7 @@ production implementation contracts. It is a specification and readiness phase o
 **not** authorize Gate G production implementation, does not promote any candidate to golden
 status, and does not change production UI, schema, or business logic.
 
-**2026-12-08 remediation note:** the twelve decisions this document set originally left open in
+**2026-12-07 remediation note:** the twelve decisions this document set originally left open in
 `DECISION_REGISTER.md` have since been explicitly approved by the product owner and recorded as
 ADR-0163 through ADR-0172 (`docs/adr/`), with the affected ARRs (`ARR-0051`, `ARR-0052`,
 `ARR-0055`, `ARR-0056`, `ARR-0057`) updated to `Dispositioned`. This same pass corrected two

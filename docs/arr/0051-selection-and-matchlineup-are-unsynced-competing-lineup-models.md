@@ -113,7 +113,7 @@ that can silently disagree.
 
 ## Resolution criteria
 
-Decided by ADR-0163 (2026-12-08, Gate F PR #881 remediation, Decision Register `DR-1`): option
+Decided by ADR-0163 (2026-12-07, Gate F PR #881 remediation, Decision Register `DR-1`): option
 (b) — `Selection` and `MatchLineup` remain two intentionally separate concerns (squad
 allocation/eligibility vs. tactical placement), bound by an explicit, enforced consistency
 contract, not merged. Resolution now requires: implementing the consistency-contract enforcement
@@ -127,28 +127,37 @@ valid and consistent with ADR-0163's chosen direction.
 
 ## Disposition
 
-**Decision recorded (ADR-0163, 2026-12-08): keep `Selection` and `MatchLineup` distinct, with
-ownership split as above, bound by an enforced consistency contract. Implementation pending** —
-the consistency-contract enforcement, existing-data reconciliation, and concurrency protection
-(ADR-0165) described in ADR-0163 §3 have not yet shipped. The two originally-opened concrete
-symptoms (missing trigger; `lineup_review` context blind to Tactics-panel position/formation
-edits) remain fixed, as before. This ARR is not yet `Resolved`: it becomes `Resolved` only once
-the consistency-contract enforcement is live and the existing-data reconciliation is complete —
-a decided architecture is not the same as an implemented one.
+This ARR is not yet `Resolved` — it becomes `Resolved` only once the implementation-pending items
+below actually ship. A decided architecture is not the same as an implemented one.
 
-## Resolution
+**Architecture decided (ADR-0163):**
 
-The `lineup_review` context-builder blind spot is resolved: `buildLineupReviewContext()` now
-reads `MatchLineup`/`MatchLineupAssignment`/`FormationSlot` for the match's own team and embeds
-the coach's actual formation-slot assignment (`assignedPosition`) and formation
-(`formation.lineup`) as facts the Advisor can see and cite, in addition to the pre-existing
-`Selection`-derived role/eligibility facts. The broader model-duplication residue (whether to
-merge, link, or keep `Selection` and `MatchLineup` as two enforced, separate concerns) is not
-resolved and still needs its own ADR.
+- `Selection` owns League squad participation and eligibility.
+- `MatchLineup` owns tactical formation and on-pitch placement.
+- The two models remain distinct — no merge, no third representation.
+- ADR-0163 requires an explicit, enforced consistency contract between them.
+
+**Implementation pending:**
+
+- Mutation-boundary consistency enforcement (a lineup assignment may only reference a currently
+  selected/eligible participant).
+- Existing-data reconciliation over lineup-assignment data created before the contract existed.
+- Concurrency protection under ADR-0165, at the same mutation boundary.
+- Regression verification proving the enforcement actually closes the data-integrity and
+  coach-facing confusion risks recorded under "Impact" above.
+
+**Previously resolved (unaffected by, and consistent with, ADR-0163's later decision):**
+
+- The `lineup_review` context-builder blind spot: `buildLineupReviewContext()` reads
+  `MatchLineup`/`MatchLineupAssignment`/`FormationSlot` for the match's own team and embeds the
+  coach's actual formation-slot assignment (`assignedPosition`) and formation
+  (`formation.lineup`) as facts the Advisor can see and cite, alongside the pre-existing
+  `Selection`-derived role/eligibility facts (fixed 2026-09-22, before ADR-0163 existed).
+- The missing AI-trigger gap in `lineup-actions.ts` (fixed 2026-09-21).
 
 ## Related decisions
 
-ADR-0163 (2026-12-08) — records the product owner's decision to keep `Selection` and
+ADR-0163 (2026-12-07) — records the product owner's decision to keep `Selection` and
 `MatchLineup` distinct with an enforced consistency contract, per Gate F PR #881's Decision
 Register `DR-1`. ADR-0165 (optimistic concurrency) applies to the same mutation boundary.
 
@@ -188,7 +197,7 @@ None.
   formation-slot position assignment as a fact, closing the concrete symptom this ARR was opened
   for while leaving the underlying `Selection`/`MatchLineup` duplication itself open pending an
   ADR.
-- 2026-12-08: Gate F PR #881 remediation reconciled this ARR as Decision Register item `DR-1`.
+- 2026-12-07: Gate F PR #881 remediation reconciled this ARR as Decision Register item `DR-1`.
   The product owner decided (ADR-0163) to keep the two models distinct with an enforced
   consistency contract, rather than merging them. State moved from `Identified` to
   `Dispositioned`. Implementation (consistency-contract enforcement, existing-data

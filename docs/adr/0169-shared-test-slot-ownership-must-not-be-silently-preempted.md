@@ -6,7 +6,7 @@ Accepted
 
 ## Date
 
-2026-12-08
+2026-12-07
 
 ## Context
 
@@ -18,7 +18,7 @@ from the same pipeline: #872 (an incomplete/transitioning previous owner can be 
 "Accepted on Test" comment can survive a later partial failure). Gate F's Decision Register
 (`DR-7`) named this a required owner decision, explicitly deferred by ARR-0057 itself.
 
-The product owner resolved this on 2026-12-08: active ownership must not be silently preempted.
+The product owner resolved this on 2026-12-07: active ownership must not be silently preempted.
 
 ## Decision
 
@@ -82,7 +82,7 @@ lease-transition and override mechanics against this decision.
   governs the shared infrastructure both depend on, without changing either's own approval-ledger
   semantics.
 - **Source:** Gate F Decision Register `DR-7` (`docs/architecture/experience-convergence/
-  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-08 in PR #881.
+  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-07 in PR #881.
 
 ## Implementation evidence
 
@@ -94,7 +94,7 @@ None.
 
 ## History
 
-### 2026-12-08
+### 2026-12-07
 
 Record created from the Gate F PR #881 remediation, resolving `DR-7` (ARR-0057) per the product
 owner's explicit decision. No implementation performed as part of this record.

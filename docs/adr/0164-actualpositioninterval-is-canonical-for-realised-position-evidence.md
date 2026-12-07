@@ -6,7 +6,7 @@ Accepted
 
 ## Date
 
-2026-12-08
+2026-12-07
 
 ## Context
 
@@ -19,7 +19,7 @@ audited in Gates A–D (all confirmed readers use the interval-derived side via
 realised-position record — specifically the exact-slot validation and structured-proposal work
 this ADR's sibling decisions (`ADR-0166`) will build toward.
 
-The product owner resolved this on 2026-12-08: `ActualPositionInterval` is canonical going
+The product owner resolved this on 2026-12-07: `ActualPositionInterval` is canonical going
 forward.
 
 ## Decision
@@ -81,7 +81,7 @@ forward.
 - **Related ADRs:** ADR-0166 (structured proposal contract) depends on this decision for exact-slot
   validation's realised-position inputs.
 - **Source:** Gate F Decision Register `DR-2` (`docs/architecture/experience-convergence/
-  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-08 in PR #881.
+  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-07 in PR #881.
 
 ## Implementation evidence
 
@@ -93,7 +93,7 @@ None.
 
 ## History
 
-### 2026-12-08
+### 2026-12-07
 
 Record created from the Gate F PR #881 remediation, resolving `DR-2` (ARR-0052) per the product
 owner's explicit decision. No implementation or migration performed as part of this record.

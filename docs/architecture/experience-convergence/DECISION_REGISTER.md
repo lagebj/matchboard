@@ -1,264 +1,329 @@
 # Decision Register
 
-Architectural and policy decisions that block one or more adoption units in
-`PRODUCTION_CONTRACTS.md`. Each entry states the exact decision required, the consequence of each
-viable option, a recommendation where evidence supports one, and which contracts it blocks.
+The authoritative record of the twelve Gate F architectural/policy decisions and their
+implementation status. **All twelve were explicitly approved by the product owner on 2026-12-07**
+and are recorded as ADR-0163 through ADR-0172 (`DR-8` and `DR-12` excepted — see their entries for
+why those two deliberately have no ADR). This register does not reopen or reinterpret any of
+them; it exists to track what each decision requires for implementation and which adoption units
+and Gate G slices it affects.
 
-**Status as of 2026-12-08 (PR #881 remediation):** all twelve decisions below (`DR-1` through
-`DR-12`) have been explicitly approved by the product owner and are recorded as ADR-0163 through
-ADR-0172 — except `DR-8` (an engineering remediation, not a policy decision, per the product
-owner's explicit instruction not to generate an ADR for it) and `DR-12` (an audit requirement,
-likewise deliberately not recorded as a new ADR). **A decision being recorded here is not the
-same as it being implemented** — every entry below states its implementation status explicitly;
-most read "not started." Items that were already decided before this remediation (e.g. ADR-0160)
-remain in the separate "Already decided" table below, unchanged.
+**Read this correctly:** `DECIDED` means the architecture/policy question has an approved answer
+— it does **not** mean implemented. "Implementation status: not started" is an engineering state,
+not a reopened policy question. `ENGINEERING_REMEDIATION` (DR-8) and `AUDIT_REQUIRED` (DR-12)
+were deliberately not turned into ADRs because they are not product-policy decisions — doing so
+would misrepresent routine engineering/audit work as something requiring the product owner's
+architectural sign-off a second time.
 
-## Decisions
+## DR-1 — Selection vs. MatchLineup ownership
 
-### DR-1 — Selection vs. MatchLineup: which model owns "who's playing"?
+1. **Subject:** which model owns "who's playing" a League match.
+2. **Status:** `DECIDED`.
+3. **Approved disposition:** `Selection` and `MatchLineup` remain two distinct models, bound by an
+   enforced consistency contract. `Selection` owns League squad participation/selection,
+   selection role, eligibility and movement-related selection state, and planning/finalization
+   state tied to squad membership. `MatchLineup` owns tactical formation, exact formation slots,
+   on-pitch assignments, and tactical placement of selected participants. No third model.
+4. **Governing ADR:** ADR-0163.
+5. **Existing behavior vs. target behavior:** today, `MatchLineupAssignment.playerId` is not
+   validated against the match's `Selection` rows — a coach can assign a player to a formation
+   slot with no corresponding `Selection` row at all, and neither UI surfaces the conflict
+   (ARR-0051's original finding). Target: a lineup assignment may only reference a participant who
+   is currently selected and eligible for that match per the applicable existing authority; a
+   mutation that would violate this is rejected at the lineup-mutation boundary, never silently
+   allowed.
+6. **Implementation status:** not started.
+7. **Remaining engineering prerequisites:** enforcement at every lineup-mutation boundary;
+   existing-data reconciliation over assignments created before the contract existed; a defined,
+   visible behavior for an assignment that becomes invalid after the fact (never silently dropped
+   or left in place); the transaction boundary this enforcement runs inside (sequenced with DR-3's
+   concurrency work, not independently).
+8. **Affected adoption units / Gate G slices:** `AU-A6a`, `AU-A6b`, `AU-A9`, `AU-B5` (lineup-touching
+   parts); Slice G8 (`DEPENDENCY_GRAPH.md`). ARR-0051 updated to `Dispositioned`.
+9. **Previously considered alternatives** (recorded for rationale, not as live options): (a) make
+   one model canonical and the other a derived/read view — rejected as the cleanest long-term
+   option but requiring a real data migration touching every lineup/selection read and write path;
+   (c) merge into one model with a migration — rejected as the most disruptive option. The
+   approved disposition is option (b) from this original analysis.
 
-- **Record:** ARR-0051, state `Identified`, no disposition yet.
-- **Decision required:** `Selection` (Round Board's planning model) and `MatchLineup`/
-  `MatchLineupAssignment` (the Tactics/lineup editor's model) are two unsynced representations of
-  the same real-world fact. Pick one: (a) make one canonical and the other a derived/read view,
-  (b) keep both but define and enforce a reconciliation contract between them, or (c) merge into
-  one model with a migration.
-- **Consequence per option:** (a) is the cleanest long-term but is a real data migration touching
-  every lineup/selection read and write path; (b) is incremental but risks the exact
-  AI-Advisor-blind-to-lineup-edits bug already confirmed in production continuing to recur in new
-  surfaces; (c) is the most disruptive, lowest-risk-of-recurrence option.
-- **Recommendation:** none — this is a genuine product/architecture call the owner needs to make
-  with full view of both models' callers; Gate F does not have standing to pick for them.
-- **Blocks:** `AU-A6a`, `AU-A6b`, `AU-A9`, `AU-B5`, and (pending Gate E integration) any Gate E
-  structured-proposal-application contract that mutates lineup/selection state.
+## DR-2 — Canonical realised-position evidence
 
-### DR-2 — Canonical realized-position evidence
+1. **Subject:** which persisted representation of "what position did this player actually play"
+   is authoritative.
+2. **Status:** `DECIDED`.
+3. **Approved disposition:** `ActualPositionInterval` is canonical for all new consumers.
+   `PostMatchPlayerActual.actualPositions` may remain temporarily as a derived compatibility
+   snapshot but must not be treated as independent authority by any new consumer.
+4. **Governing ADR:** ADR-0164.
+5. **Existing behavior vs. target behavior:** today, three different code paths compute or read
+   "positions actually played" — some from the canonical interval table, some from the derived
+   JSON snapshot, with no enforced agreement between them (ARR-0052's original finding). Target:
+   every new reader goes through `ActualPositionInterval` (directly or via `position-usage-
+   history.ts`/`get-player-match-history.ts`'s existing helpers).
+6. **Implementation status:** not started.
+7. **Remaining engineering prerequisites:** audit and migrate `position-exposure.ts` and
+   `sporting-level-recording.ts` (the two direct-snapshot readers) consumer by consumer, with
+   verification at each step; a separate future decision (not ADR-0164) on whether
+   `actualPositions` is ultimately removed, kept read-only, or retained for a narrower purpose.
+8. **Affected adoption units / Gate G slices:** none in Gates A–D confirmed (all current readers
+   already use the canonical side); relevant to Gate E's E08-adjacent exact-slot contracts once
+   scheduled. ARR-0052 updated to `Dispositioned`.
 
-- **Record:** ARR-0052, state `Identified`, no disposition yet.
-- **Decision required:** realised match positions currently have two persisted representations.
-  Pick the one authoritative source for "what position did this player actually play."
-- **Consequence per option:** leaving both active risks silent divergence wherever a new surface
-  picks the wrong one; consolidating requires auditing every existing reader first.
-- **Recommendation:** none — no adoption unit audited in this pass reads the non-canonical side
-  directly (D01/D02/D04/D09 all confirmed on the canonical side via `position-usage-history.ts`),
-  so this is not yet load-bearing for Gates A–D. It becomes load-bearing the moment a Gate G slice
-  needs one authoritative realized-position record for exact-slot validation — flag explicitly in
-  that slice's own contract rather than resolving here.
-- **Blocks:** nothing in Gates A–D confirmed so far; likely relevant to Gate E's E08-adjacent
-  exact-slot contracts (pending Gate E integration).
+## DR-3 — Optimistic concurrency on planning mutations
 
-### DR-3 — Lineup/selection concurrency protection
+1. **Subject:** whether and how to detect concurrent edits to lineup/selection state.
+2. **Status:** `DECIDED`.
+3. **Approved disposition:** detect and reject stale planning mutations using explicit
+   revision/version semantics on the aggregate DR-1/ADR-0163 names canonical for each concern —
+   not a schema-wide revisioning effort.
+4. **Governing ADR:** ADR-0165.
+5. **Existing behavior vs. target behavior:** today, neither `Selection` nor
+   `MatchLineupAssignment` carries a revision/version/fingerprint field (`prisma/schema.prisma`,
+   confirmed) — every "apply this change" UI can only illustrate a conflict, never detect one.
+   Target: a coach's change never silently overwrites another coach's more recent change; a
+   detected conflict produces a meaningful client-facing conflict state the coach can refresh and
+   reconcile against.
+6. **Implementation status:** not started; depends on Slice G8 (DR-1) landing first so the
+   revision field lands on the correct model.
+7. **Remaining engineering prerequisites:** the revision/version column itself; the comparison
+   logic at the mutation boundary; a genuine concurrent-edit integration test (two simulated
+   concurrent writers); client-facing conflict reporting and refresh/reconcile flow.
+8. **Affected adoption units / Gate G slices:** `AU-A6b`, `AU-A9`; Slice G9.
 
-- **Record:** no dedicated ADR or ARR owns this directly. Adjacent records: ARR-0053 (`Confirmed`
-  — planned rotation time representation diverges from the live period model) and ARR-0046
-  (`Dispositioned` — League/Event live-coordination asymmetry, decided but not fully executed).
-  Neither constitutes a concurrency-protection decision for applying a lineup/selection mutation.
-- **Decision required:** should `MatchLineupAssignment` (and/or `Selection`) gain a revision/
-  version/fingerprint field for optimistic-concurrency conflict detection? `prisma/schema.prisma`
-  confirms neither has one today.
-- **Consequence per option:** without it, every "apply this change" UI (A07's conflict state, A09,
-  A10, and any Gate E structured-proposal application) can only ever *illustrate* a conflict state,
-  never detect a real one — concurrent coach edits silently last-write-wins.
-- **Recommendation:** add a revision/version column to whichever model DR-1 settles on as
-  canonical, once DR-1 is resolved — doing this before DR-1 risks building the field on the wrong
-  model.
-- **Blocks:** `AU-A6b`, `AU-A9`, `AU-A9`'s Gate E analogue (structured-proposal application),
-  downstream of `DR-1`.
+## DR-4 — Structured squad/lineup proposal contract ownership
 
-### DR-4 — Structured-proposal schema ownership
+1. **Subject:** who owns the schema/contract for a structured (not free-text) AI-produced proposal
+   that names concrete squad/lineup changes.
+2. **Status:** `DECIDED`.
+3. **Approved disposition:** the planning domain owns the validated proposal contract. AI
+   providers produce untrusted inputs to it; they do not own eligibility, positional suitability,
+   selection rules, or mutation authority. A10 and E08 ship as one implementation, not two.
+4. **Governing ADR:** ADR-0166.
+5. **Existing behavior vs. target behavior:** today, no structured mutation payload exists
+   anywhere in production (`advisorResponseSchema` has no such shape; `PlannedMatchAdvisorViewModel`
+   only carries free-text `insights`). Target: deterministic, planning-domain validation owns
+   acceptance/rejection of every proposal regardless of which AI adapter produced its input;
+   existing canonical eligibility/suitability functions remain authoritative and are called
+   directly; validation re-runs server-side immediately before mutation.
+6. **Implementation status:** not started; depends on Slices G8 (DR-1) and G9 (DR-3) landing
+   first.
+7. **Remaining engineering prerequisites:** the exact persisted proposal schema (not prescribed by
+   ADR-0166); the provider adapter; the real "Apply" action; reuse (not reinvention) of E08's
+   validated pipeline shape — the L1–L6 validation ladder, the assignment-graph integrity stage,
+   the disposition ladder (`UNVERIFIABLE → STALE → INVALID_ALTERNATIVE → INCOMPLETE_ALTERNATIVE →
+   VALID_ALTERNATIVE`); a real (not reproduced) call to `assertEligibleEventMatchPlayer()` for
+   Event.
+8. **Affected adoption units / Gate G slices:** `AU-A9` (A10), `AU-E8` (E08) — one capability;
+   Slice G10.
 
-- **Record:** none. No ADR or ARR owns this. Gate E W7's own manifest explicitly discloses its
-  proposal representation is `SIMULATED_ONLY`, "not the real production `advisorResponseSchema`
-  contract."
-- **Decision required:** who owns the schema for a structured (not free-text) Assistant
-  Coach/Advisor output that proposes concrete squad/lineup changes — is it an extension of the
-  existing Advisor response contract (ADR-0152/ADR-0155's domain), a new AI-output schema, or does
-  it belong with the Selection/MatchLineup model DR-1 settles on?
-- **Consequence per option:** treating it as an Advisor-contract extension keeps one AI-output
-  surface but couples Advisor versioning to lineup-mutation semantics; a separate schema avoids
-  that coupling but duplicates validation logic Advisor already has reason to share.
-- **Recommendation:** decide after `DR-1`, since a structured proposal's "target" is whatever model
-  DR-1 names canonical — resolving schema ownership first risks binding it to the wrong model.
-- **Blocks:** `AU-A9` (A10), and Gate E's E08 adoption unit (pending Gate E integration) — tracked
-  as one decision for both, not two, per the Gate A reconciliation pass's explicit finding that A10
-  is E08's direct ancestor.
+## DR-5 — Round Board exact-position precision scope
 
-### DR-5 — Round Board exact-position precision scope
+1. **Subject:** whether Round Board gets exact-position precision, and at what cost.
+2. **Status:** `DECIDED`.
+3. **Approved disposition:** Round Board owns squad allocation; Lineup owns exact tactical
+   placement. No tactical position field is introduced into `Selection`. Round Board provides
+   clear contextual navigation to the Lineup/Formation editor for exact verification, and any
+   position-related information it does show must clearly distinguish a player-profile signal
+   from an actual match-slot assignment.
+4. **Governing ADR:** ADR-0167.
+5. **Existing behavior vs. target behavior:** `Selection` has no position field at all
+   (`prisma/schema.prisma`, confirmed); the required "Open Lineup →" navigation affordance is
+   already shipped. Target behavior already matches the approved design.
+6. **Implementation status:** effectively complete — no schema change, no new engineering; this
+   reduces to confirming the existing navigation affordance meets the approved design.
+7. **Remaining engineering prerequisites:** none beyond a conformance check.
+8. **Affected adoption units / Gate G slices:** `AU-C3b`; Slice G12.
+9. **Previously considered alternative:** giving `Selection` a position field at one of the two
+   existing vocabularies (24-code `CANONICAL_TACTICAL_POSITIONS` or 14-/12-code `SOURCE_ROLES`/
+   `ExactRole`) — rejected as either a forbidden new schema coupling or treating
+   `Player.primaryPosition` free text as validated data.
 
-- **Record:** `docs/ui-lab/gate-c-w2-candidates/POSITION_VOCABULARY_AND_PRECISION.md` (design-wave
-  documentation, not a governing ADR).
-- **Decision required:** Matchboard has two real, distinct position vocabularies — the 24-code
-  `CANONICAL_TACTICAL_POSITIONS` (ADR-0154, exact formation-slot identity) vs. the 14-/12-code
-  `SOURCE_ROLES`/`ExactRole` (ADR-0129, automatic-planning eligibility) — and `Selection` (Round
-  Board's own model) has no position field at all (`prisma/schema.prisma`, independently
-  confirmed). Does Round Board get exact-position precision at all, and if so, at which
-  vocabulary's cost?
-  - **Option A** (the wave's own recommendation): narrow Round Board's contract to
-    assignment-only + a real "Open Lineup →" navigation affordance (already shipped); exact
-    verification belongs to the Lineup/Formation editor.
-  - **Option B**: give `Selection` a position field at one of the two vocabularies, accepting
-    either a forbidden new schema coupling or treating `Player.primaryPosition` free text as
-    validated data.
-- **Recommendation:** Option A — it requires no schema change, no new vocabulary coupling, and the
-  navigation affordance is already shipped and real.
-- **Blocks:** `AU-C3b`.
+## DR-6 — Event Match Details architecture
 
-### DR-6 — Does Event get a standalone Match Details route?
+1. **Subject:** whether Event matches get a dedicated match-level route, and how it's built.
+2. **Status:** `DECIDED`.
+3. **Approved disposition:** Event matches receive a dedicated match-level experience with
+   appropriate League parity, built on shared Match Details components, lifecycle services, and
+   canonical match behavior — not an independent Event-specific reimplementation.
+4. **Governing ADR:** ADR-0168.
+5. **Existing behavior vs. target behavior:** today, League has a dedicated Match Details route;
+   Event does not (issue #696, OPEN). ARR-0034 already unified the narrower *post-match report*
+   UI across both. Target: Event gets navigation/identity, preparation and lineup, match
+   execution, and completed-match presentation parity with League, reusing shared components;
+   post-match reporting reuses ARR-0034's shell directly.
+6. **Implementation status:** not started.
+7. **Remaining engineering prerequisites:** the route itself; an explicit audit of which shared
+   components mount with Event's data shape as-is versus which need an Event-aware adapter;
+   Event's own squad-generation/eligibility authorities remain consulted, not reimplemented.
+8. **Affected adoption units / Gate G slices:** `AU-B3b`, `AU-E2a` — one implementation; Slice G13.
+9. **Previously considered alternative:** parity stopping at the already-shared post-match shell
+   without a standalone route — rejected as leaving B06-EVENT's "before" states permanently
+   unbuildable in production.
 
-- **Record:** issue #696 (OPEN, "Match Insights domain layer has no Event equivalent").
-- **Decision required:** League already has a dedicated Match Details route; Event does not.
-  ARR-0034 already unified the *post-match report* UI across League/Event, but that's narrower
-  than a full Match Details route (before/live/after). Does Event get its own route, or does
-  parity stop at the shared post-match shell?
-- **Consequence per option:** a standalone route gives full design parity but duplicates
-  before/live state handling Event doesn't currently need elsewhere; stopping at the shared shell
-  is cheaper but leaves `AU-B3b`/B06-EVENT's "before" states permanently unbuildable in production.
-- **Recommendation:** none — this is a product-scope call (how much does Event need to look like
-  League) rather than a technical one.
-- **Blocks:** `AU-B3b`.
+## DR-7 — Shared Test-slot ownership
 
-### DR-7 — Cross-workflow Test-slot ownership (ADR-0159/ADR-0161 follow-up)
+1. **Subject:** how a baseline redeploy and a Visual Authority Test-slot request should be
+   reconciled when they conflict.
+2. **Status:** `DECIDED`.
+3. **Approved disposition:** active, valid Test-slot ownership must not be silently preempted by
+   either a routine baseline redeploy or a `/visual-review release`/failed-deploy path (Option A).
+   Both must prove authorization via the shared `decideRestoreBaseline` contract before aliasing.
+   Emergency restoration remains available only through a separately defined, explicit, auditable
+   override — never the default path.
+4. **Governing ADR:** ADR-0169.
+5. **Existing behavior vs. target behavior:** today, `deploy-test-baseline.sh` and
+   `visual-review-deploy.yml`'s restore call sites alias the shared slot unconditionally, with no
+   ownership check (ARR-0057's original finding; issues #871–#874). Target: both call sites reuse
+   the existing `decideRestoreBaseline` contract rather than new, separate rules.
+6. **Implementation status:** not started.
+7. **Remaining engineering prerequisites:** updating `deploy-test-baseline.sh` and
+   `visual-review-deploy.yml`; a regression test proving each refuses to overwrite a verified,
+   currently-owned acceptance deployment while the defined emergency-override path remains
+   available and auditable; closing issues #871–#874.
+8. **Affected adoption units / Gate G slices:** none directly (operational prerequisite for the
+   shared Test slot several slices use; not itself a product adoption unit). ARR-0057 updated to
+   `Dispositioned`.
+9. **Previously considered alternative (Option B):** extending the existing override-on-migration
+   policy (already explicit for the Visual Authority lease) to acceptance ownership too, with
+   explicit `ACCEPTED_SUPERSEDED`-style reporting on preemption — not selected; Option A was
+   approved instead.
 
-- **Record:** ARR-0057 (`Open`), tracked via issue #871 (OPEN, "baseline-redeploy/Visual Authority
-  preemption policy decision needed"), plus three unfixed residue issues from the same pipeline
-  (#872, #873, #874 — `incomplete/transitioning previous owner overwritable`,
-  `newer failed attempt can overwrite earlier valid status comment`, `stale Accepted-on-Test
-  comment after later partial failure`).
-- **Decision required:** when a baseline-redeploy and a Visual Authority Test-slot request
-  conflict, which one wins, and how should status comments be reconciled across concurrent
-  attempts?
-- **Recommendation:** none — explicitly named by ARR-0057 itself as "tracked for project-owner
-  decision," not something Gate F should pre-empt.
-- **Blocks:** nothing in `PRODUCTION_CONTRACTS.md` directly; relevant to any Gate G slice's
-  verification plan that needs the shared Test slot, and to `DR-8` below.
+## DR-8 — Cross-PR approval-provenance remediation for `visual-authority:status`
 
-### DR-9 — Conflicting-evidence-source priority rule
+1. **Subject:** how the retrospective approval reporter should resolve provenance across multiple
+   PRs touching the same scenario.
+2. **Status:** `ENGINEERING_REMEDIATION` — deliberately **not** an ADR. This is a tooling defect
+   fix, not a product-policy decision; recording it as an ADR would misrepresent routine
+   engineering work as something the product owner needed to approve architecturally.
+3. **Approved disposition:** not applicable — no product-policy decision was requested or made
+   here. The specification below describes the required engineering fix.
+4. **Governing contract:** this register entry is the specification; no ADR, per the product
+   owner's explicit instruction.
+5. **Existing behavior vs. target behavior:** `status-report.mjs`/`run-gate.mjs` resolve each
+   scenario's approval by reading `candidate.sourcePr` and checking only that one PR's comment
+   thread, computing the visual-content fingerprint from the scenario's own `componentOwners` file
+   content (confirmed by direct code read: neither call site hashes manifest JSON content
+   directly; `fingerprint.mjs`'s broader `isFingerprintRelevant()`/`stripApprovalMetadata()`
+   scaffolding is currently unused dead code or an unfinished feature — either way, not something a
+   naive fix can safely assume is inert). A bare `sourcePr` backfill on the 53 affected manifests
+   does not by itself fix this, because a real approval posted on a *later* PR touching the same
+   `componentOwners` remains invisible regardless of whether `sourcePr` is populated. Target: the
+   resolver evaluates the full GitHub PR-comment ledger across every PR whose diff intersects a
+   scenario's `componentOwners`, not just one "introducing" PR.
+6. **Implementation status:** specified, not implemented. No approval resolver or manifest code
+   was changed by this PR.
+7. **Remaining engineering prerequisites (the 8-point specification):**
+   1. Authoritative approval source: the full cross-PR comment ledger, not one PR's thread.
+   2. Historical revision verification: verify any candidate approval record against the
+      scenario's own fingerprint at that revision vs. the current revision — never trust a bare
+      pointer.
+   3. Cross-PR decision ordering: when multiple PRs' threads could apply, take the chronologically
+      most recent applicable command.
+   4. Rejection precedence: a `/visual-reject` overrides an earlier `/visual-approve` for the same
+      scenario when more recent, across the full ledger.
+   5. Scenario-specific scope: apply the existing scoped/unscoped resolution rule per PR, using
+      that PR's own diff — never treat one PR's unscoped approval as blanket coverage.
+   6. Fingerprint preservation: confirm (test, don't assume) that any implementation change does
+      not alter any scenario's computed fingerprint as a side effect.
+   7. Missing or incomplete evidence: a scenario with no resolvable approval across the full ledger
+      continues to report `UNVERIFIABLE` — never guess.
+   8. Regression cases: re-approval on a later PR overrides a stale earlier one; a later rejection
+      overrides an earlier approval; a backfilled/inferred `sourcePr` never retroactively marks a
+      scenario `APPROVED` absent a real, fingerprint-verified approval.
+8. **Affected adoption units / Gate G slices:** none directly — the live, PR-scoped gate is
+   unaffected by this gap (it only evaluates its own PR's diff and comment thread). Affects
+   *retrospective traceability* only: every `OWNER_APPROVED*` entry in `DESIGN_AUTHORITY_REGISTER.md`
+   remains explicitly provisional until this ships.
+9. **Recommendation:** file as a GitHub issue per `docs/agents/issue-and-arr-workflow.md` (a plain
+   defect, not architectural residue) rather than implemented inline in a docs-only PR.
 
-- **Record:** none — a genuinely new question, not yet raised anywhere else in the programme.
-- **Decision required:** `AU-A3`'s A04-S4 scenario demonstrates two evidence sources disagreeing
-  about the same fact. No ADR or ARR defines which source wins (or how the disagreement should be
-  presented) when this happens for real.
-- **Recommendation:** none — needs the product owner's judgment on what a coach should see when
-  sources disagree (show both with provenance, pick a priority order, or something else).
-- **Blocks:** `AU-A3` (A04-S4 only; A04-S1/S2/S3/S5/S6 are unaffected).
+## DR-9 — Conflicting-evidence-source presentation
 
-### DR-10 — Opponent tactical-tendency presentation reconciliation
+1. **Subject:** how production should present two evidence sources that disagree about the same
+   fact.
+2. **Status:** `DECIDED`.
+3. **Approved disposition:** where canonical precedence already exists, apply it. Where two
+   independent sources disagree and no canonical precedence exists, display the contradiction with
+   source provenance and an explicit unresolved status — never fabricate a consensus value, and
+   never silently prefer the most recent or most favorable source absent an established domain
+   rule.
+4. **Governing ADR:** ADR-0170.
+5. **Existing behavior vs. target behavior:** `AU-A3`'s A04-S4 scenario demonstrates the conflict
+   case with no production precedent for how to present it. Target: a required vocabulary —
+   authoritative fact / supporting evidence / contradicting evidence / unresolved source conflict
+   — used consistently wherever evidence is presented.
+6. **Implementation status:** not started.
+7. **Remaining engineering prerequisites:** the unresolved-conflict presentation itself (not yet
+   built) for A04-S4; applying the same vocabulary wherever ADR-0171/ADR-0172 (opponent evidence)
+   also need it.
+8. **Affected adoption units / Gate G slices:** `AU-A3` (A04-S4 only); Slice G12.
 
-- **Record:** ARR-0055, state `Identified` (2026-12-01), no disposition yet.
-- **Decision required:** Opponent Detail's real production page renders a tactical-tendency system
-  (`OpponentTacticalTendencySection`) that is unreconciled with the "Recurring tactical evidence"
-  presentation `AU-E4`'s compact memory widget reuses — two systems presenting related evidence
-  differently in the same product.
-- **Recommendation:** none — needs an owner choice of which becomes canonical, or how the two are
-  differentiated by purpose rather than merged.
-- **Blocks:** `AU-E4`.
+## DR-10 — Opponent tactical-evidence interpretation
 
-### DR-11 — Opponent score source reconciliation
+1. **Subject:** how to reconcile the two independent systems presenting opponent tactical
+   tendency evidence.
+2. **Status:** `DECIDED`.
+3. **Approved disposition:** one canonical opponent-evidence interpretation, with multiple
+   contextual presentations — Opponent Detail may show the comprehensive view, Match Preparation
+   the concise, decision-relevant summary. These are different presentations of the same evidence,
+   not competing interpretations with separate authority.
+4. **Governing ADR:** ADR-0171.
+5. **Existing behavior vs. target behavior:** today, `opponent-context.ts`'s pattern system and
+   `playing-style-query.ts`'s tendency system are two unreconciled computations over related
+   source data (ARR-0055's original finding). Target: both surfaces derive from one shared
+   interpretation; ADR-0171 does not mandate which existing computation survives.
+6. **Implementation status:** not started.
+7. **Remaining engineering prerequisites:** verifying correctness of the surviving computation
+   against real data before picking it; reconciling `OpponentTacticalTendencySection` and the
+   compact-memory "Recurring tactical evidence" presentation onto it.
+8. **Affected adoption units / Gate G slices:** `AU-E4`; Slice G11. ARR-0055 updated to
+   `Dispositioned`.
 
-- **Record:** ARR-0056, state `Identified` (2026-12-01), no disposition yet.
-- **Decision required:** `OpponentSportingEvidence` and `PostMatchReport` are two independent,
-  unreconciled sources for the same opponent score fact. `AU-E4`'s fixture keeps them consistent
-  only by construction; production does not guarantee it, and issue #859 (fabricated 0-0 draws) is
-  a direct symptom of this unreconciled pair.
-- **Recommendation:** none — needs an owner choice of which source is canonical for which
-  situation (e.g., `PostMatchReport` once it exists, `OpponentSportingEvidence` as a fallback only
-  when explicitly marked complete — but this is exactly the kind of priority call DR-9 and DR-10
-  also need, and may be worth deciding as one evidence-precedence policy rather than three).
-- **Blocks:** `AU-E4`, and issue #859's real fix.
+## DR-11 — Opponent score authority
 
-### DR-12 — Migration plan for existing 24-code stored position data
+1. **Subject:** which of two independent sources is authoritative for a completed opponent
+   encounter's score.
+2. **Status:** `DECIDED`.
+3. **Approved disposition:** canonical Matchboard match results take precedence for matches
+   Matchboard itself recorded. `OpponentSportingEvidence` is a fallback for matches Matchboard did
+   not record, never a co-equal source. Never synthesize a 0-0 draw from missing values; never
+   treat an unknown result as a completed draw; exclude future/cancelled fixtures from completed-
+   result claims.
+4. **Governing ADR:** ADR-0172.
+5. **Existing behavior vs. target behavior:** today, `buildOpponentContext()`'s `?? 0` fallback can
+   fabricate a 0-0 draw and admits future/cancelled fixtures (issue #859, OPEN; ARR-0056's
+   original finding). Target: a defined source precedence (canonical result first,
+   `OpponentSportingEvidence` fallback second, explicit "no result known" otherwise), with missing
+   data always rendered as missing, never defaulted.
+6. **Implementation status:** not started.
+7. **Remaining engineering prerequisites:** updating `buildOpponentContext()`/`getOpponentHistory()`
+   to implement the precedence rule; a regression test for issue #859 proving no fabricated score
+   and no future/cancelled fixture appearing as a completed result.
+8. **Affected adoption units / Gate G slices:** `AU-E4`; Slice G11. ARR-0056 updated to
+   `Dispositioned`.
 
-- **Record:** none — ADR-0154 defines the 24→14/12-role compatibility projection going forward,
-  but does not itself audit every currently-stored `Player.primaryPosition`/secondary/tertiary
-  value against it.
-- **Decision required:** before `AU-A5`'s player-editor-form switch to the 14-role picker, confirm
-  the existing compatibility projection actually covers every value stored today, or define a
-  one-time backfill for the ones it doesn't.
-- **Recommendation:** run the compatibility projection read-only against production data first
-  (an audit, not a migration) to find out whether this is even a real gap before scoping any
-  migration work.
-- **Blocks:** `AU-A5`.
+## DR-12 — Audit before migrating existing 24-code position data
 
-### DR-8 — Cross-PR approval-provenance remediation for `visual-authority:status`
+1. **Subject:** whether existing stored 24-code tactical-position data needs a migration before
+   `AU-A5`'s player-editor-form switches to the approved 14-role picker.
+2. **Status:** `AUDIT_REQUIRED` — deliberately **not** an ADR, and this entry does **not**
+   authorize a migration. ADR-0154 already defines the 24→14/12-role compatibility projection
+   going forward; what remains is confirming it actually covers every value stored today.
+3. **Approved disposition:** not applicable — this is an audit prerequisite, not a product-policy
+   decision.
+4. **Governing contract:** ADR-0154 (existing, unchanged) defines the compatibility projection
+   this audit checks against; no new ADR records the audit requirement itself.
+5. **Existing behavior vs. target behavior:** `AU-A5`'s player editor still exposes the full
+   24-code vocabulary; the approved design needs the 14-role picker. Whether existing data blocks
+   that switch is unknown until the audit runs.
+6. **Implementation status:** audit not yet run.
+7. **Remaining engineering prerequisites:** run the existing compatibility projection read-only
+   against production data to identify unsupported or ambiguous values; only if that audit finds a
+   real gap does a migration need scoping (and that migration, if needed, is itself separate Gate G
+   engineering, not authorized by this entry).
+8. **Affected adoption units / Gate G slices:** `AU-A5`; not yet sequenced into a numbered Gate G
+   slice (blocked on the audit's own result, not on a slice dependency).
 
-**Status: engineering remediation, not a new product-policy decision (per the product owner's
-explicit instruction, 2026-12-08) — recorded here as a specification, not implemented in this
-docs-only PR.**
-
-- **Record:** none — a tooling gap found during the original Gate F pass, re-specified during the
-  2026-12-08 PR #881 remediation after independent review (F881-03) found the originally proposed
-  fix ("backfill `sourcePr` on 53 manifests") insufficient and potentially unsafe.
-- **Why the original proposal was insufficient:** a bare metadata backfill does not, by itself,
-  make `visual-authority:status` correct, for two reasons confirmed by reading the actual
-  resolution code (`scripts/visual-authority/status-report.mjs`, `run-gate.mjs`,
-  `resolve-approval.mjs`, `fingerprint.mjs`):
-  1. **The retrospective reporter only ever checks one PR's comment thread per scenario** — the
-     PR named by `sourcePr`. A real approval posted on a *later* PR that touched the same
-     scenario's `componentOwners` (the documented, disclosed limitation in
-     `status-report.mjs`'s own header comment) is invisible to it regardless of whether
-     `sourcePr` is populated, unless the resolver is changed to look across every PR that could
-     plausibly apply.
-  2. **Fingerprint currency must be verified, not assumed.** Both `run-gate.mjs` and
-     `status-report.mjs` compute each scenario's visual-content fingerprint from the content of
-     its own `componentOwners` files (`computeFingerprint(scenario.componentOwners, ...)`) — not
-     from `candidate_manifest.json`'s own JSON content. Under today's exact wiring, adding a
-     `sourcePr` field to a manifest entry does **not** itself change that computation. However,
-     `fingerprint.mjs` also exports `isFingerprintRelevant()`/`stripApprovalMetadata()` —
-     broader, manifest-inclusive fingerprint scaffolding that is currently **unused** by either
-     real call site (confirmed by grep: referenced only from that module's own unit test). This is
-     either dead code or an intended-but-unfinished broader fingerprint. Any remediation work
-     must explicitly re-verify which is true, and re-verify it again after any future change to
-     `fingerprint.mjs`'s call sites — a careless backfill implementation is exactly the kind of
-     change that could silently start mattering if that scaffolding is ever wired in.
-- **Required result — a technically sound remediation specification** (not implemented here):
-  1. **Authoritative approval source:** the full GitHub PR-comment ledger across every PR whose
-     diff intersects a scenario's `componentOwners` (not limited to one "introducing" PR) — the
-     same set `resolve-approval.mjs`'s `unscopedScenarioIds()` already knows how to compute for a
-     single PR, generalized across all PRs touching that scenario over time.
-  2. **Historical revision verification:** for any candidate approval record (existing
-     `sourcePr`, or a resolved cross-PR match), verify it against the scenario's own
-     `computeFingerprint(componentOwners)` output at that revision vs. the current revision —
-     never trust a bare PR pointer or a backfilled field without this check.
-  3. **Cross-PR decision ordering:** when more than one PR's comment thread could apply to a
-     scenario (because its `componentOwners` were touched by multiple PRs over time), evaluate
-     all of them and take the chronologically most recent applicable command — not just the
-     introducing PR's thread.
-  4. **Rejection precedence:** a `/visual-reject` must override an earlier `/visual-approve` for
-     the same scenario when it is the more recent command across the full cross-PR ledger, exactly
-     as the existing single-PR resolver already does within one PR's thread.
-  5. **Scenario-specific scope:** apply `resolve-approval.mjs`'s existing scoped/unscoped
-     resolution rule per PR, using that PR's own diff — never treat an unscoped approval on one PR
-     as blanket coverage for every PR that ever touched the scenario.
-  6. **Fingerprint preservation:** confirm (test, don't assume) that any implementation change
-     does not alter any existing scenario's computed fingerprint as a side effect of the fix
-     itself — if `isFingerprintRelevant()` is deliberately wired in as part of this fix, its
-     interaction with `sourcePr`/`approval` field changes must be explicitly tested, not inferred
-     from today's `componentOwners`-only behavior.
-  7. **Missing or incomplete evidence:** a scenario with no resolvable approval across the full
-     cross-PR ledger must continue to report `UNVERIFIABLE` — never guess, never default to
-     `CANDIDATE` or `APPROVED`.
-  8. **Regression cases to cover:** (a) a scenario approved on PR A, whose `componentOwners`
-     are later touched and re-approved on PR B — the resolver must report PR B's state, not PR
-     A's stale one; (b) the same scenario later rejected on PR C — rejection wins; (c) a
-     backfilled or inferred `sourcePr` must never retroactively mark a scenario `APPROVED` if no
-     comment ever actually approved it at a verified-current fingerprint.
-- **Recommendation:** file this specification as a GitHub issue per `docs/agents/issue-and-arr-
-  workflow.md` (a plain defect/tooling gap, not architectural residue) rather than implemented
-  inline in this Gate F PR, since Gate F does not change production/tooling code. The approval
-  resolver and manifests remain unmodified by this PR.
-- **Interim guidance for Gate G:** every `OWNER_APPROVED*` (asterisked) entry in
-  `DESIGN_AUTHORITY_REGISTER.md` is a manual reconstruction from the PR-comment ledger, **not**
-  independently fingerprint-reverified by this mechanism. Treat it as provisional evidence of a
-  real historical approval, not as equivalent confidence to a tool-verified `OWNER_APPROVED`/
-  `GOLDEN_PUBLISHED` state. Do not assume a historical `/visual-approve` remains valid for a
-  scenario's *current* content without independently checking its fingerprint (e.g. by touching
-  that scenario's files in a PR and letting the live, PR-scoped gate evaluate it fresh).
-- **Blocks:** nothing functionally (the live, PR-scoped gate is unaffected by this gap — it only
-  ever evaluates its own PR's diff and comment thread) — it blocks *retrospective traceability*,
-  which is exactly what this register needed to reconstruct by hand, and leaves the 53
-  `OWNER_APPROVED*` entries provisional until fixed.
-
-## Already decided (cited for traceability, not open)
+## Already decided (prior to this remediation, cited for traceability)
 
 | Decision | Record | Status | Note |
 |---|---|---|---|
@@ -269,6 +334,6 @@ docs-only PR.**
 | Coach learning loop (all 7 slices incl. opponent memory, 5-week cycle, backfill) | ADR-0152 | Accepted, **fully delivered** 2026-09-27/28 | Corrects this programme's earlier memory that slices 5–7 were still pending — they are not. |
 | Development context & evidence layer | ADR-0155 | Accepted, Steps B0–B8 delivered | — |
 | Contextual coach workspace convergence | ADR-0157 | Accepted, delivered incrementally | Today's Assistant Coach fallback (`AU-C4`) is explicitly named as the next extension point (§4/§6). |
-| Visual Authority Gate — comment ledger is sole approval record | ADR-0159 | Accepted, Stage A+B active | Governs this entire register. |
+| Visual Authority Gate — comment ledger is sole approval record | ADR-0159 | Accepted, Stage A+B active | Governs the entire Design Authority Register. |
 | On-demand UI Lab capture + evidence archival | ADR-0161 | Accepted, capture pipeline half-implemented | Workflow consolidation explicitly deferred (plan only). |
 | League/Event post-match UI unification | ARR-0034 | **Resolved** 2026-08-28 | Corrects this programme's earlier memory treating it as open residue. |

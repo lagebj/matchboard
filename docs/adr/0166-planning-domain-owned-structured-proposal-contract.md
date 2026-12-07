@@ -6,7 +6,7 @@ Accepted
 
 ## Date
 
-2026-12-08
+2026-12-07
 
 ## Context
 
@@ -23,7 +23,7 @@ structured proposal be an extension of the existing Advisor response contract, a
 schema, or owned by the planning domain itself? It also flagged that A10 and E08 must not become
 two separate implementations of the same capability.
 
-The product owner resolved this on 2026-12-08: the planning domain owns the validated proposal
+The product owner resolved this on 2026-12-07: the planning domain owns the validated proposal
 contract. AI providers produce untrusted inputs to it; they do not own eligibility, positional
 suitability, selection rules, or mutation authority.
 
@@ -102,7 +102,7 @@ on.
   draws the boundary between that layer and the planning domain for structured proposals
   specifically.
 - **Source:** Gate F Decision Register `DR-4` (`docs/architecture/experience-convergence/
-  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-08 in PR #881. Reference
+  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-07 in PR #881. Reference
   implementation shape: `docs/ui-lab/gate-e-w7-candidates/` (E08).
 
 ## Implementation evidence
@@ -115,7 +115,7 @@ None.
 
 ## History
 
-### 2026-12-08
+### 2026-12-07
 
 Record created from the Gate F PR #881 remediation, resolving `DR-4` per the product owner's
 explicit decision. No implementation performed as part of this record.

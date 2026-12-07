@@ -6,7 +6,7 @@ Accepted
 
 ## Date
 
-2026-12-08
+2026-12-07
 
 ## Context
 
@@ -18,7 +18,7 @@ the Match Insights domain layer. Gate F's Decision Register (`DR-6`) and the Gat
 pass's `AU-B3b`/`AU-E2a` both found the same underlying gap: no dedicated Event Match Details
 route or per-match navigation exists in production at all.
 
-The product owner resolved this on 2026-12-08: Event matches should receive a dedicated
+The product owner resolved this on 2026-12-07: Event matches should receive a dedicated
 match-level experience, with appropriate League parity, reusing existing shared components —
 not an independent Event-specific reimplementation.
 
@@ -86,7 +86,7 @@ implementation, not two, consistent with this ADR.
   ADR resolves at the decision level; the issue is closed once Gate G implementation ships, not by
   this ADR alone.
 - **Source:** Gate F Decision Register `DR-6` (`docs/architecture/experience-convergence/
-  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-08 in PR #881.
+  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-07 in PR #881.
 
 ## Implementation evidence
 
@@ -98,7 +98,7 @@ None.
 
 ## History
 
-### 2026-12-08
+### 2026-12-07
 
 Record created from the Gate F PR #881 remediation, resolving `DR-6` per the product owner's
 explicit decision.

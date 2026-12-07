@@ -6,7 +6,7 @@ Accepted
 
 ## Date
 
-2026-12-08
+2026-12-07
 
 ## Context
 
@@ -17,7 +17,7 @@ compact memory widget reuses — two systems presenting related opponent-tactica
 differently in the same product, with no stated relationship between them. Gate F's Decision
 Register (`DR-10`) named this a required decision blocking `AU-E4`.
 
-The product owner resolved this on 2026-12-08: one canonical evidence interpretation, with
+The product owner resolved this on 2026-12-07: one canonical evidence interpretation, with
 multiple contextual presentations — not two competing interpretations with separate authority.
 
 ## Decision
@@ -75,7 +75,7 @@ multiple contextual presentations — not two competing interpretations with sep
   tactical evidence specifically); ADR-0172 (opponent score authority — the sibling decision for
   opponent *score*, as distinct from opponent *tactical* evidence).
 - **Source:** Gate F Decision Register `DR-10` (`docs/architecture/experience-convergence/
-  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-08 in PR #881.
+  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-07 in PR #881.
 
 ## Implementation evidence
 
@@ -88,7 +88,7 @@ None.
 
 ## History
 
-### 2026-12-08
+### 2026-12-07
 
 Record created from the Gate F PR #881 remediation, resolving `DR-10` (ARR-0055) per the product
 owner's explicit decision. No implementation performed as part of this record.

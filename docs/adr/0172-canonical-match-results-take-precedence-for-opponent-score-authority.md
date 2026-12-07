@@ -6,7 +6,7 @@ Accepted
 
 ## Date
 
-2026-12-08
+2026-12-07
 
 ## Context
 
@@ -17,7 +17,7 @@ an encounter with no recorded sporting evidence, and its query admits future or 
 fixtures as if they were completed historical results. Gate F's Decision Register (`DR-11`) named
 this a required decision blocking `AU-E4` and issue #859's real fix.
 
-The product owner resolved this on 2026-12-08: canonical Matchboard match results take precedence
+The product owner resolved this on 2026-12-07: canonical Matchboard match results take precedence
 for matches recorded by Matchboard.
 
 ## Decision
@@ -77,7 +77,7 @@ for its panel composition.
 - **Related ADRs:** ADR-0170 (general conflicting-evidence principle); ADR-0171 (opponent
   tactical-evidence sibling decision).
 - **Source:** Gate F Decision Register `DR-11` (`docs/architecture/experience-convergence/
-  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-08 in PR #881.
+  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-07 in PR #881.
 
 ## Implementation evidence
 
@@ -89,7 +89,7 @@ None.
 
 ## History
 
-### 2026-12-08
+### 2026-12-07
 
 Record created from the Gate F PR #881 remediation, resolving `DR-11` (ARR-0056) per the product
 owner's explicit decision. No implementation performed as part of this record.

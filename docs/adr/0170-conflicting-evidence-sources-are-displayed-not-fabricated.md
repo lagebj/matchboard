@@ -6,7 +6,7 @@ Accepted
 
 ## Date
 
-2026-12-08
+2026-12-07
 
 ## Context
 
@@ -16,7 +16,7 @@ F's Decision Register (`DR-9`) flagged this as a genuinely new question, blockin
 sub-scenario of `AU-A3`. It is also the general principle `ADR-0171` and `ADR-0172` apply to their
 own, more specific evidence-authority questions (opponent tactical evidence and opponent score).
 
-The product owner resolved this on 2026-12-08: where canonical precedence already exists, apply
+The product owner resolved this on 2026-12-07: where canonical precedence already exists, apply
 it; where it does not, preserve the contradiction and make it visible — never fabricate a
 consensus value.
 
@@ -72,7 +72,7 @@ consensus value.
   both apply this ADR's general principle to their specific domains, with their own, more precise
   precedence rules where one exists.
 - **Source:** Gate F Decision Register `DR-9` (`docs/architecture/experience-convergence/
-  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-08 in PR #881.
+  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-07 in PR #881.
 
 ## Implementation evidence
 
@@ -85,7 +85,7 @@ None.
 
 ## History
 
-### 2026-12-08
+### 2026-12-07
 
 Record created from the Gate F PR #881 remediation, resolving `DR-9` per the product owner's
 explicit decision.

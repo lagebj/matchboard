@@ -6,7 +6,7 @@ Accepted
 
 ## Date
 
-2026-12-08
+2026-12-07
 
 ## Context
 
@@ -19,7 +19,7 @@ F's Decision Register (`DR-5`) framed the open question as whether Round Board s
 exact-position precision at the cost of a new schema coupling, or stay scoped to squad allocation
 with navigation to the Lineup/Formation editor for exact verification.
 
-The product owner resolved this on 2026-12-08, consistent with the wave's own recommendation and
+The product owner resolved this on 2026-12-07, consistent with the wave's own recommendation and
 with `ADR-0163`'s ownership split: Round Board owns squad allocation; Lineup owns exact tactical
 placement.
 
@@ -72,7 +72,7 @@ placement.
   ADR only decides that neither extends into `Selection`. ADR-0163 (Selection/MatchLineup ownership
   split) — this ADR is a direct application of that split to Round Board specifically.
 - **Source:** Gate F Decision Register `DR-5` (`docs/architecture/experience-convergence/
-  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-08 in PR #881.
+  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-07 in PR #881.
 
 ## Implementation evidence
 
@@ -86,7 +86,7 @@ None.
 
 ## History
 
-### 2026-12-08
+### 2026-12-07
 
 Record created from the Gate F PR #881 remediation, resolving `DR-5` per the product owner's
 explicit decision, affirming the Gate C W2 wave's own recommendation.

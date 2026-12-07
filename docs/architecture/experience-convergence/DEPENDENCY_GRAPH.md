@@ -4,7 +4,7 @@ Ordered by canonical prerequisites, shared reusable components, data/service dep
 user-facing value, and independent verifiability — **not** by Gate A→B→C→D→E order, per the
 brief's explicit instruction.
 
-**Updated 2026-12-08 (PR #881 remediation)** to reflect the twelve product-owner decisions now
+**Updated 2026-12-07 (PR #881 remediation)** to reflect the twelve product-owner decisions now
 recorded in `DECISION_REGISTER.md`/ADR-0163 through ADR-0172. A decision being recorded does
 **not** mean its implementation exists — every slice below that depends on a decision still
 requires real Gate G engineering; "depends on `DR-n`" below now means "depends on the *decided*
@@ -44,23 +44,35 @@ detailed, implementation-ready technical contract — a handful of `NEW_CAPABILI
 implementable (F881-02). Where a slice below includes one of these, its own first step is that
 design work, not implementation — this is called out per slice.
 
-## Slice G1 — Zero-risk presentation adoption (no prerequisites, parallelizable within the slice; still land as sequential PRs)
+## Slice G1 — Low-dependency production conformance and presentation adoption (no prerequisites, parallelizable within the slice; still land as sequential PRs)
 
-**Units:** `AU-A1`, `AU-A2`, `AU-A8`, `AU-D1a`, `AU-D2`, `AU-D5`, `AU-D6a`, `AU-E1`, `AU-B3a`,
-`AU-E3` (base only), `AU-E7` (base only).
+**11 units**, in four distinct groups — do not treat the already-conformant units as unfinished
+implementation; they need verification, not new code:
 
-- **Why first:** every unit here is `ALREADY_CONFORMANT` or a pure `PRESENTATION_ADOPTION` over
-  real, unmodified, already-correct production domain logic. No schema change, no new decision,
-  no shared seam needed. `AU-A8` joined this slice in the 2026-12-08 correction (see caveat
-  above) — it needs no further engineering at all, only confirmation.
-- **Decision authority:** none required; all design references are `GOLDEN_PUBLISHED` or
-  `OWNER_APPROVED`(*).
-- **Migration risk:** **not zero** — re-platforming or adopting a real design, even over
-  already-correct domain logic, can still introduce responsive, accessibility, navigation, or
-  interaction regressions. "No schema/decision risk" is not the same as "no risk." Each unit
-  still needs its own responsive/a11y verification pass, not just a domain-correctness check.
+- **Already conformant — verification only (6 units):** `AU-A1`, `AU-A8`, `AU-D2`, `AU-D6a`,
+  `AU-E1`, `AU-B3a`. Production already does exactly what the approved design specifies; nothing
+  to build. `AU-A8` joined this group in the 2026-12-07 correction (see caveat above) — it needs
+  no further engineering at all, only confirmation.
+- **Actual presentation adoption work (3 units):** `AU-A2`, `AU-D1a`, `AU-D5`. Real domain logic
+  already exists and is correct; a new presentation layer must still be built over it.
+- **Sub-units requiring only base-surface confirmation (2 units):** `AU-E3` (base half only —
+  its comparator half is a separate, decision-gated unit, see below), `AU-E7` (base half only —
+  its per-window-breakdown half is likewise separate). Confirming the base half is
+  `ALREADY_CONFORMANT` does not imply the other half of either unit is ready; it isn't (F881-02).
+- **Decision authority:** none required for any of the 11; all design references are
+  `GOLDEN_PUBLISHED` or `OWNER_APPROVED`(*).
+- **UI regression risk — not zero for any of the 11, including the "already conformant" group:**
+  re-platforming or adopting a real design, even over already-correct domain logic, can still
+  introduce responsive, accessibility, navigation, or interaction regressions. Having no backend
+  dependency and no open decision is not the same as having no risk. Each unit still needs its
+  own responsive/accessibility/navigation/interaction verification pass, not just a
+  domain-correctness check — this applies uniformly across all four groups above, including the
+  already-conformant ones (confirming "production already does this" does not itself confirm the
+  responsive/a11y/navigation/interaction behavior survives the design's specific presentation).
 - **Test requirements:** existing component/unit tests continue to pass; a visual conformance
-  check against the design reference; a basic responsive/a11y smoke check per unit.
+  check against the design reference; a responsive/accessibility/navigation/interaction
+  verification pass per unit (not a lighter "smoke check" for the already-conformant group — the
+  risk there is identical, only the domain-logic risk is absent).
 - **Rollback:** revert the PR; no data migration to unwind.
 - **Remaining blockers:** none.
 
@@ -165,7 +177,7 @@ proposals), `AU-D4` (attribute materiality + per-attribute rebase).
 re-approved — see Design Authority note below), `AU-B5` (lineup-touching parts), and is itself a
 prerequisite for Slice G9.
 
-- **Decision authority:** **Decided — ADR-0163 (2026-12-08).** `Selection` and `MatchLineup`
+- **Decision authority:** **Decided — ADR-0163 (2026-12-07).** `Selection` and `MatchLineup`
   remain two distinct models (squad allocation/eligibility vs. tactical placement); this slice
   implements the enforced consistency contract between them, **not** a model unification or
   merge — do not scope this slice as "unify Selection and MatchLineup."
@@ -196,7 +208,7 @@ prerequisite for Slice G9.
 
 **Units:** unblocks `AU-A6b`, contributes to Slice G10.
 
-- **Decision authority:** **Decided — ADR-0165 (2026-12-08).** Detect and reject stale planning
+- **Decision authority:** **Decided — ADR-0165 (2026-12-07).** Detect and reject stale planning
   mutations via explicit revision/version semantics on the aggregate `ADR-0163` names canonical
   for each concern — not a schema-wide revisioning effort.
 - **Depends on:** Slice G8 must land first (the revision field must be added to the model
@@ -214,7 +226,7 @@ prerequisite for Slice G9.
 **Units:** `AU-A9` (A10) and `AU-E8` (E08) — **one capability, implemented once**, per ADR-0166's
 explicit requirement that these ship as a single implementation.
 
-- **Decision authority:** **Decided — ADR-0166 (2026-12-08).** The planning domain owns the
+- **Decision authority:** **Decided — ADR-0166 (2026-12-07).** The planning domain owns the
   validated proposal contract; AI providers produce untrusted inputs to it; existing canonical
   eligibility/suitability functions remain authoritative; validation re-runs server-side
   immediately before mutation.
@@ -282,7 +294,7 @@ explicit requirement that these ship as a single implementation.
 **Units:** `AU-B3b`, `AU-E2a` — **one implementation, not two**, per ADR-0168's explicit
 requirement (the same gap, found independently by two reconciliation passes).
 
-- **Decision authority:** **Decided — ADR-0168 (2026-12-08).** Event matches get a dedicated
+- **Decision authority:** **Decided — ADR-0168 (2026-12-07).** Event matches get a dedicated
   match-level experience with League parity, built on shared Match Details components/lifecycle
   services/canonical match behavior — not an independent Event-specific reimplementation.
 - **Production owner:** shared Match Details components (reused), Event's own squad-generation/

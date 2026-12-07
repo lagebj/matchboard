@@ -6,7 +6,7 @@ Accepted
 
 ## Date
 
-2026-12-08
+2026-12-07
 
 ## Context
 
@@ -19,7 +19,7 @@ as the single highest-leverage open decision in the Experience Convergence progr
 blocked adoption units `AU-A6a`/`AU-A6b` (lineup editing and concurrency), `AU-A9`/`AU-E8`
 (structured squad proposals), and `AU-B5` (match lifecycle, lineup-touching parts).
 
-The product owner resolved this on 2026-12-08 as part of the Gate F PR #881 remediation: keep both
+The product owner resolved this on 2026-12-07 as part of the Gate F PR #881 remediation: keep both
 models, with distinct ownership, bound by an explicit, enforced consistency contract — not a
 merge, and not a third representation.
 
@@ -107,7 +107,7 @@ which must define, at minimum:
   canonical), ADR-0166 (structured proposal contract, which mutates lineup/selection state through
   this same boundary).
 - **Source:** Gate F Decision Register `DR-1` (`docs/architecture/experience-convergence/
-  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-08 in PR #881.
+  DECISION_REGISTER.md`), product-owner decision recorded 2026-12-07 in PR #881.
 
 ## Implementation evidence
 
@@ -120,7 +120,7 @@ None.
 
 ## History
 
-### 2026-12-08
+### 2026-12-07
 
 Record created from the Gate F PR #881 remediation, resolving `DR-1` (ARR-0051) per the product
 owner's explicit decision. No implementation performed as part of this record.

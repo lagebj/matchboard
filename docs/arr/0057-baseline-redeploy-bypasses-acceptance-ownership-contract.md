@@ -137,7 +137,7 @@ lesser evil for these two triggers.
 
 ## Resolution criteria
 
-- [x] Project owner decides between Option A and Option B — **decided 2026-12-08 (ADR-0169,
+- [x] Project owner decides between Option A and Option B — **decided 2026-12-07 (ADR-0169,
       Gate F PR #881): Option A**, applied consistently to both mechanism 2 and mechanism 3.
       Routine baseline redeploys and `/visual-review release`/failed-deploy paths must not
       silently preempt an active, valid acceptance owner; any forced restoration must go through
@@ -152,7 +152,7 @@ lesser evil for these two triggers.
 
 ## Disposition
 
-**Decision recorded (ADR-0169, 2026-12-08): Option A.** Active Test-slot ownership must not be
+**Decision recorded (ADR-0169, 2026-12-07): Option A.** Active Test-slot ownership must not be
 silently preempted by either mechanism 2 (migration-triggered baseline redeploy) or mechanism 3
 (Visual Authority release/failure paths); both must prove authorization via the shared
 `decideRestoreBaseline` contract before aliasing, with a separately defined emergency-override
@@ -163,7 +163,7 @@ passes — a decided architecture is not the same as an implemented one.
 
 ## Related decisions
 
-ADR-0169 (2026-12-08) — records the product owner's Option A decision, per Gate F PR #881's
+ADR-0169 (2026-12-07) — records the product owner's Option A decision, per Gate F PR #881's
 Decision Register `DR-7`. Does not itself modify any deployment workflow.
 
 ## History
@@ -172,7 +172,7 @@ Decision Register `DR-7`. Does not itself modify any deployment workflow.
 
 Identified during PR #868 Round 5 final self-review remediation (R868-10/11/12).
 
-### 2026-12-08
+### 2026-12-07
 
 Gate F PR #881 remediation reconciled this ARR as Decision Register item `DR-7`. The product
 owner decided Option A (ADR-0169). State moved to `Dispositioned`. Implementation (updating

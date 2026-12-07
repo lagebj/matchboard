@@ -114,7 +114,7 @@ some consumers read and others deliberately avoid.
 
 ## Resolution criteria
 
-Decided by ADR-0164 (2026-12-08, Gate F PR #881 remediation, Decision Register `DR-2`): a
+Decided by ADR-0164 (2026-12-07, Gate F PR #881 remediation, Decision Register `DR-2`): a
 variant of option (a) — `ActualPositionInterval` is canonical for all new consumers;
 `PostMatchPlayerActual.actualPositions` may remain temporarily as a derived compatibility
 snapshot but must not be treated as independent authority by any new consumer going forward. This
@@ -127,7 +127,7 @@ retained for a narrower purpose.
 
 ## Disposition
 
-**Decision recorded (ADR-0164, 2026-12-08): `ActualPositionInterval` is canonical going forward.
+**Decision recorded (ADR-0164, 2026-12-07): `ActualPositionInterval` is canonical going forward.
 Implementation pending** — `position-exposure.ts` and `sporting-level-recording.ts` have not yet
 been migrated off the `actualPositions` snapshot; no records were migrated or deleted by the
 decision itself. Not yet `Resolved`.
@@ -138,7 +138,7 @@ Not yet resolved — see Disposition.
 
 ## Related decisions
 
-ADR-0164 (2026-12-08) — records the product owner's decision naming `ActualPositionInterval`
+ADR-0164 (2026-12-07) — records the product owner's decision naming `ActualPositionInterval`
 canonical, per Gate F PR #881's Decision Register `DR-2`.
 
 ## Related implementation
@@ -161,7 +161,7 @@ None.
   prompted by the `Selection`/`MatchLineup` finding (ARR-0051). Verified independently: writer
   (`actual-timeline.ts`), the three distinct consumer code paths, and the League-only Event
   coverage gap for `actualPositions`.
-- 2026-12-08: Gate F PR #881 remediation reconciled this ARR as Decision Register item `DR-2`.
+- 2026-12-07: Gate F PR #881 remediation reconciled this ARR as Decision Register item `DR-2`.
   The product owner decided (ADR-0164) that `ActualPositionInterval` is canonical. State moved
   from `Identified` to `Dispositioned`. Migration of `position-exposure.ts` and
   `sporting-level-recording.ts` has not started; this ARR remains open until it does.
