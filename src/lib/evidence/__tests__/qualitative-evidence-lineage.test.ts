@@ -748,4 +748,154 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
     const group = groups.find((g) => g.sourceId === "lineage-no-match")!;
     expect(group.sourceContext).toBeNull();
   });
+
+  // PR #884, third remediation round: the unresolved-failure lookup now uses a single `groupBy`
+  // database aggregate (`_max: { createdAt }` per `(sourceType, sourceId, status)`) instead of
+  // two `distinct` queries, which this schema (no `nativeDistinct` preview feature) does not push
+  // down to PostgreSQL. These tests re-verify the same correctness properties against that
+  // aggregate, not merely against the selection algorithm re-implemented in a test helper.
+  it("selects the correct latest timestamps across many successive successful and failed attempts on one source", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9113 });
+    const sourceType = "QUICK_OBSERVATION";
+    const sourceId = "lineage-many-runs";
+
+    const checkUnresolved = async (expected: boolean) => {
+      const { groups } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId);
+      const group = groups.find((g) => g.sourceId === sourceId)!;
+      expect(group.hasUnresolvedFailedAttempt).toBe(expected);
+    };
+
+    await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType,
+      sourceId,
+      statement: "Run 1 (success).",
+      createdAt: new Date("2026-03-01T00:00:00Z"),
+    });
+    await checkUnresolved(false);
+
+    await markFailedAttempt({ organisationId: fixture.organisationId, sourceType, sourceId, sourceFingerprint: "many-f1", createdAt: new Date("2026-03-02T00:00:00Z") });
+    await checkUnresolved(true);
+
+    await markSucceededEmptyRun({ organisationId: fixture.organisationId, sourceType, sourceId, sourceFingerprint: "many-e1", createdAt: new Date("2026-03-03T00:00:00Z") });
+    await checkUnresolved(false);
+
+    await markFailedAttempt({ organisationId: fixture.organisationId, sourceType, sourceId, sourceFingerprint: "many-f2", createdAt: new Date("2026-03-04T00:00:00Z") });
+    await checkUnresolved(true);
+
+    await markSucceededEmptyRun({ organisationId: fixture.organisationId, sourceType, sourceId, sourceFingerprint: "many-e2", createdAt: new Date("2026-03-05T00:00:00Z") });
+    await checkUnresolved(false);
+
+    await markFailedAttempt({ organisationId: fixture.organisationId, sourceType, sourceId, sourceFingerprint: "many-f3", createdAt: new Date("2026-03-06T00:00:00Z") });
+    await checkUnresolved(true);
+
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId);
+    const group = groups.find((g) => g.sourceId === sourceId)!;
+    expect(group.latestUnresolvedFailedAttemptAt?.getTime()).toBe(new Date("2026-03-06T00:00:00Z").getTime());
+  });
+
+  it("an extraction run that fails at the exact same instant as the latest success is not treated as unresolved", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9114 });
+    const tied = new Date("2026-04-01T00:00:00Z");
+    const sourceType = "QUICK_OBSERVATION";
+    const sourceId = "lineage-tied-success-failure";
+
+    await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType,
+      sourceId,
+      statement: "Tied success.",
+      createdAt: tied,
+    });
+    await markFailedAttempt({ organisationId: fixture.organisationId, sourceType, sourceId, sourceFingerprint: "tied-failure", createdAt: tied });
+
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId);
+    const group = groups.find((g) => g.sourceId === sourceId)!;
+    expect(group.hasUnresolvedFailedAttempt).toBe(false);
+  });
+
+  it("the aggregate keeps unresolved-failure status correctly separated across multiple independent sources", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9115 });
+    const sourceType = "QUICK_OBSERVATION";
+    const sourceIdA = "lineage-multi-source-a";
+    const sourceIdB = "lineage-multi-source-b";
+
+    await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType,
+      sourceId: sourceIdA,
+      statement: "Source A.",
+      createdAt: new Date("2026-05-01T00:00:00Z"),
+    });
+    await markFailedAttempt({ organisationId: fixture.organisationId, sourceType, sourceId: sourceIdA, sourceFingerprint: "multi-a-fail", createdAt: new Date("2026-05-02T00:00:00Z") });
+    await markSucceededEmptyRun({ organisationId: fixture.organisationId, sourceType, sourceId: sourceIdA, sourceFingerprint: "multi-a-resolve", createdAt: new Date("2026-05-03T00:00:00Z") });
+
+    await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType,
+      sourceId: sourceIdB,
+      statement: "Source B.",
+      createdAt: new Date("2026-05-01T00:00:00Z"),
+    });
+    await markFailedAttempt({ organisationId: fixture.organisationId, sourceType, sourceId: sourceIdB, sourceFingerprint: "multi-b-fail", createdAt: new Date("2026-05-04T00:00:00Z") });
+
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId);
+    const groupA = groups.find((g) => g.sourceId === sourceIdA)!;
+    const groupB = groups.find((g) => g.sourceId === sourceIdB)!;
+    expect(groupA.hasUnresolvedFailedAttempt).toBe(false);
+    expect(groupB.hasUnresolvedFailedAttempt).toBe(true);
+  });
+
+  it("security: a failed extraction run in another organisation with the same source identity never influences this organisation's result", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9116 });
+    const sourceType = "QUICK_OBSERVATION";
+    const sourceId = "lineage-cross-org-aggregate";
+
+    await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType,
+      sourceId,
+      statement: "Own-org active note.",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    });
+
+    const otherOrg = await createTestOrganisation(testDb, { name: "AU-D5 Aggregate Outsider Org" });
+    await testDb.qualitativeEvidenceExtractionRun.create({
+      data: {
+        organisationId: otherOrg.id,
+        sourceType: sourceType as never,
+        sourceId,
+        sourceFingerprint: "cross-org-failed",
+        derivationMethod: "AI_STRUCTURED",
+        status: "FAILED",
+        failureCode: "PROVIDER_OUTPUT_INVALID",
+        // Later than the own-org success -- would incorrectly flag unresolved=true if the
+        // aggregate query were not organisation-scoped.
+        createdAt: new Date("2026-01-02T00:00:00Z"),
+      },
+    });
+
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId);
+    const group = groups.find((g) => g.sourceId === sourceId)!;
+    expect(group.hasActiveObservation).toBe(true);
+    expect(group.hasUnresolvedFailedAttempt).toBe(false);
+  });
 });

@@ -479,31 +479,33 @@ export async function getQualitativeEvidenceLineageForPlayer(
     group.observations.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
   }
 
-  // Bounded per-source lookup (PR #884, second remediation round): only the single most recent
+  // Bounded per-source lookup (PR #884, third remediation round): only the single most recent
   // SUCCEEDED run and the single most recent FAILED run per source are ever needed. If even the
   // LATEST failed run predates the latest success, every other (older) failed run does too, so
   // there is no correctness reason to load a source's complete run history to answer "is there
-  // currently an unresolved failure." `distinct` + `orderBy` is pushed down to the database
-  // (Postgres `DISTINCT ON`), so this scales with the number of discovered sources for this
-  // player, never with how many times any one of them has ever been resubmitted.
+  // currently an unresolved failure." A prior version of this used `distinct` + `orderBy`,
+  // assuming Prisma would push that down to PostgreSQL's `DISTINCT ON`. It does not: without the
+  // `nativeDistinct` preview feature (not enabled in this schema), Prisma's query engine fetches
+  // every matching row and deduplicates it in application memory -- bounded in query COUNT, but
+  // not in row count. `groupBy()` with `_max` is a genuine database-side aggregate (`GROUP BY` +
+  // `MAX()`), returning at most one row per `(sourceType, sourceId, status)` combination that
+  // actually exists, computed by PostgreSQL itself.
   const sourceOr = groups.map((g) => ({ sourceType: g.sourceType, sourceId: g.sourceId }));
-  const [latestSucceeded, latestFailed] = await Promise.all([
-    db.qualitativeEvidenceExtractionRun.findMany({
-      where: { organisationId, status: "SUCCEEDED", OR: sourceOr },
-      select: { sourceType: true, sourceId: true, createdAt: true },
-      distinct: ["sourceType", "sourceId"],
-      orderBy: { createdAt: "desc" },
-    }),
-    db.qualitativeEvidenceExtractionRun.findMany({
-      where: { organisationId, status: "FAILED", OR: sourceOr },
-      select: { sourceType: true, sourceId: true, createdAt: true },
-      distinct: ["sourceType", "sourceId"],
-      orderBy: { createdAt: "desc" },
-    }),
-  ]);
+  const runAggregates = await db.qualitativeEvidenceExtractionRun.groupBy({
+    by: ["sourceType", "sourceId", "status"],
+    where: { organisationId, status: { in: ["SUCCEEDED", "FAILED"] }, OR: sourceOr },
+    _max: { createdAt: true },
+  });
 
-  const latestSucceededMsByKey = new Map(latestSucceeded.map((r) => [`${r.sourceType}:${r.sourceId}`, r.createdAt.getTime()]));
-  const latestFailedByKey = new Map(latestFailed.map((r) => [`${r.sourceType}:${r.sourceId}`, r.createdAt]));
+  const latestSucceededMsByKey = new Map<string, number>();
+  const latestFailedByKey = new Map<string, Date>();
+  for (const r of runAggregates) {
+    const latest = r._max.createdAt;
+    if (!latest) continue;
+    const key = `${r.sourceType}:${r.sourceId}`;
+    if (r.status === "SUCCEEDED") latestSucceededMsByKey.set(key, latest.getTime());
+    else latestFailedByKey.set(key, latest);
+  }
 
   for (const group of groups) {
     const key = `${group.sourceType}:${group.sourceId}`;

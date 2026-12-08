@@ -614,15 +614,50 @@ with all 101 active observations present but superseded evidence bounded to exac
 **Extraction-run query scaling (second remediation round):** the unresolved-failure check
 previously fetched *every* `SUCCEEDED`/`FAILED` run for each discovered source — bounded in query
 count (one batched query, no N+1), but unbounded in row count as a source accumulates
-resubmissions over time. Replaced with two `distinct: ["sourceType", "sourceId"]` queries ordered
-by `createdAt: "desc"` — one for `SUCCEEDED` runs, one for `FAILED` runs — which Prisma pushes
-down to PostgreSQL as `DISTINCT ON`, returning at most one row per discovered source per query
-regardless of how many times that source has ever been resubmitted. This is correct, not just
-smaller: if the single most recent failed run for a source predates that source's single most
-recent successful run, every *other* (necessarily older) failed run does too, so there is no
-case the full history could resolve differently. Both directions (a failure resolved by a later
-empty success; a failure occurring after an empty success) remain covered by existing regression
-tests and continue to pass unchanged.
+resubmissions over time. This round replaced it with two `distinct: ["sourceType", "sourceId"]`
+queries ordered by `createdAt: "desc"`, on the stated assumption that Prisma pushes `distinct` +
+`orderBy` down to PostgreSQL's `DISTINCT ON`. **That assumption was wrong for this schema** — see
+"Third remediation round" below for the correction and why.
+
+**Third remediation round (pre-merge, same PR, HEAD `255281e4` → current):** the second round's
+`distinct` assumption does not hold here. This Prisma schema (`prisma/schema.prisma`) does not
+enable the `nativeDistinct` preview feature; without it, Prisma's query engine does not push
+`distinct` down as SQL `DISTINCT ON` — it fetches every row matching `where`/`orderBy` and
+deduplicates in the query engine process itself. The two `distinct` queries from the second round
+were therefore still bounded in query *count* (two queries, no N+1) but not in row *count*: as a
+source accumulates resubmissions, the full matching row set for that status still had to be
+transferred and deduplicated, just not by this application's own JS code.
+
+Replaced with a single `groupBy()` aggregate:
+```ts
+db.qualitativeEvidenceExtractionRun.groupBy({
+  by: ["sourceType", "sourceId", "status"],
+  where: { organisationId, status: { in: ["SUCCEEDED", "FAILED"] }, OR: sourceOr },
+  _max: { createdAt: true },
+})
+```
+This is a genuine database-side aggregate — Prisma translates `groupBy` + `_max` into a real SQL
+`GROUP BY ... ` with `MAX("createdAt")`, computed by PostgreSQL itself, not fetched row-by-row and
+reduced in the application. It returns at most one row per `(sourceType, sourceId, status)`
+combination that actually has at least one matching run, regardless of how many runs that source
+has ever accumulated, and replaces both of the second round's queries with one. The correctness
+argument is unchanged from the second round: only the single latest `SUCCEEDED` run's timestamp
+and the single latest `FAILED` run's timestamp per source are ever needed — if the latest failure
+predates the latest success, every older failure does too, so there is no case where loading more
+history could change the answer. A failure is unresolved only when `latestFailedAt >
+latestSucceededAt` (strict); an exact tie is **not** unresolved, preserved unchanged from the
+second round and now covered by a dedicated regression test. Tenant isolation is enforced the
+same way as every other query in this file: `organisationId` is a hard `where` clause on the
+aggregate itself, not a post-filter — covered by a dedicated cross-organisation regression test
+using a same-`(sourceType, sourceId)` but different-organisation `FAILED` run, which must not
+affect the result.
+
+Both directions from the original fix (a failure resolved by a later empty success; a failure
+occurring after an empty success) remain covered by existing regression tests and continue to
+pass unchanged, alongside four new tests: many successive successful/failed attempts on one
+source (asserting the correct state after every transition, not just the final one); the
+equal-timestamp case; multiple independent sources kept correctly separated by one aggregate
+query; and the cross-organisation isolation case above.
 
 **D09-AMBIGUOUS — adopted only as far as persisted facts support it.**
 `QualitativeEvidenceExtractionRun` has no player field at all; only a *successful* run ever
@@ -670,7 +705,7 @@ existing active-only reader (unmodified); `recordDeterministicExtraction()` (unm
 change, no new Server Action.
 
 **Tests:**
-`src/lib/evidence/__tests__/qualitative-evidence-lineage.test.ts` — 20 real-DB integration tests
+`src/lib/evidence/__tests__/qualitative-evidence-lineage.test.ts` — 24 real-DB integration tests
 against `getQualitativeEvidenceLineageForPlayer()`. The original 11 (a single active observation;
 multiple successive revisions with only the latest active; an explicit revision superseded by a
 tentative one; a successful empty replacement that preserves the superseded observation without
@@ -694,7 +729,12 @@ dedicated regression, reproducing the remediation brief's exact table in one tes
 0 superseded, then 101 active / 1 superseded, then 101 active / 101 superseded, all at `limit:
 100` — asserting at each step that every active observation is present and `historyTruncated`
 reflects only the superseded count (`false`, `false`, then `true` with superseded evidence bounded
-to exactly 100).
+to exactly 100); plus 4 added by the third remediation round (the `groupBy` aggregate): the
+correct latest-of-each-type selection across many successive successful/failed attempts on one
+source, asserted after every transition; an exact-tie timestamp is not treated as unresolved;
+unresolved-failure status stays correctly separated across multiple independent sources under
+one aggregate query; and a same-`(sourceType, sourceId)` `FAILED` run in a different organisation
+never influences the result.
 `src/components/touchline/evidence/__tests__/evidence-lineage-history.test.tsx` — 9 component
 tests against the real component (not a fixture-only harness): the original 4 (empty state;
 active vs. superseded labelling and styling with no Edit/Retract controls present; the generic
