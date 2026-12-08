@@ -10,7 +10,8 @@ merges.
 | Unit | Slice | Status | PR | Notes |
 |---|---|---|---|---|
 | `AU-A2` | G1 | `MERGED` | [#882](https://github.com/lagebj/matchboard/pull/882) @ `3fcefafdf86d5c640793de6a87fb0de0cd368492` | Round Board / Today decision anatomy (A03-S1..S4). See "AU-A2" below. |
-| `AU-D2` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | (this PR) | Player Detail match coverage. Gate F's `ALREADY_CONFORMANT` classification was component-level only — the production loader had a real end-to-end gap. See "AU-D2" below. |
+| `AU-D2` | G1 | `MERGED` | [#883](https://github.com/lagebj/matchboard/pull/883) @ `8351ec16a427f8d7e61c6abeed443d989daac6d7` | Player Detail match coverage. Gate F's `ALREADY_CONFORMANT` classification was component-level only — the production loader had a real end-to-end gap. See "AU-D2" below. |
+| `AU-D5` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | (this PR) | Evidence lineage / supersession display (`GATE-D-W1-D09-LINEAGE`, `GATE-D-W1-D09-AMBIGUOUS`) in the Player Detail Evidence tab. See "AU-D5" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -79,6 +80,8 @@ ADR-0167) — no new ADR required.
 below.
 
 ## `AU-D2` — Player Detail match coverage
+
+**Status (2026-12-08 reconciliation, from AU-D5):** `MERGED` as [#883](https://github.com/lagebj/matchboard/pull/883) @ `8351ec16a427f8d7e61c6abeed443d989daac6d7`. The row above previously read `IMPLEMENTED_AWAITING_REVIEW` because it was written in that same PR, before merge — this reconciliation only updates the status to reflect the merge that has since happened (mirroring the same correction already applied to `AU-A2` above); it adds no new verification claim beyond what the PR's own record (below) already stated.
 
 **Gate F classification:** `ALREADY_CONFORMANT` (`PRODUCTION_ADOPTION_MATRIX.md`,
 `PRODUCTION_CONTRACTS.md`). **This PR's finding: that classification was component-level only and
@@ -492,3 +495,132 @@ remains unsupported. The `UNKNOWN`-attendance divergence between this loader and
 exact commands run and their real results. `Visual Authority Gate`: `NOT_APPLICABLE` — no
 `src/components/touchline/**`, `src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`,
 or `src/app/touchline.css` path was touched.
+
+## `AU-D5` — Evidence lineage / supersession display
+
+**Gate F classification:** `PRESENTATION_ADOPTION` (`PRODUCTION_CONTRACTS.md`,
+`PRODUCTION_ADOPTION_MATRIX.md`) for `GATE-D-W1-D09-LINEAGE` and `GATE-D-W1-D09-AMBIGUOUS` —
+backend (`qualitative-evidence-service.ts`, `qualitative-evidence-extraction-contract.ts`) was
+already correct and is unmodified here; the gap was a genuinely new presentation layer, not a
+domain-logic defect. Design authority for both scenarios is recorded as `OWNER_APPROVED*` in
+`docs/ui-lab/gate-d-w1-candidates/DESIGN_AUTHORITY_REGISTER.md` — the `*` means manually
+reconstructed (PR #854 @ `f38a261f`) and provisional, not independently re-verified by the live
+gate (no `sourcePr` on the candidate; `npm run visual-authority:status -- --gate D` reports it
+`UNVERIFIABLE`, not `APPROVED`). This PR treats that provisional state as sufficient to adopt
+(per the owner's decision #6 recorded in `BLOCKERS.md`, D09 may proceed independently of the
+unrelated D07/D08 authority conflict) but does not claim it as a live, re-verified approval of
+this PR's own diff — see "Visual Authority" below.
+
+**Production data path:** added one new read-only helper,
+`getQualitativeEvidenceLineageForPlayer(playerId, organisationId, limit?)`
+(`src/lib/evidence/qualitative-evidence-service.ts`). Every existing read helper in that file
+applies `ACTIVE_RUN_FILTER` (`status: "SUCCEEDED", supersededAt: null`) and is unmodified — this
+is the one new reader allowed to see superseded evidence, and it is never called from any
+active-evidence consumer. It queries `QualitativeEvidenceObservation` for the player as primary
+or secondary reference, groups results by the source's own identity
+(`organisationId + sourceType + sourceId`, never by wording or inferred player identity — per the
+AU-D5 brief's explicit instruction), and orders each group chronologically. `isActive` is derived
+from the same lifecycle facts `ACTIVE_RUN_FILTER` already encodes (`status === "SUCCEEDED" &&
+supersededAt === null`); the schema's own `SUPERSEDED` enum value is never set by any existing
+write path and is not relied on. A group's `hasActiveObservation` is `false` only when its latest
+successful run produced zero observations (the real retraction path, per
+`recordDeterministicExtraction()`'s own doc comment) — the prior observations stay visible as
+superseded, and nothing is fabricated to replace them. A group's `hasUnresolvedFailedAttempt`
+records that a later run on the exact same source failed validation, without ever naming a cause
+— the real runner (`qualitative-evidence-extraction-runner.ts`) collapses every shape and semantic
+rejection into the same `failureCode: "PROVIDER_OUTPUT_INVALID"`, so a specific cause is not a
+persisted fact this reader can honestly surface.
+
+**Query bounding (the AU-D2 lesson, applied up front):** the observation query orders
+`createdAt: "desc"` before `take: limit` (default 100), so if a player's history is ever large
+enough to hit the bound, the truncation drops the player's *oldest* history, never the currently
+active revision — never a fixed oversampling buffer applied before a correctness-affecting filter.
+The one batched follow-up query for failed runs uses a single `OR` across every discovered
+group's `(sourceType, sourceId)` — no N+1 query per group.
+
+**D09-AMBIGUOUS — adopted only as far as persisted facts support it.**
+`QualitativeEvidenceExtractionRun` has no player field at all; only a *successful* run ever
+produces a `QualitativeEvidenceObservation`, which is the only thing that links evidence to a
+player. A fully rejected submission — `validateExtractionSemantics()` rejecting the entire
+response for an unresolvable player reference, producing zero observations for anyone — is
+therefore **structurally unattributable to any specific player** and does not, and cannot
+honestly, appear in anyone's Player Detail lineage. This PR does not invent an attribution for it.
+What *is* shown, generically, through `hasUnresolvedFailedAttempt`: when a source that already
+has active evidence for this player later fails a new extraction attempt, that fact is shown
+without asserting why (no "ambiguous player reference" claim, no invented submitted text) — this
+is the one part of D09-AMBIGUOUS's real behavior (a failed replacement never supersedes prior
+evidence) that production data actually supports for this player. The UI Lab's
+`RejectedExtractionDisplay` (showing a submitted-text-plus-reason pair) was deliberately not
+adapted into production: no persisted record pairs those two facts for a specific player.
+
+**Production presentation:** `src/components/touchline/evidence/evidence-lineage-history.tsx` (new
+component, `EvidenceLineageHistory`) — a server component (no client state), reusing the approved
+`GATE-D-W1-D09-LINEAGE` visual direction (`Surface`/`SectionHeader`, active/superseded badge,
+explicit/tentative badge, strike-through on superseded text, created/superseded dates) from
+`src/app/dev/ui-lab/gate-d/d09-evidence-lineage/shared/evidence-lineage-display.tsx`, adapted to
+the richer group-based production data shape rather than importing the dev-only UI Lab file
+directly. Wired into the existing Player Detail "Evidence" tab
+(`src/app/(app)/o/[orgSlug]/players/[playerId]/page.tsx`'s `EvidenceTab`) above the pre-existing
+Assistant-Coach "evidence stories" sections — no new top-level route, no new tab, no duplicated
+navigation. That tab already enforces tenant isolation once, at the page level (`db.player.findFirst`
+scoped by `orgWhere`, `notFound()` otherwise) before any tab renders; the new reader additionally
+takes `organisationId` as a required parameter and applies it at the query boundary itself, so it
+is safe even if called from a future, differently-gated surface. Honest empty state ("No evidence
+history has been recorded for this player yet.") when a player has no lineage at all.
+
+**Mutation/action availability: read-only, by design, not by omission.** The UI Lab candidate's
+Edit/Retract controls are simulated local state with no server call — this PR does not ship them.
+The real authorized mutation path for this evidence is resubmitting the originating post-match
+debrief (`submitDebrief()`, `src/lib/post-match/debrief/service.ts`), which already supersedes via
+the unmodified `recordDeterministicExtraction()` without any new mutation surface; there is no
+existing authorized workflow to edit or retract a *single* extracted observation independently of
+its source, and this PR does not invent one (explicitly out of AU-D5's bound). `EvidenceLineageHistory`
+renders no Edit/Retract controls at all.
+
+**Reused without duplication:** `qualitative-evidence-service.ts`'s `ACTIVE_RUN_FILTER` and every
+existing active-only reader (unmodified); `recordDeterministicExtraction()` (unmodified);
+`qualitative-evidence-extraction-contract.ts`/`-runner.ts` (unmodified); `Surface`/`SectionHeader`
+(existing production UI primitives, not UI-Lab-only). No second supersession engine, no schema
+change, no new Server Action.
+
+**Tests:**
+`src/lib/evidence/__tests__/qualitative-evidence-lineage.test.ts` — 11 real-DB integration tests
+against `getQualitativeEvidenceLineageForPlayer()`: a single active observation; multiple
+successive revisions with only the latest active; an explicit revision superseded by a tentative
+one; a successful empty replacement (retraction) that preserves the superseded observation without
+fabricating a new one; a failed replacement surfaced generically while the previous active
+observation stays active; an unchanged-fingerprint resubmission producing no duplicate entry;
+independent, correctly-ordered groups per distinct source; tenant isolation under a different
+organisation; no leakage of an unrelated player's source history; PAIR-scope observations
+surfacing in both the primary's and secondary's own lineage; and an empty-lineage player returning
+`[]`. `src/components/touchline/evidence/__tests__/evidence-lineage-history.test.tsx` — 4
+component tests against the real component (not a fixture-only harness): the empty state; active
+vs. superseded labelling and styling with no Edit/Retract controls present; the generic
+failed-attempt note (asserted to never mention "ambiguous"); the retraction note. All new tests
+pass; the full pre-existing `src/lib/evidence/` suite (27 files, 302 tests) and the Player
+Detail/post-match/AI-clarification suites touched by this change were re-run and remain green.
+
+**Active-evidence isolation — verified, not assumed:** every pre-existing active-only reader
+(`getQualitativeEvidenceForMatch`/`-ForTeamWindow`/`-ForMatches`/`-ForOpponent`/`-ForPlayer`) is
+byte-for-byte unmodified in this PR and still applies `ACTIVE_RUN_FILTER`; the new lineage reader
+is never imported by any of them, by `team-season-profile`, by Assistant Coach, or by any other
+calculation consumer — confirmed by inspection, not merely by naming convention. No new numeric
+score, no AI inference presented as a coach observation, no `explicitness` interpreted as a rating.
+
+**Visual Authority:** this PR touches `src/components/touchline/evidence/evidence-lineage-history.tsx`
+(and its test), which matches the `src/components/touchline/` applicable prefix in
+`scripts/visual-authority/classify.mjs` — the gate is applicable, not `NOT_APPLICABLE`. This PR
+does not post `/visual-approve` or `/visual-reject` on its own diff. `npm run visual-authority:status
+-- --gate D` reports D09-LINEAGE/D09-AMBIGUOUS's design authority as `OWNER_APPROVED*`
+(`UNVERIFIABLE` by the live tool, for the reason above) — that status describes the UI Lab
+candidate's own approval record, not a statement about this PR's specific diff. The gate's own
+PR-scoped check (`visual-authority-gate.yml`) is the authority on whether this PR may merge;
+until the owner comments `/visual-approve <sha>` on this PR, it stays `PENDING`/awaiting review —
+this document does not assert a merge-ready visual approval that has not actually happened.
+
+**Classification:** implementation-only, `PRESENTATION_ADOPTION` against already-approved (if
+provisional) design authority and already-governing ADR-0152 — no new ADR required, no schema
+change.
+
+**Recommended next G1 unit:** per `DEPENDENCY_GRAPH.md`, the remaining Gate F G1 units are
+unstarted; this record does not pick the next one.

@@ -6,6 +6,7 @@ import { getPlayerAllTimeStats } from "@/lib/selection/effective-participation";
 import { getPlayerRecentOpportunity } from "@/lib/players/get-player-recent-opportunity";
 import { getPlayerMatchHistory } from "@/lib/players/get-player-match-history";
 import { getPlayerDevelopmentContextSummary } from "@/lib/development-context/get-player-development-context-summary";
+import { getQualitativeEvidenceLineageForPlayer } from "@/lib/evidence/qualitative-evidence-service";
 import { getPlayerTrendStories } from "@/lib/development-context/get-player-trend-stories";
 import { getPlayerAssistantCoachHypotheses } from "@/lib/ai/presentation/player-assistant-coach-hypotheses";
 import { getEffectivePlayerPositionProfileForPlayer } from "@/lib/player-development/get-effective-position-profile";
@@ -26,6 +27,7 @@ import { PlayerPositionTimeline } from "@/components/touchline/player/player-pos
 import { PlayerDevelopmentTimeline } from "@/components/touchline/player/player-development-timeline";
 import { OpportunityWidget } from "@/components/touchline/widgets/opportunity-widget";
 import { EvidenceStory } from "@/components/touchline/evidence/evidence-story";
+import { EvidenceLineageHistory } from "@/components/touchline/evidence/evidence-lineage-history";
 import { Sparkline } from "@/components/touchline/viz/sparkline";
 import { StackedDistribution } from "@/components/touchline/viz/stacked-distribution";
 import { TouchlineWidget } from "@/components/touchline/widget/touchline-widget";
@@ -481,12 +483,13 @@ async function EvidenceTab({
   profile: PositionProfile;
 }) {
   establishTabTenantContext(orgFilter);
-  const [seasonStats, recentOpportunity, matchHistory, developmentContext, trendStories] = await Promise.all([
+  const [seasonStats, recentOpportunity, matchHistory, developmentContext, trendStories, evidenceLineageGroups] = await Promise.all([
     getPlayerAllTimeStats(playerId),
     getPlayerRecentOpportunity(playerId),
     getPlayerMatchHistory(playerId, orgFilter),
     getPlayerDevelopmentContextSummary(playerId),
     getPlayerTrendStories(playerId),
+    getQualitativeEvidenceLineageForPlayer(playerId, orgFilter.organisationId),
   ]);
 
   const vm = buildPlayerEvidenceViewModel({
@@ -495,6 +498,7 @@ async function EvidenceTab({
 
   return (
     <div className="flex flex-col gap-4">
+      <EvidenceLineageHistory groups={evidenceLineageGroups} />
       {(["OPPORTUNITY", "POSITION", "MATCH_CONTEXT", "TREND"] as const).map((group) => {
         const stories = vm.storiesByGroup[group];
         if (stories.length === 0) return null;
