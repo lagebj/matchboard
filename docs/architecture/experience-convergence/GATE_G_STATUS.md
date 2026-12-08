@@ -143,7 +143,8 @@ and no position for either source — is now fixed).
 
 **Reused without duplication:** `getPlayerActualPositionHistory()` (unmodified — still the single
 source for interval-derived rows), the existing confirmed-attendance rule from
-`effective-participation.ts` (not re-implemented, re-applied), and the existing
+`effective-participation.ts` (not re-implemented, re-applied — ***superseded for League by the
+PR #883 remediation below***, which deliberately tightens League's own rule), and the existing
 goal/assist/selection lookups (their match-key lists were widened to cover the newly-surfaced
 matches, not rebuilt). `PlayerMatchTimeline`, `player-matches-view-model.ts`, and the UI Lab D04
 candidates are all unmodified.
@@ -178,3 +179,89 @@ change is confined to the data-loader boundary beneath an already-approved, unmo
 
 **Recommended next G1 unit:** `AU-D5` (per `DEPENDENCY_GRAPH.md`). The other nine Gate F G1 units
 remain unstarted.
+
+### PR #883 remediation (2026-12-08)
+
+An independent review of PR #883 (at HEAD `c4977598c327505a58b81c4435a6082784269542`) raised four
+findings, all dispositioned in the same PR before merge.
+
+**F883-01 (BLOCKING, RESOLVED) — unknown League attendance was not a confirmed appearance.** The
+League confirmed-only query used `attendanceStatus: { not: "NO_SHOW" }`, which also admits
+`UNKNOWN`. Investigated the actual write path rather than assuming: `completeReport()`
+(`src/lib/reports/report-mutations.ts`) refuses the DRAFT/REPORTED → LOCKED transition while any
+player has `UNKNOWN` attendance, and `REPORTED` is otherwise only ever reached by reopening an
+already-LOCKED report one step back down — `report-domain.ts`'s own comment confirms "no current
+writer produces [REPORTED from DRAFT]" — so by the normal write path `UNKNOWN` cannot survive to a
+REPORTED/LOCKED report at all, and `{ not: "NO_SHOW" }` / `{ equals: "PRESENT" }` are equivalent
+there. They are **not** equivalent for data that reached that state outside the normal write path
+(legacy data, import, direct repair): `src/lib/data-integrity/audit-data-integrity.ts`'s existing
+`REPORTED_REPORT_HAS_UNKNOWN_ATTENDANCE` check (`ERROR` severity) already recognizes exactly this
+combination as a data-integrity violation, with the explicit recommended action "Resolve
+attendance before trusting appearance counts. Do not automatically convert UNKNOWN." The League
+confirmed-only query was tightened to `attendanceStatus: "PRESENT"` (Event's was already strict
+`"PRESENT"`, unaffected). `effective-participation.ts`'s season totals were deliberately **not**
+touched — they still treat `UNKNOWN` as counted, which is this PR's documented, intentional
+divergence, not a bug in either reader: if that divergence is ever observed in real data, it is a
+signal to run the data-integrity audit and repair the underlying report, not evidence that the
+Matches tab or the season totals are wrong. A new test
+(`diverges from getPlayerAllTimeStats() for UNKNOWN attendance by design`) pins this down directly
+rather than leaving it an unverified comment.
+
+**F883-02 (MAJOR, RESOLVED) — the participation summary's "All time" label covered two different
+time windows.** `PlayerParticipationStrip`'s `matches`/`goals`/`assists` are genuinely all-time
+(from `getPlayerAllTimeStats()`), but `minutes`/`starts` are summed only over the queried
+`matchHistory` window (most recent 20 matches by default) — a pre-existing asymmetry AU-D2 made
+materially worse, since some rows in that window can now be `minutes: null`. Fixed the label text
+at both Overview and Matches-tab call sites
+(`src/app/(app)/o/[orgSlug]/players/[playerId]/page.tsx`) to
+`"All time (minutes/starts: recent matches)"` — Option B from the remediation brief (distinguish
+scopes in the label) rather than Option A (a new all-time minutes/starts aggregation path, which
+does not exist anywhere in the codebase today and would be a disproportionate addition for a label
+accuracy fix). Deliberately did **not** edit `player-participation-strip.tsx` itself: it is a
+shared `src/components/touchline/**` component, and editing it would trigger the Visual Authority
+Gate (ADR-0159) via `ui-lab-visual-review.yml`'s path filter — confirmed by reading that filter
+directly, not assumed. The page-level string change is outside every watched path, so the gate
+does not trigger, matching this PR's actual `Visual Authority Gate: NOT_APPLICABLE` check result.
+Not covered by a dedicated test: `page.tsx` has no existing render-test harness, and building one
+solely for a copy-string assertion would be disproportionate; verified instead by direct code
+inspection of both call sites.
+
+**F883-03 (MAJOR, RESOLVED) — minutes without position evidence could inflate a positional
+explanation.** The `position-concentration` Evidence story used the same general
+`recordedMinutes()` (renamed from `totalMinutes()` for clarity) as Overview/Matches, which also
+counts a confirmed Event appearance's `minutes` even when `actualPositions` is empty (e.g. an
+interval with an unresolved `"unknown"` position — real playing-time evidence, never position
+evidence). Added `positionSupportedMinutes()`, which only sums rows with at least one recorded
+actual position, and switched the `position-concentration` story to it exclusively; the
+interpretation text was reworded from "minutes of actual playing time" to "minutes of
+position-backed playing time" to make the distinction legible in the UI itself, not just in code.
+`recordedMinutes()` remains unchanged and still used by `buildOverviewInput()`/`buildMatchesInput()`
+— those are legitimately about general playing time, not position evidence, so they were not
+switched.
+
+**F883-04 (MINOR, RESOLVED) — missing boundary regression coverage.** Extended the existing
+real-DB integration suite (no parallel synthetic test architecture) with: League `UNKNOWN`
+attendance on both REPORTED and LOCKED reports (excluded); Event `UNKNOWN` attendance (excluded);
+the `UNKNOWN`-vs-season-stats divergence test above; a `CANCELLED` match and a future-dated match
+each with a REPORTED report and confirmed attendance (both still surfaced — the report's own
+completion is the single authoritative gate this loader relies on; neither case is blocked by the
+existing write path, so a reader-side policy was deliberately not invented for them, per the
+remediation brief's own instruction); an explicit `minutesPlayed: 0` staying `0`, never `null`;
+and a limit/ordering test proving a newer confirmed-only appearance is never displaced by an older
+interval-backed one under a tight `limit`. Plus three new `player-detail-production-adapter.test.ts`
+tests for the position-supported-minutes distinction (known position, no position, and a
+no-minutes case). All pre-existing tests in both files still pass unmodified.
+
+**Residual, disclosed limitations (unchanged from the original AU-D2 record):** League's "known
+minutes, unknown position" row remains unsupported (no independent minutes field exists for
+League). The `UNKNOWN`-attendance divergence between this loader and `effective-participation.ts`'s
+season totals is intentional and documented above, not a defect; reconciling the two (if ever
+wanted) is a separate, future domain-policy decision, not part of this remediation.
+
+**Verification:** `npx tsc --noEmit` clean; `npm run validate -- --fast` all steps pass (lint
+warnings present, in `src/lib/selection/compute-plan-integrity.ts`, are pre-existing and unrelated);
+`npm test` (both vitest configs) green; `npm run terminology:check` / `npm run docs:check` clean.
+CI and Security checks verified against the actual pushed HEAD (see the PR for the exact SHA and
+check results). `Visual Authority Gate`: `NOT_APPLICABLE` — confirmed no `src/components/touchline/**`,
+`src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`, or `src/app/touchline.css` path
+was touched by this remediation.

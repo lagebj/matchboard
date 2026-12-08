@@ -171,7 +171,7 @@ export function buildOverviewInput(source: PlayerOverviewSource): PlayerOverview
   return {
     participation: {
       matches: source.seasonStats.actualAppearances,
-      minutes: totalMinutes(source.matchHistory),
+      minutes: recordedMinutes(source.matchHistory),
       starts: countStarts(source.matchHistory),
       goals: source.seasonStats.goals,
       assists: source.seasonStats.assists,
@@ -202,16 +202,31 @@ export function buildOverviewInput(source: PlayerOverviewSource): PlayerOverview
 }
 
 /**
- * Minutes/starts are summed over the queried history window (most recent 20 matches) — the
- * factual totals the canonical `ActualPositionInterval` rows (and, for confirmed appearances
- * with no interval coverage, the real reported minutes figure — see `get-player-match-history.ts`)
- * actually cover, never a fabricated "season total" beyond what the query returned. A match with
- * `minutes: null` (confirmed appearance, unknown minutes) contributes nothing to this sum — that
- * is reporting the known total honestly, not converting the unknown match's minutes to zero: the
- * match's own row keeps `minutes: null`, never `0`.
+ * General recorded playing minutes — NOT scoped to position evidence. Summed over the queried
+ * history window (most recent 20 matches) — the factual totals the canonical
+ * `ActualPositionInterval` rows (and, for confirmed appearances with no interval coverage, the
+ * real reported minutes figure — see `get-player-match-history.ts`) actually cover, never a
+ * fabricated "season total" beyond what the query returned. A match with `minutes: null`
+ * (confirmed appearance, unknown minutes) contributes nothing to this sum — that is reporting the
+ * known total honestly, not converting the unknown match's minutes to zero: the match's own row
+ * keeps `minutes: null`, never `0`.
+ *
+ * Deliberately distinct from `positionSupportedMinutes()` below (PR #883 remediation, F883-03):
+ * a row can have known `minutes` with empty `actualPositions` (e.g. an Event appearance whose
+ * only interval has an unresolved position) — those minutes are valid playing-time evidence but
+ * not valid position evidence, so a *positional* explanation must never count them.
  */
-function totalMinutes(history: PlayerMatchHistoryEntry[]): number {
+function recordedMinutes(history: PlayerMatchHistoryEntry[]): number {
   return history.reduce((sum, m) => sum + (m.minutes ?? 0), 0);
+}
+
+/**
+ * Minutes that are also canonically position-backed — only rows with at least one recorded
+ * `actualPositions` entry contribute. Use this (never `recordedMinutes()`) for any explanation
+ * about where/how much a player's actual match time concentrated by position.
+ */
+function positionSupportedMinutes(history: PlayerMatchHistoryEntry[]): number {
+  return history.reduce((sum, m) => sum + (m.actualPositions.length > 0 ? (m.minutes ?? 0) : 0), 0);
 }
 
 function countStarts(history: PlayerMatchHistoryEntry[]): number {
@@ -260,7 +275,7 @@ export function buildMatchesInput(source: PlayerMatchesSource): PlayerMatchesVie
   return {
     seasonSummary: {
       matches: source.seasonStats.actualAppearances,
-      minutes: totalMinutes(source.matchHistory),
+      minutes: recordedMinutes(source.matchHistory),
       starts: countStarts(source.matchHistory),
       goals: source.seasonStats.goals,
       assists: source.seasonStats.assists,
@@ -518,7 +533,11 @@ export function buildEvidenceStories(source: PlayerEvidenceSource): PlayerEviden
 
   const positionEntries = buildPositionMapEntries(source.profile);
   if (positionEntries.length > 0) {
-    const totalMinutesRecorded = totalMinutes(source.matchHistory);
+    // F883-03: position-supported minutes only — a row's `minutes` can be known while its
+    // `actualPositions` is empty (e.g. an Event appearance whose only interval has an unresolved
+    // position); those minutes are real playing-time evidence but never position evidence, so
+    // they must not inflate this *positional* explanation.
+    const positionMinutes = positionSupportedMinutes(source.matchHistory);
     const top = positionEntries[0];
     stories.push({
       id: "position-concentration",
@@ -530,9 +549,9 @@ export function buildEvidenceStories(source: PlayerEvidenceSource): PlayerEviden
       sample: `${matchesWithPositionData} match${matchesWithPositionData === 1 ? "" : "es"} with recorded position data`,
       confidence: matchesWithPositionData >= 6 ? "Established" : matchesWithPositionData >= 3 ? "Emerging" : null,
       interpretation:
-        totalMinutesRecorded > 0
-          ? `Recorded support reflects declared positions and ${Math.round(totalMinutesRecorded)} minutes of actual playing time.`
-          : "Recorded support reflects declared positions; no actual minutes have been recorded yet.",
+        positionMinutes > 0
+          ? `Recorded support reflects declared positions and ${Math.round(positionMinutes)} minutes of position-backed playing time.`
+          : "Recorded support reflects declared positions; no position-backed minutes have been recorded yet.",
       detailHref: `/o/${source.orgSlug}/insights/position-exposure`,
     });
   } else {

@@ -60,16 +60,35 @@ export async function getPlayerMatchHistory(
   // reached REPORTED/LOCKED with this player recorded as attending — with zero qualifying
   // `ActualPositionInterval` rows (e.g. Live Reporting was never used and no lineup/rotation data
   // exists to derive intervals from). `getPlayerActualPositionHistory()` alone can never surface
-  // such a match at all. The confirmed-attendance rule below is not a new policy — it is the same
-  // rule already authoritative for this player's season totals (`getLeaguePlayerAllTimeStats`/
-  // `getEventPlayerAllTimeStats` in `effective-participation.ts`), applied here so the Matches tab
-  // agrees with those totals instead of silently undercounting against them.
+  // such a match at all.
+  //
+  // PR #883 remediation (F883-01): League's filter is deliberately stricter than
+  // `effective-participation.ts`'s `attendanceStatus: { not: "NO_SHOW" }` (which also admits
+  // `UNKNOWN`). By the normal write path, `UNKNOWN` cannot survive to a REPORTED/LOCKED report —
+  // `completeReport()` (`src/lib/reports/report-mutations.ts`) refuses the LOCKED transition while
+  // any player has `UNKNOWN` attendance, and `REPORTED` is only ever reached by reopening an
+  // already-LOCKED report one step back down (`report-domain.ts`'s own comment: "no current writer
+  // produces [REPORTED] [from DRAFT]"), which does not touch `playerActuals`. So in the normal
+  // path, `{ not: "NO_SHOW" }` and `{ equals: "PRESENT" }` are equivalent for a REPORTED/LOCKED
+  // report. They are NOT equivalent for data that reached that state outside the normal write path
+  // (legacy data, import, direct repair) — the data-integrity auditor
+  // (`src/lib/data-integrity/audit-data-integrity.ts`'s `REPORTED_REPORT_HAS_UNKNOWN_ATTENDANCE`,
+  // `ERROR` severity) already treats exactly this combination as a recognized integrity violation
+  // whose explicit recommended action is "Resolve attendance before trusting appearance counts. Do
+  // not automatically convert UNKNOWN." This loader follows that same rule: an unresolved
+  // attendance record is never treated as a confirmed appearance here, even though
+  // `effective-participation.ts`'s season totals (left unchanged — a separate, pre-existing
+  // surface, not this PR's to retroactively correct) still would. A residual mismatch between this
+  // loader's confirmed-only count and `getPlayerAllTimeStats()`'s season total therefore remains
+  // possible if and only if such an integrity violation already exists in the data; that is a
+  // signal to run the data-integrity audit and repair the underlying report, not a bug in either
+  // reader. See `GATE_G_STATUS.md` for the full disposition.
   const [leagueConfirmedOnly, eventConfirmedOnly] = await Promise.all([
     db.postMatchPlayerActual.findMany({
       where: {
         playerId,
         organisationId: orgFilter.organisationId,
-        attendanceStatus: { not: "NO_SHOW" },
+        attendanceStatus: "PRESENT",
         matchId: { notIn: intervalLeagueKeys },
         report: { status: { in: ["REPORTED", "LOCKED"] } },
       },
