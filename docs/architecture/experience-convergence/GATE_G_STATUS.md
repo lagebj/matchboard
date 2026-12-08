@@ -531,12 +531,60 @@ records that a later run on the exact same source failed validation, without eve
 rejection into the same `failureCode: "PROVIDER_OUTPUT_INVALID"`, so a specific cause is not a
 persisted fact this reader can honestly surface.
 
-**Query bounding (the AU-D2 lesson, applied up front):** the observation query orders
-`createdAt: "desc"` before `take: limit` (default 100), so if a player's history is ever large
-enough to hit the bound, the truncation drops the player's *oldest* history, never the currently
-active revision — never a fixed oversampling buffer applied before a correctness-affecting filter.
-The one batched follow-up query for failed runs uses a single `OR` across every discovered
-group's `(sourceType, sourceId)` — no N+1 query per group.
+**Query bounding — original claim, then corrected (see the remediation round below for what is
+actually true on this PR's current HEAD):** the first version of this reader ordered `createdAt:
+"desc"` before a single `take: limit` over *every* observation for the player, reasoning that
+this would only ever drop the player's oldest history. That reasoning was wrong — a `take(limit)`
+over the player's combined active+superseded observations can push an old but still-*active*
+observation out of the window entirely if enough newer, unrelated, superseded observations from
+*other* sources exist. The remediation round below replaces this with an unconditional active-set
+fetch merged with a separately bounded historical window, closing that gap. The original failed-
+run lookup (a single batched `OR` across discovered groups, no N+1) is unchanged in shape — only
+which runs it compares against changed; see below.
+
+**Remediation round (pre-merge, same PR, HEAD after a review pass):** two correctness defects and
+one presentation gap were found and fixed before this PR went to the owner for Visual Authority
+review.
+
+1. **Unresolved-failure detection was keyed off the wrong run.** The original code derived "the
+   source's latest run" from the `extractionRun` of the observations already in hand — but a
+   successful extraction that produces *zero* observations (a real retraction) has no observation
+   of its own, so that run was invisible to the check. A failed attempt that occurred *before*
+   such an empty successful replacement could therefore be reported as still-unresolved even
+   though it had, in fact, already been superseded. Fixed by querying every `SUCCEEDED`/`FAILED`
+   run for the source directly (`qualitativeEvidenceExtractionRun.findMany`, batched across all
+   discovered groups in one query — no N+1) and comparing the latest `SUCCEEDED` run's timestamp
+   against any later `FAILED` run, independent of whether that `SUCCEEDED` run produced an
+   observation. A failed attempt that occurs *after* an empty successful replacement is still
+   correctly reported as unresolved (both directions covered by dedicated regression tests).
+2. **Historical query truncation could drop an active observation.** Described above. Fixed:
+   every currently active observation for the player is now fetched unconditionally (no `take`),
+   and merged by observation `id` with a separately bounded historical window (`take: limit + 1`,
+   used to detect whether the bound was actually reached). The function's return type changed from
+   a bare array to `{ groups, historyTruncated }` — `historyTruncated` is `true` only when the
+   bounded historical query reached its limit, and is a conservative, player-wide signal ("older
+   superseded history beyond this window may not be shown"), never a claim about whether an active
+   observation was affected (active observations are never subject to it). Both the active and
+   historical queries now order by `[{ createdAt: "desc" }, { id: "desc" }]`, and the in-memory
+   per-group sort breaks `createdAt` ties the same way, so ordering is deterministic even when two
+   revisions share an identical timestamp. The presentation (`EvidenceLineageHistory`) now renders
+   an explicit disclosure line when `historyTruncated` is `true`, so the UI never implies a
+   complete historical record when it isn't one.
+3. **Source identification was category-only.** Added `sourceContext` to
+   `QualitativeEvidenceLineageGroup` — reused directly from the `match`/`eventMatch` relations
+   already present on `QualitativeEvidenceObservation` (no new query, no schema change, no N+1:
+   both relations are selected on the same observation query that already runs). For a League
+   match: match date, opponent (`Match.opponent`), and a link built with the existing
+   `matchHref()` helper (`player-detail-production-adapter.ts`) to `/o/{orgSlug}/matches/{matchId}`.
+   For an Event match: the same, using `EventMatch.opponentName`/`startsAt`, linking to the parent
+   Event's detail page (`/o/{orgSlug}/events/{eventId}`) — there is no standalone Event-match
+   route, matching the existing convention `matchHref()` already encodes for Event matches
+   elsewhere on Player Detail. `sourceContext` is `null`, and no date/opponent/link is rendered,
+   for a source with neither relation set (e.g. a team-level reflection note) — never fabricated.
+   **Known remaining limitation:** `sourceContext` is derived from whichever observation in the
+   group was encountered first; this is correct in practice because every observation sharing a
+   `(sourceType, sourceId)` lineage originates from the same underlying debrief/source, which is
+   tied to exactly one match for its whole lifetime.
 
 **D09-AMBIGUOUS — adopted only as far as persisted facts support it.**
 `QualitativeEvidenceExtractionRun` has no player field at all; only a *successful* run ever
@@ -584,21 +632,36 @@ existing active-only reader (unmodified); `recordDeterministicExtraction()` (unm
 change, no new Server Action.
 
 **Tests:**
-`src/lib/evidence/__tests__/qualitative-evidence-lineage.test.ts` — 11 real-DB integration tests
-against `getQualitativeEvidenceLineageForPlayer()`: a single active observation; multiple
-successive revisions with only the latest active; an explicit revision superseded by a tentative
-one; a successful empty replacement (retraction) that preserves the superseded observation without
+`src/lib/evidence/__tests__/qualitative-evidence-lineage.test.ts` — 19 real-DB integration tests
+against `getQualitativeEvidenceLineageForPlayer()`. The original 11 (a single active observation;
+multiple successive revisions with only the latest active; an explicit revision superseded by a
+tentative one; a successful empty replacement that preserves the superseded observation without
 fabricating a new one; a failed replacement surfaced generically while the previous active
 observation stays active; an unchanged-fingerprint resubmission producing no duplicate entry;
 independent, correctly-ordered groups per distinct source; tenant isolation under a different
 organisation; no leakage of an unrelated player's source history; PAIR-scope observations
-surfacing in both the primary's and secondary's own lineage; and an empty-lineage player returning
-`[]`. `src/components/touchline/evidence/__tests__/evidence-lineage-history.test.tsx` — 4
-component tests against the real component (not a fixture-only harness): the empty state; active
-vs. superseded labelling and styling with no Edit/Retract controls present; the generic
-failed-attempt note (asserted to never mention "ambiguous"); the retraction note. All new tests
-pass; the full pre-existing `src/lib/evidence/` suite (27 files, 302 tests) and the Player
-Detail/post-match/AI-clarification suites touched by this change were re-run and remain green.
+surfacing in both the primary's and secondary's own lineage; an empty-lineage player returning
+`[]`) plus 8 added by the remediation round: a failed attempt resolved by a later successful
+*empty* replacement is correctly no longer reported as unresolved (the exact Jan 1 / Jan 2 / Jan 3
+scenario from the remediation brief); a failed attempt occurring *after* an empty successful
+replacement is still reported as unresolved; an old active observation survives a deliberately
+tiny historical-window bound crowded out by newer unrelated sources, with `historyTruncated` true;
+no duplicate entry when an active observation also falls inside the bounded historical window;
+deterministic, reproducible ordering when two revisions share an identical timestamp;
+`historyTruncated` is `false` when the bound was not reached; an Event-match-linked observation's
+`sourceContext` carries `EVENT_MATCH` plus the parent `eventId`; and `sourceContext` is `null`
+(never fabricated) for a source with no match relation.
+`src/components/touchline/evidence/__tests__/evidence-lineage-history.test.tsx` — 9 component
+tests against the real component (not a fixture-only harness): the original 4 (empty state;
+active vs. superseded labelling and styling with no Edit/Retract controls present; the generic
+failed-attempt note, asserted to never mention "ambiguous"; the retraction note) plus 5 added by
+the remediation round: League-match `sourceContext` renders the opponent, date, and a
+`/o/{orgSlug}/matches/{matchId}` link; Event-match `sourceContext` links to
+`/o/{orgSlug}/events/{eventId}` instead; no match link is rendered when `sourceContext` is `null`;
+the truncation disclosure renders when `historyTruncated` is `true`; and it does not render when
+`false`. All new and existing tests pass; `npx tsc --noEmit`, `npm run lint`, `npm run
+terminology:check`, `npm run docs:check`, and `npm run policy:verify` all pass; the full
+`npm test` suite (every `vitest` project) was re-run end-to-end and remains green.
 
 **Active-evidence isolation — verified, not assumed:** every pre-existing active-only reader
 (`getQualitativeEvidenceForMatch`/`-ForTeamWindow`/`-ForMatches`/`-ForOpponent`/`-ForPlayer`) is

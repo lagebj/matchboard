@@ -1,7 +1,15 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { setupTestDb, teardownTestDb, seedTestFixture, type TestFixtureIds } from "@/test/test-db";
-import { createTestMatch, createTestOrganisation, createTestGroup, createTestTeam, createTestPlayer } from "@/test/support/factories";
+import {
+  createTestMatch,
+  createTestOrganisation,
+  createTestGroup,
+  createTestTeam,
+  createTestPlayer,
+  createTestEvent,
+  createTestEventSquad,
+} from "@/test/support/factories";
 import { recordDeterministicExtraction, getQualitativeEvidenceLineageForPlayer } from "../qualitative-evidence-service";
 
 /**
@@ -47,6 +55,72 @@ async function markFailedAttempt(params: { organisationId: string; sourceType: s
   });
 }
 
+/** Directly simulates a successful extraction that produced zero observations (a real
+ * retraction), with full control over `createdAt` — needed to construct precise chronologies for
+ * the unresolved-failure regression tests below. Mirrors what `recordDeterministicExtraction`
+ * itself does on an empty result: supersede the prior active run for this exact source. */
+async function markSucceededEmptyRun(params: { organisationId: string; sourceType: string; sourceId: string; sourceFingerprint: string; createdAt: Date }) {
+  await testDb.qualitativeEvidenceExtractionRun.updateMany({
+    where: { organisationId: params.organisationId, sourceType: params.sourceType as never, sourceId: params.sourceId, status: "SUCCEEDED", supersededAt: null },
+    data: { supersededAt: params.createdAt },
+  });
+  return testDb.qualitativeEvidenceExtractionRun.create({
+    data: {
+      organisationId: params.organisationId,
+      sourceType: params.sourceType as never,
+      sourceId: params.sourceId,
+      sourceFingerprint: params.sourceFingerprint,
+      derivationMethod: "AI_STRUCTURED",
+      status: "SUCCEEDED",
+      createdAt: params.createdAt,
+    },
+  });
+}
+
+/** Directly creates a fully-formed, active (non-superseded) run + observation pair with explicit
+ * control over `createdAt` on both rows — needed for the query-bounding and ordering regression
+ * tests below, where real timing between sequential `recordDeterministicExtraction()` calls is
+ * not precise enough to construct a deterministic chronology. */
+async function createRawActiveObservation(params: {
+  organisationId: string;
+  teamId: string;
+  playerId: string;
+  sourceType: string;
+  sourceId: string;
+  statement: string;
+  createdAt: Date;
+  matchId?: string;
+  eventMatchId?: string;
+}) {
+  const run = await testDb.qualitativeEvidenceExtractionRun.create({
+    data: {
+      organisationId: params.organisationId,
+      sourceType: params.sourceType as never,
+      sourceId: params.sourceId,
+      sourceFingerprint: `raw-${params.sourceId}-${params.createdAt.getTime()}-${params.statement}`,
+      derivationMethod: "DETERMINISTIC",
+      status: "SUCCEEDED",
+      createdAt: params.createdAt,
+    },
+  });
+  const observation = await testDb.qualitativeEvidenceObservation.create({
+    data: {
+      organisationId: params.organisationId,
+      extractionRunId: run.id,
+      teamId: params.teamId,
+      matchId: params.matchId ?? null,
+      eventMatchId: params.eventMatchId ?? null,
+      playerId: params.playerId,
+      scope: "PLAYER",
+      phase: "GENERAL",
+      polarity: "WORKING",
+      statement: params.statement,
+      createdAt: params.createdAt,
+    },
+  });
+  return { run, observation };
+}
+
 describe("getQualitativeEvidenceLineageForPlayer", () => {
   it("1. one active observation — a single ACTIVE entry, no failed-attempt flag", async () => {
     const match = await createTestMatch(testDb, fixture.organisationId, fixture.matchRoundId, teamId, null);
@@ -62,7 +136,7 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
       observations: [{ scope: "PLAYER", phase: "PRESSING", polarity: "WORKING", statement: "Won every first contact.", playerId: player!.id }],
     });
 
-    const groups = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
     const group = groups.find((g) => g.sourceId === sourceId);
     expect(group).toBeDefined();
     expect(group!.observations).toHaveLength(1);
@@ -70,6 +144,13 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
     expect(group!.observations[0]!.supersededAt).toBeNull();
     expect(group!.hasActiveObservation).toBe(true);
     expect(group!.hasUnresolvedFailedAttempt).toBe(false);
+    expect(group!.sourceContext).toEqual({
+      matchKey: match.id,
+      source: "LEAGUE_MATCH",
+      eventId: null,
+      startsAt: match.startsAt,
+      opponent: match.opponent,
+    });
   });
 
   it("2/3. multiple successive revisions appear chronologically, only the latest is active", async () => {
@@ -89,7 +170,7 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
       });
     }
 
-    const groups = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
     const group = groups.find((g) => g.sourceId === sourceId)!;
     expect(group.observations.map((o) => o.statement)).toEqual(["First read.", "Second read.", "Third read."]);
     expect(group.observations.map((o) => o.isActive)).toEqual([false, false, true]);
@@ -120,7 +201,7 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
       observations: [{ scope: "PLAYER", phase: "BUILD_UP", polarity: "WORKING", statement: "Maybe a bit more composed.", playerId: player!.id, explicitness: "TENTATIVE" }],
     });
 
-    const groups = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
     const group = groups.find((g) => g.sourceId === sourceId)!;
     expect(group.observations.map((o) => o.explicitness)).toEqual(["EXPLICIT", "TENTATIVE"]);
   });
@@ -149,7 +230,7 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
       observations: [],
     });
 
-    const groups = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
     const group = groups.find((g) => g.sourceId === sourceId)!;
     expect(group.observations).toHaveLength(1);
     expect(group.observations[0]!.statement).toBe("Switched to a back three.");
@@ -183,7 +264,7 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
       createdAt: new Date(Date.now() + 60_000),
     });
 
-    const groups = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
     const group = groups.find((g) => g.sourceId === sourceId)!;
     expect(group.observations).toHaveLength(1);
     expect(group.observations[0]!.isActive).toBe(true);
@@ -209,7 +290,7 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
     await call();
     await call();
 
-    const groups = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
     const group = groups.find((g) => g.sourceId === sourceId)!;
     expect(group.observations).toHaveLength(1);
   });
@@ -239,7 +320,7 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
       observations: [{ scope: "PLAYER", phase: "GENERAL", polarity: "PROBLEM", statement: "Group B note.", playerId: player!.id }],
     });
 
-    const groups = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
     const groupA = groups.find((g) => g.sourceId === sourceIdWorked);
     const groupB = groups.find((g) => g.sourceId === sourceIdAttention);
     expect(groupA).toBeDefined();
@@ -263,7 +344,7 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
     });
 
     const otherOrg = await createTestOrganisation(testDb, { name: "AU-D5 Outsider Org" });
-    const crossOrgGroups = await getQualitativeEvidenceLineageForPlayer(player!.id, otherOrg.id);
+    const { groups: crossOrgGroups } = await getQualitativeEvidenceLineageForPlayer(player!.id, otherOrg.id);
     expect(crossOrgGroups).toHaveLength(0);
   });
 
@@ -284,7 +365,7 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
       observations: [{ scope: "PLAYER", phase: "GENERAL", polarity: "WORKING", statement: "Belongs only to the other player.", playerId: otherPlayer.id }],
     });
 
-    const groups = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player!.id, fixture.organisationId);
     expect(groups.some((g) => g.observations.some((o) => o.statement === "Belongs only to the other player."))).toBe(false);
   });
 
@@ -303,8 +384,8 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
       observations: [{ scope: "PAIR", phase: "PROGRESSION", polarity: "WORKING", statement: "Linked up well on the overlap.", playerId: playerA!.id, secondaryPlayerId: playerB!.id }],
     });
 
-    const groupsForA = await getQualitativeEvidenceLineageForPlayer(playerA!.id, fixture.organisationId);
-    const groupsForB = await getQualitativeEvidenceLineageForPlayer(playerB!.id, fixture.organisationId);
+    const { groups: groupsForA } = await getQualitativeEvidenceLineageForPlayer(playerA!.id, fixture.organisationId);
+    const { groups: groupsForB } = await getQualitativeEvidenceLineageForPlayer(playerB!.id, fixture.organisationId);
     expect(groupsForA.some((g) => g.observations.some((o) => o.statement === "Linked up well on the overlap."))).toBe(true);
     expect(groupsForB.some((g) => g.observations.some((o) => o.statement === "Linked up well on the overlap."))).toBe(true);
   });
@@ -314,7 +395,265 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
     const soloTeam = await createTestTeam(testDb, fixture.organisationId, group.id);
     const freshPlayer = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9002 });
 
-    const groups = await getQualitativeEvidenceLineageForPlayer(freshPlayer.id, fixture.organisationId);
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(freshPlayer.id, fixture.organisationId);
     expect(groups).toEqual([]);
+  });
+
+  // PR #884 remediation 1: a failed attempt's resolution must be checked against the source's
+  // true latest SUCCEEDED run (including one that produced zero observations), not merely the
+  // latest run visible via an observation row.
+  it("a failed attempt resolved by a later successful empty replacement is not reported as unresolved", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9101 });
+    const sourceId = "lineage-bugfix-resolved-1";
+    const sourceType = "POST_MATCH_DEBRIEF_OTHER";
+
+    await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType,
+      sourceId,
+      statement: "Original observation.",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    });
+    await markFailedAttempt({
+      organisationId: fixture.organisationId,
+      sourceType,
+      sourceId,
+      sourceFingerprint: "failed-before-retraction",
+      createdAt: new Date("2026-01-02T00:00:00Z"),
+    });
+    await markSucceededEmptyRun({
+      organisationId: fixture.organisationId,
+      sourceType,
+      sourceId,
+      sourceFingerprint: "empty-retraction",
+      createdAt: new Date("2026-01-03T00:00:00Z"),
+    });
+
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId);
+    const group = groups.find((g) => g.sourceId === sourceId)!;
+    expect(group.observations).toHaveLength(1);
+    expect(group.observations[0]!.statement).toBe("Original observation.");
+    expect(group.observations[0]!.isActive).toBe(false);
+    expect(group.hasActiveObservation).toBe(false);
+    expect(group.hasUnresolvedFailedAttempt).toBe(false);
+    expect(group.latestUnresolvedFailedAttemptAt).toBeNull();
+  });
+
+  it("a failed attempt occurring after a successful empty replacement is still reported as unresolved", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9102 });
+    const sourceId = "lineage-bugfix-unresolved-1";
+    const sourceType = "POST_MATCH_DEBRIEF_OTHER";
+
+    await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType,
+      sourceId,
+      statement: "Original observation.",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+    });
+    await markSucceededEmptyRun({
+      organisationId: fixture.organisationId,
+      sourceType,
+      sourceId,
+      sourceFingerprint: "empty-retraction",
+      createdAt: new Date("2026-01-02T00:00:00Z"),
+    });
+    await markFailedAttempt({
+      organisationId: fixture.organisationId,
+      sourceType,
+      sourceId,
+      sourceFingerprint: "failed-after-retraction",
+      createdAt: new Date("2026-01-03T00:00:00Z"),
+    });
+
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId);
+    const group = groups.find((g) => g.sourceId === sourceId)!;
+    expect(group.hasActiveObservation).toBe(false);
+    expect(group.hasUnresolvedFailedAttempt).toBe(true);
+    expect(group.latestUnresolvedFailedAttemptAt?.getTime()).toBe(new Date("2026-01-03T00:00:00Z").getTime());
+  });
+
+  // PR #884 remediation 2: a fixed `take(limit)` over ALL observations can push an old but still
+  // active observation out of the window. Every active observation must survive regardless.
+  it("an old active observation survives even when newer unrelated sources exceed the historical window bound", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9103 });
+
+    const { observation: oldActive } = await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType: "QUICK_OBSERVATION",
+      sourceId: "lineage-old-active",
+      statement: "Old but still active.",
+      createdAt: new Date("2020-01-01T00:00:00Z"),
+    });
+
+    // Several newer, unrelated, active observations from distinct sources -- more of them than
+    // the tiny bound below, which is exactly the condition that drops the old active entry under
+    // a naive `take(limit)` over all observations.
+    for (let i = 0; i < 5; i++) {
+      await createRawActiveObservation({
+        organisationId: fixture.organisationId,
+        teamId: soloTeam.id,
+        playerId: player.id,
+        sourceType: "QUICK_OBSERVATION",
+        sourceId: `lineage-noise-${i}`,
+        statement: `Noise ${i}.`,
+        createdAt: new Date(`2026-06-1${i}T00:00:00Z`),
+      });
+    }
+
+    const { groups, historyTruncated } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId, 3);
+    const oldGroup = groups.find((g) => g.sourceId === "lineage-old-active");
+    expect(oldGroup).toBeDefined();
+    expect(oldGroup!.observations.map((o) => o.id)).toEqual([oldActive.id]);
+    expect(oldGroup!.hasActiveObservation).toBe(true);
+    expect(historyTruncated).toBe(true);
+  });
+
+  it("does not duplicate an active observation that also falls inside the bounded historical window", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9104 });
+
+    await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType: "QUICK_OBSERVATION",
+      sourceId: "lineage-dup-check",
+      statement: "Recent and active.",
+      createdAt: new Date("2026-07-01T00:00:00Z"),
+    });
+
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId, 100);
+    const group = groups.find((g) => g.sourceId === "lineage-dup-check")!;
+    expect(group.observations).toHaveLength(1);
+  });
+
+  it("orders observations deterministically when two revisions share an identical timestamp", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9105 });
+    const tied = new Date("2026-08-01T00:00:00Z");
+
+    const { run: firstRun, observation: first } = await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType: "QUICK_OBSERVATION",
+      sourceId: "lineage-tied",
+      statement: "Tied A.",
+      createdAt: tied,
+    });
+    const { observation: second } = await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType: "QUICK_OBSERVATION",
+      sourceId: "lineage-tied",
+      statement: "Tied B.",
+      createdAt: tied,
+    });
+    // Realistic chronology: the first run is superseded by the second at the same instant.
+    await testDb.qualitativeEvidenceExtractionRun.update({ where: { id: firstRun.id }, data: { supersededAt: tied } });
+
+    const expectedOrder = [first.id, second.id].sort((a, b) => a.localeCompare(b));
+    const runOnce = async () => {
+      const { groups } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId);
+      return groups.find((g) => g.sourceId === "lineage-tied")!.observations.map((o) => o.id);
+    };
+
+    expect(await runOnce()).toEqual(expectedOrder);
+    expect(await runOnce()).toEqual(expectedOrder);
+  });
+
+  it("historyTruncated is false when the bounded historical query did not reach its limit", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9106 });
+
+    await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType: "QUICK_OBSERVATION",
+      sourceId: "lineage-not-truncated",
+      statement: "Just one.",
+      createdAt: new Date("2026-09-01T00:00:00Z"),
+    });
+
+    const { historyTruncated } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId, 100);
+    expect(historyTruncated).toBe(false);
+  });
+
+  // PR #884 remediation 3: source identification (reused from the observation's own, already
+  // persisted `match`/`eventMatch` relation -- never invented for a source that has neither).
+  it("an Event-match-linked observation exposes the EVENT_MATCH source context and its parent eventId", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9107 });
+    const event = await createTestEvent(testDb, fixture.organisationId, grp.id);
+    const eventSquad = await createTestEventSquad(testDb, fixture.organisationId, event.id);
+    const eventMatch = await testDb.eventMatch.create({
+      data: {
+        organisationId: fixture.organisationId,
+        eventId: event.id,
+        eventSquadId: eventSquad.id,
+        opponentName: "Harbour United",
+        startsAt: new Date("2026-05-01T00:00:00Z"),
+      },
+    });
+
+    await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType: "QUICK_OBSERVATION",
+      sourceId: "lineage-event-match",
+      statement: "Good tracking back.",
+      createdAt: new Date("2026-05-01T00:00:00Z"),
+      eventMatchId: eventMatch.id,
+    });
+
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId);
+    const group = groups.find((g) => g.sourceId === "lineage-event-match")!;
+    expect(group.sourceContext).toEqual({
+      matchKey: eventMatch.id,
+      source: "EVENT_MATCH",
+      eventId: event.id,
+      startsAt: eventMatch.startsAt,
+      opponent: "Harbour United",
+    });
+  });
+
+  it("sourceContext is null when the observation has no match relation, never fabricated", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9108 });
+
+    await createRawActiveObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType: "TEAM_REFLECTION_NOTE",
+      sourceId: "lineage-no-match",
+      statement: "Team-level note with no match link.",
+      createdAt: new Date("2026-10-01T00:00:00Z"),
+    });
+
+    const { groups } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId);
+    const group = groups.find((g) => g.sourceId === "lineage-no-match")!;
+    expect(group.sourceContext).toBeNull();
   });
 });

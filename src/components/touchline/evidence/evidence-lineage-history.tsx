@@ -1,7 +1,9 @@
+import Link from "next/link";
 import { Surface } from "@/components/ui/surface";
 import { SectionHeader } from "@/components/ui/section-header";
 import type { QualitativeEvidenceLineageGroup, QualitativeEvidenceLineageObservationEntry } from "@/lib/evidence/qualitative-evidence-service";
 import type { QualitativeEvidenceSourceType } from "@/generated/prisma/client";
+import { matchHref } from "@/lib/touchline/presentation/player-detail-production-adapter";
 
 /**
  * AU-D5 (Gate G) — adopts the `GATE-D-W1-D09-LINEAGE` / `GATE-D-W1-D09-AMBIGUOUS` design
@@ -56,12 +58,21 @@ function ObservationEntryRow({ entry }: { entry: QualitativeEvidenceLineageObser
   );
 }
 
-function LineageGroupCard({ group }: { group: QualitativeEvidenceLineageGroup }) {
+function LineageGroupCard({ group, orgSlug }: { group: QualitativeEvidenceLineageGroup; orgSlug: string }) {
+  const { sourceContext } = group;
   return (
     <div className="rounded-md border p-3">
-      <p className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-        {SOURCE_TYPE_LABELS[group.sourceType]}
-      </p>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+          {SOURCE_TYPE_LABELS[group.sourceType]}
+          {sourceContext ? ` · vs ${sourceContext.opponent} · ${formatDate(sourceContext.startsAt)}` : ""}
+        </p>
+        {sourceContext ? (
+          <Link href={matchHref(sourceContext, orgSlug)} className="text-xs text-[var(--accent)] no-underline hover:underline">
+            View match
+          </Link>
+        ) : null}
+      </div>
       <ol className="mt-2 space-y-2">
         {group.observations.map((entry) => (
           <ObservationEntryRow key={entry.id} entry={entry} />
@@ -81,7 +92,15 @@ function LineageGroupCard({ group }: { group: QualitativeEvidenceLineageGroup })
   );
 }
 
-export function EvidenceLineageHistory({ groups }: { groups: QualitativeEvidenceLineageGroup[] }) {
+export function EvidenceLineageHistory({
+  groups,
+  historyTruncated,
+  orgSlug,
+}: {
+  groups: QualitativeEvidenceLineageGroup[];
+  historyTruncated: boolean;
+  orgSlug: string;
+}) {
   return (
     <Surface>
       <div className="p-4">
@@ -94,10 +113,15 @@ export function EvidenceLineageHistory({ groups }: { groups: QualitativeEvidence
         ) : (
           <div className="mt-3 flex flex-col gap-3">
             {groups.map((group) => (
-              <LineageGroupCard key={`${group.sourceType}:${group.sourceId}`} group={group} />
+              <LineageGroupCard key={`${group.sourceType}:${group.sourceId}`} group={group} orgSlug={orgSlug} />
             ))}
           </div>
         )}
+        {historyTruncated ? (
+          <p className="mt-3 text-xs text-[var(--text-muted)]">
+            Older superseded history beyond the most recent window is not shown. Every currently active observation above is complete.
+          </p>
+        ) : null}
       </div>
     </Surface>
   );

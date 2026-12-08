@@ -483,7 +483,7 @@ async function EvidenceTab({
   profile: PositionProfile;
 }) {
   establishTabTenantContext(orgFilter);
-  const [seasonStats, recentOpportunity, matchHistory, developmentContext, trendStories, evidenceLineageGroups] = await Promise.all([
+  const [seasonStats, recentOpportunity, matchHistory, developmentContext, trendStories, evidenceLineage] = await Promise.all([
     getPlayerAllTimeStats(playerId),
     getPlayerRecentOpportunity(playerId),
     getPlayerMatchHistory(playerId, orgFilter),
@@ -498,7 +498,7 @@ async function EvidenceTab({
 
   return (
     <div className="flex flex-col gap-4">
-      <EvidenceLineageHistory groups={evidenceLineageGroups} />
+      <EvidenceLineageHistory groups={evidenceLineage.groups} historyTruncated={evidenceLineage.historyTruncated} orgSlug={orgSlug} />
       {(["OPPORTUNITY", "POSITION", "MATCH_CONTEXT", "TREND"] as const).map((group) => {
         const stories = vm.storiesByGroup[group];
         if (stories.length === 0) return null;

@@ -319,6 +319,19 @@ export type QualitativeEvidenceLineageObservationEntry = {
   supersededAt: Date | null;
 };
 
+/** The match this source's observations were recorded against, when one of the two exclusive
+ * match relations on `QualitativeEvidenceObservation` is set (never both). Shaped to be passed
+ * directly into `matchHref()` (`player-detail-production-adapter.ts`) without re-deriving the
+ * link convention here. `null` for a source with no match relation (e.g. a team-level or
+ * clarification source) — never fabricated. */
+export type QualitativeEvidenceLineageSourceContext = {
+  matchKey: string;
+  source: "LEAGUE_MATCH" | "EVENT_MATCH";
+  eventId: string | null;
+  startsAt: Date;
+  opponent: string;
+};
+
 /** Grouped by the source's own identity (`organisationId + sourceType + sourceId`), never by
  * wording or inferred player identity — multiple extraction runs over the same source form one
  * lineage. `hasActiveObservation` is false only when the group's most recent successful run
@@ -327,7 +340,10 @@ export type QualitativeEvidenceLineageObservationEntry = {
  * `hasUnresolvedFailedAttempt` records that a later run on this exact source failed validation
  * (bundle §11: a failed run never supersedes) — surfaced generically, never as a specific cause,
  * since the real failure path (`qualitative-evidence-extraction-runner.ts`) collapses every
- * shape and semantic rejection into the same `failureCode`. */
+ * shape and semantic rejection into the same `failureCode`. Resolved from the real extraction-run
+ * chronology (every `SUCCEEDED`/`FAILED` run for this source), not merely from runs that happen
+ * to have produced an observation — a successful empty replacement has no observation of its own
+ * but still resolves an earlier failure. */
 export type QualitativeEvidenceLineageGroup = {
   sourceType: QualitativeEvidenceSourceType;
   sourceId: string;
@@ -336,6 +352,16 @@ export type QualitativeEvidenceLineageGroup = {
   hasActiveObservation: boolean;
   hasUnresolvedFailedAttempt: boolean;
   latestUnresolvedFailedAttemptAt: Date | null;
+  sourceContext: QualitativeEvidenceLineageSourceContext | null;
+};
+
+export type QualitativeEvidenceLineageResult = {
+  groups: QualitativeEvidenceLineageGroup[];
+  /** `true` when the bounded historical query reached `limit` and older, already-superseded
+   * observations beyond that window may exist but were not fetched. Every currently active
+   * observation is still guaranteed to be present regardless of this flag — only superseded
+   * history can be affected. The presentation must disclose this rather than imply completeness. */
+  historyTruncated: boolean;
 };
 
 const LINEAGE_OBSERVATION_SELECT = {
@@ -347,31 +373,67 @@ const LINEAGE_OBSERVATION_SELECT = {
   phase: true,
   polarity: true,
   createdAt: true,
+  match: { select: { id: true, startsAt: true, opponent: true } },
+  eventMatch: { select: { id: true, eventId: true, startsAt: true, opponentName: true } },
   extractionRun: {
     select: { sourceType: true, sourceId: true, status: true, supersededAt: true, createdAt: true },
   },
 } as const;
+
+function deriveSourceContext(
+  o: { match: { id: string; startsAt: Date; opponent: string } | null; eventMatch: { id: string; eventId: string; startsAt: Date; opponentName: string } | null },
+): QualitativeEvidenceLineageSourceContext | null {
+  if (o.match) {
+    return { matchKey: o.match.id, source: "LEAGUE_MATCH", eventId: null, startsAt: o.match.startsAt, opponent: o.match.opponent };
+  }
+  if (o.eventMatch) {
+    return { matchKey: o.eventMatch.id, source: "EVENT_MATCH", eventId: o.eventMatch.eventId, startsAt: o.eventMatch.startsAt, opponent: o.eventMatch.opponentName };
+  }
+  return null;
+}
 
 /** Historical lineage (active + superseded) for every source that has ever produced evidence
  * about this player, as primary or secondary reference. Unlike every helper above, this
  * deliberately does NOT apply `ACTIVE_RUN_FILTER` — it is the one reader allowed to see
  * superseded evidence, and it exists only for inspection, never as an input to a calculation.
  *
- * Ordered `desc`/`take` at the query boundary (newest first) so that if `limit` is ever reached,
- * the truncation drops the player's *oldest* history, never the currently active revision — the
- * AU-D2 lesson: a fixed buffer must never be allowed to drop the wrong end of a result set. */
+ * Correctness guarantee (PR #884 remediation — a fixed `take(limit)` over ALL observations,
+ * ordered newest-first, cannot guarantee this on its own: an old active observation can be pushed
+ * out of the window by enough newer, unrelated, superseded observations from other sources):
+ * every currently active observation for this player is fetched unconditionally, independent of
+ * `limit`; `limit` only bounds how far back the general (active + superseded) history window
+ * reaches. The two sets are merged by observation `id`, so an active observation that also falls
+ * inside the historical window is never duplicated. */
 export async function getQualitativeEvidenceLineageForPlayer(
   playerId: string,
   organisationId: string,
   limit = 100,
-): Promise<QualitativeEvidenceLineageGroup[]> {
-  const observations = await db.qualitativeEvidenceObservation.findMany({
-    where: { organisationId, OR: [{ playerId }, { secondaryPlayerId: playerId }] },
-    select: LINEAGE_OBSERVATION_SELECT,
-    orderBy: { createdAt: "desc" },
-    take: limit,
-  });
-  if (observations.length === 0) return [];
+): Promise<QualitativeEvidenceLineageResult> {
+  const playerFilter = { organisationId, OR: [{ playerId }, { secondaryPlayerId: playerId }] };
+  const deterministicOrder = [{ createdAt: "desc" as const }, { id: "desc" as const }];
+
+  const [activeObservations, historicalRaw] = await Promise.all([
+    db.qualitativeEvidenceObservation.findMany({
+      where: { ...playerFilter, ...ACTIVE_RUN_FILTER },
+      select: LINEAGE_OBSERVATION_SELECT,
+      orderBy: deterministicOrder,
+    }),
+    db.qualitativeEvidenceObservation.findMany({
+      where: playerFilter,
+      select: LINEAGE_OBSERVATION_SELECT,
+      orderBy: deterministicOrder,
+      take: limit + 1,
+    }),
+  ]);
+
+  const historyTruncated = historicalRaw.length > limit;
+  const historicalWindow = historyTruncated ? historicalRaw.slice(0, limit) : historicalRaw;
+
+  const observationsById = new Map<string, (typeof activeObservations)[number]>();
+  for (const o of [...activeObservations, ...historicalWindow]) observationsById.set(o.id, o);
+  const observations = [...observationsById.values()];
+
+  if (observations.length === 0) return { groups: [], historyTruncated };
 
   const groupsByKey = new Map<string, QualitativeEvidenceLineageGroup>();
   for (const o of observations) {
@@ -379,7 +441,15 @@ export async function getQualitativeEvidenceLineageForPlayer(
     const key = `${run.sourceType}:${run.sourceId}`;
     let group = groupsByKey.get(key);
     if (!group) {
-      group = { sourceType: run.sourceType, sourceId: run.sourceId, observations: [], hasActiveObservation: false, hasUnresolvedFailedAttempt: false, latestUnresolvedFailedAttemptAt: null };
+      group = {
+        sourceType: run.sourceType,
+        sourceId: run.sourceId,
+        observations: [],
+        hasActiveObservation: false,
+        hasUnresolvedFailedAttempt: false,
+        latestUnresolvedFailedAttemptAt: null,
+        sourceContext: deriveSourceContext(o),
+      };
       groupsByKey.set(key, group);
     }
     const isActive = run.status === "SUCCEEDED" && run.supersededAt === null;
@@ -401,26 +471,39 @@ export async function getQualitativeEvidenceLineageForPlayer(
 
   const groups = [...groupsByKey.values()];
   for (const group of groups) {
-    group.observations.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    group.observations.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
   }
 
-  const failedRuns = await db.qualitativeEvidenceExtractionRun.findMany({
+  // Resolved against the source's real extraction-run chronology (every SUCCEEDED/FAILED run),
+  // not merely runs visible via an observation — a successful empty replacement produces no
+  // observation of its own but must still count as resolving an earlier failure.
+  const runsForGroups = await db.qualitativeEvidenceExtractionRun.findMany({
     where: {
       organisationId,
-      status: "FAILED",
+      status: { in: ["SUCCEEDED", "FAILED"] },
       OR: groups.map((g) => ({ sourceType: g.sourceType, sourceId: g.sourceId })),
     },
-    select: { sourceType: true, sourceId: true, createdAt: true },
+    select: { sourceType: true, sourceId: true, status: true, createdAt: true },
   });
 
-  for (const group of groups) {
-    const latestRunCreatedAtMs = Math.max(...group.observations.map((o) => o.runCreatedAt.getTime()));
-    const laterFailures = failedRuns
-      .filter((r) => r.sourceType === group.sourceType && r.sourceId === group.sourceId && r.createdAt.getTime() > latestRunCreatedAtMs)
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    group.hasUnresolvedFailedAttempt = laterFailures.length > 0;
-    group.latestUnresolvedFailedAttemptAt = laterFailures[0]?.createdAt ?? null;
+  const runsByKey = new Map<string, { succeededAtMs: number[]; failedAtMs: number[] }>();
+  for (const r of runsForGroups) {
+    const key = `${r.sourceType}:${r.sourceId}`;
+    let bucket = runsByKey.get(key);
+    if (!bucket) {
+      bucket = { succeededAtMs: [], failedAtMs: [] };
+      runsByKey.set(key, bucket);
+    }
+    (r.status === "SUCCEEDED" ? bucket.succeededAtMs : bucket.failedAtMs).push(r.createdAt.getTime());
   }
 
-  return groups;
+  for (const group of groups) {
+    const bucket = runsByKey.get(`${group.sourceType}:${group.sourceId}`);
+    const latestSuccessMs = bucket?.succeededAtMs.length ? Math.max(...bucket.succeededAtMs) : -Infinity;
+    const laterFailuresMs = (bucket?.failedAtMs ?? []).filter((ms) => ms > latestSuccessMs);
+    group.hasUnresolvedFailedAttempt = laterFailuresMs.length > 0;
+    group.latestUnresolvedFailedAttemptAt = laterFailuresMs.length > 0 ? new Date(Math.max(...laterFailuresMs)) : null;
+  }
+
+  return { groups, historyTruncated };
 }
