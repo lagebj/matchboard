@@ -203,11 +203,15 @@ export function buildOverviewInput(source: PlayerOverviewSource): PlayerOverview
 
 /**
  * Minutes/starts are summed over the queried history window (most recent 20 matches) — the
- * factual totals the canonical `ActualPositionInterval` rows actually cover, never a fabricated
- * "season total" beyond what the query returned.
+ * factual totals the canonical `ActualPositionInterval` rows (and, for confirmed appearances
+ * with no interval coverage, the real reported minutes figure — see `get-player-match-history.ts`)
+ * actually cover, never a fabricated "season total" beyond what the query returned. A match with
+ * `minutes: null` (confirmed appearance, unknown minutes) contributes nothing to this sum — that
+ * is reporting the known total honestly, not converting the unknown match's minutes to zero: the
+ * match's own row keeps `minutes: null`, never `0`.
  */
 function totalMinutes(history: PlayerMatchHistoryEntry[]): number {
-  return history.reduce((sum, m) => sum + m.minutes, 0);
+  return history.reduce((sum, m) => sum + (m.minutes ?? 0), 0);
 }
 
 function countStarts(history: PlayerMatchHistoryEntry[]): number {
@@ -507,6 +511,11 @@ export function buildEvidenceStories(source: PlayerEvidenceSource): PlayerEviden
     });
   }
 
+  // Gate G AU-D2: `matchHistory` can now include confirmed appearances with no qualifying
+  // position-interval coverage at all (`actualPositions: []`) — counting those toward "matches
+  // with recorded position data" below would misstate these stories' own sample size.
+  const matchesWithPositionData = source.matchHistory.filter((m) => m.actualPositions.length > 0).length;
+
   const positionEntries = buildPositionMapEntries(source.profile);
   if (positionEntries.length > 0) {
     const totalMinutesRecorded = totalMinutes(source.matchHistory);
@@ -518,9 +527,8 @@ export function buildEvidenceStories(source: PlayerEvidenceSource): PlayerEviden
       title: `${top.positionLabel} leads recorded position support`,
       value: top.rank === 1 ? "Primary" : undefined,
       valueCaption: top.rank === 1 ? "current effective primary position" : undefined,
-      sample: `${source.matchHistory.length} match${source.matchHistory.length === 1 ? "" : "es"} with recorded position data`,
-      confidence:
-        source.matchHistory.length >= 6 ? "Established" : source.matchHistory.length >= 3 ? "Emerging" : null,
+      sample: `${matchesWithPositionData} match${matchesWithPositionData === 1 ? "" : "es"} with recorded position data`,
+      confidence: matchesWithPositionData >= 6 ? "Established" : matchesWithPositionData >= 3 ? "Emerging" : null,
       interpretation:
         totalMinutesRecorded > 0
           ? `Recorded support reflects declared positions and ${Math.round(totalMinutesRecorded)} minutes of actual playing time.`
@@ -544,13 +552,13 @@ export function buildEvidenceStories(source: PlayerEvidenceSource): PlayerEviden
     group: "MATCH_CONTEXT",
     question: "Does this player's on-field time coincide with a particular match phase?",
     title:
-      source.matchHistory.length >= 3
+      matchesWithPositionData >= 3
         ? "Match-phase patterns are available on the team's Match Timing Patterns surface"
         : "Not enough evidence yet for a match-phase pattern",
-    sample: `${source.matchHistory.length} match${source.matchHistory.length === 1 ? "" : "es"} with recorded position data`,
+    sample: `${matchesWithPositionData} match${matchesWithPositionData === 1 ? "" : "es"} with recorded position data`,
     confidence: null,
     interpretation:
-      source.matchHistory.length >= 3
+      matchesWithPositionData >= 3
         ? "Phase patterns are computed per team-season, not per player, and stay on the team's insights surface."
         : "More completed matches are needed before a phase pattern can be shown.",
   });

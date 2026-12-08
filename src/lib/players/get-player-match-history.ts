@@ -26,14 +26,19 @@ export type PlayerMatchHistoryEntry = {
   source: "LEAGUE_MATCH" | "EVENT_MATCH";
   playedAt: Date;
   opponentOrEventName: string;
-  minutes: number;
+  /**
+   * `null` when the match is a confirmed appearance (see below) with no qualifying
+   * `ActualPositionInterval` coverage and no independently recorded minutes figure exists either
+   * (Gate G AU-D2) — unknown minutes are never reported as zero.
+   */
+  minutes: number | null;
   /** Ordered by minutes played at that position, descending — not a chronological in-match sequence. */
   actualPositions: string[];
   goals: number;
   assists: number;
   /** The planned role this match was recorded under — `null` for Event matches and unplanned (helper/emergency) appearances. */
   plannedRole: "CORE" | "SUPPORT" | "DEVELOPMENT" | null;
-  /** The player's earliest recorded interval in this match began at match minute 0 — the honest "started" fact. */
+  /** The player's earliest recorded interval in this match began at match minute 0 — the honest "started" fact. `false` (not "did not start") when unknown. */
   startedAtKickoff: boolean;
   /** For Event matches: the parent Event's id (the Event detail page is the canonical destination). `null` for League. */
   eventId: string | null;
@@ -44,24 +49,76 @@ export async function getPlayerMatchHistory(
   orgFilter: OrgFilterMode,
   limit = 20,
 ): Promise<PlayerMatchHistoryEntry[]> {
-  const usage = await getPlayerActualPositionHistory(playerId, orgFilter, limit);
-  if (usage.length === 0 || orgFilter.type !== "org") return [];
+  if (orgFilter.type !== "org") return [];
 
-  const leagueKeys = usage.filter((u) => u.source === "LEAGUE_MATCH").map((u) => u.matchKey);
-  const eventKeys = usage.filter((u) => u.source === "EVENT_MATCH").map((u) => u.matchKey);
+  const usage = await getPlayerActualPositionHistory(playerId, orgFilter, limit);
+
+  const intervalLeagueKeys = usage.filter((u) => u.source === "LEAGUE_MATCH").map((u) => u.matchKey);
+  const intervalEventKeys = usage.filter((u) => u.source === "EVENT_MATCH").map((u) => u.matchKey);
+
+  // Gate G AU-D2: a match can be a confirmed appearance — `PostMatchReport`/`EventPostMatchReport`
+  // reached REPORTED/LOCKED with this player recorded as attending — with zero qualifying
+  // `ActualPositionInterval` rows (e.g. Live Reporting was never used and no lineup/rotation data
+  // exists to derive intervals from). `getPlayerActualPositionHistory()` alone can never surface
+  // such a match at all. The confirmed-attendance rule below is not a new policy — it is the same
+  // rule already authoritative for this player's season totals (`getLeaguePlayerAllTimeStats`/
+  // `getEventPlayerAllTimeStats` in `effective-participation.ts`), applied here so the Matches tab
+  // agrees with those totals instead of silently undercounting against them.
+  const [leagueConfirmedOnly, eventConfirmedOnly] = await Promise.all([
+    db.postMatchPlayerActual.findMany({
+      where: {
+        playerId,
+        organisationId: orgFilter.organisationId,
+        attendanceStatus: { not: "NO_SHOW" },
+        matchId: { notIn: intervalLeagueKeys },
+        report: { status: { in: ["REPORTED", "LOCKED"] } },
+      },
+      select: { matchId: true },
+    }),
+    db.eventPostMatchPlayer.findMany({
+      where: {
+        playerId,
+        organisationId: orgFilter.organisationId,
+        attendanceStatus: "PRESENT",
+        report: { status: { in: ["REPORTED", "LOCKED"] }, eventMatchId: { notIn: intervalEventKeys } },
+      },
+      // `minutesPlayed` is itself only ever backfilled FROM this same match's actual-position
+      // intervals (`populateEventPlayerActualPositions`, `src/lib/evidence/actual-timeline.ts`) —
+      // it is not an independent human-entered figure. It can still legitimately be non-null here:
+      // the backfill only excludes `BENCH` intervals, not `"unknown"`-position ones, so a player
+      // whose only interval has an unresolved position (a substitution recorded without a known
+      // in/out slot) gets real recorded minutes with no usable position evidence. Reading it is
+      // honest reuse of an already-persisted fact, never a fabrication.
+      select: { minutesPlayed: true, report: { select: { eventMatchId: true } } },
+    }),
+  ]);
+
+  const leagueConfirmedOnlyKeys = [...new Set(leagueConfirmedOnly.map((a) => a.matchId))];
+  const eventConfirmedMinutesByKey = new Map<string, number | null>();
+  for (const a of eventConfirmedOnly) {
+    if (!eventConfirmedMinutesByKey.has(a.report.eventMatchId)) {
+      eventConfirmedMinutesByKey.set(a.report.eventMatchId, a.minutesPlayed);
+    }
+  }
+  const eventConfirmedOnlyKeys = [...eventConfirmedMinutesByKey.keys()];
+
+  if (usage.length === 0 && leagueConfirmedOnlyKeys.length === 0 && eventConfirmedOnlyKeys.length === 0) return [];
+
+  const leagueKeys = [...new Set([...intervalLeagueKeys, ...leagueConfirmedOnlyKeys])];
+  const eventKeys = [...new Set([...intervalEventKeys, ...eventConfirmedOnlyKeys])];
 
   const [leagueMatches, eventMatches, leagueGoals, leagueAssists, leagueSelections, eventGoals, eventAssists] =
     await Promise.all([
       leagueKeys.length > 0
         ? db.match.findMany({
             where: { id: { in: leagueKeys }, organisationId: orgFilter.organisationId },
-            select: { id: true, opponent: true },
+            select: { id: true, opponent: true, startsAt: true },
           })
         : Promise.resolve([]),
       eventKeys.length > 0
         ? db.eventMatch.findMany({
             where: { id: { in: eventKeys }, organisationId: orgFilter.organisationId },
-            select: { id: true, opponentName: true, eventId: true },
+            select: { id: true, opponentName: true, eventId: true, startsAt: true },
           })
         : Promise.resolve([]),
       leagueKeys.length > 0
@@ -99,6 +156,8 @@ export async function getPlayerMatchHistory(
   const leagueOpponentById = new Map(leagueMatches.map((m) => [m.id, m.opponent]));
   const eventOpponentById = new Map(eventMatches.map((m) => [m.id, m.opponentName]));
   const eventEventIdById = new Map(eventMatches.map((m) => [m.id, m.eventId]));
+  const leagueStartsAtById = new Map(leagueMatches.map((m) => [m.id, m.startsAt]));
+  const eventStartsAtById = new Map(eventMatches.map((m) => [m.id, m.startsAt]));
 
   const leagueGoalCount = new Map<string, number>();
   for (const g of leagueGoals) {
@@ -130,7 +189,7 @@ export async function getPlayerMatchHistory(
     }
   }
 
-  return usage.map((u): PlayerMatchHistoryEntry => {
+  const intervalEntries: PlayerMatchHistoryEntry[] = usage.map((u): PlayerMatchHistoryEntry => {
     const opponent = u.source === "LEAGUE_MATCH" ? leagueOpponentById.get(u.matchKey) : eventOpponentById.get(u.matchKey);
     const totalMinutes = Object.values(u.minutesByPosition).reduce((sum, m) => sum + m, 0);
     const actualPositions = Object.entries(u.minutesByPosition)
@@ -152,4 +211,50 @@ export async function getPlayerMatchHistory(
       eventId: u.source === "LEAGUE_MATCH" ? null : (eventEventIdById.get(u.matchKey) ?? null),
     };
   });
+
+  // Confirmed appearances with no qualifying interval coverage (see above) — minutes/position
+  // evidence is genuinely absent, never backfilled from a plan or approximated from a schedule.
+  const leagueConfirmedEntries: PlayerMatchHistoryEntry[] = leagueConfirmedOnlyKeys.flatMap((matchId) => {
+    const playedAt = leagueStartsAtById.get(matchId);
+    if (!playedAt) return []; // org filter excluded the match — skip defensively, never throw.
+    return [
+      {
+        matchKey: matchId,
+        source: "LEAGUE_MATCH",
+        playedAt,
+        opponentOrEventName: leagueOpponentById.get(matchId) ?? "Unknown opponent",
+        minutes: null,
+        actualPositions: [],
+        goals: leagueGoalCount.get(matchId) ?? 0,
+        assists: leagueAssistCount.get(matchId) ?? 0,
+        plannedRole: leagueRoleById.get(matchId) ?? null,
+        startedAtKickoff: false,
+        eventId: null,
+      },
+    ];
+  });
+
+  const eventConfirmedEntries: PlayerMatchHistoryEntry[] = eventConfirmedOnlyKeys.flatMap((matchId) => {
+    const playedAt = eventStartsAtById.get(matchId);
+    if (!playedAt) return [];
+    return [
+      {
+        matchKey: matchId,
+        source: "EVENT_MATCH",
+        playedAt,
+        opponentOrEventName: eventOpponentById.get(matchId) ?? "Unknown opponent",
+        minutes: eventConfirmedMinutesByKey.get(matchId) ?? null,
+        actualPositions: [],
+        goals: eventGoalCount.get(matchId) ?? 0,
+        assists: eventAssistCount.get(matchId) ?? 0,
+        plannedRole: null,
+        startedAtKickoff: false,
+        eventId: eventEventIdById.get(matchId) ?? null,
+      },
+    ];
+  });
+
+  return [...intervalEntries, ...leagueConfirmedEntries, ...eventConfirmedEntries]
+    .sort((a, b) => b.playedAt.getTime() - a.playedAt.getTime())
+    .slice(0, limit);
 }
