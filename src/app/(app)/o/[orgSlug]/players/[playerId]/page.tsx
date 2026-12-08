@@ -281,7 +281,7 @@ async function OverviewTab({
       <PlayerDevelopmentFocus focus={vm.activeDevelopmentFocus} />
       <PlayerObservationStory observation={vm.latestObservation} />
       <PlayerRecentFootball matches={vm.recentMatches} viewAllHref={`/o/${orgSlug}/players/${playerId}?tab=matches`} />
-      <PlayerParticipationStrip {...vm.participation} scopeLabel="All time" />
+      <PlayerParticipationStrip {...vm.participation} scopeLabel="All time (minutes/starts: recent matches)" />
     </div>
   );
 }
@@ -342,7 +342,7 @@ async function MatchesTab({
 
   return (
     <div className="flex flex-col gap-4">
-      <PlayerParticipationStrip {...vm.seasonSummary} scopeLabel="All time" />
+      <PlayerParticipationStrip {...vm.seasonSummary} scopeLabel="All time (minutes/starts: recent matches)" />
       <PlayerPositionTimeline entries={vm.positionTimeline} />
       <PlayerMatchTimeline matches={vm.matches} />
     </div>

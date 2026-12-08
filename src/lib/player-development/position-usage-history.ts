@@ -42,12 +42,22 @@ export type PlayerMatchPositionUsage = {
  * only ever selects on `playerId`, so a guest-only row (`playerId: null`) can never match.
  *
  * Ordered most-recent-first per player, capped at `queryLimitPerPlayer` matches (the contract's
- * `recentMatchWindow` upper query bound) applied after grouping.
+ * `recentMatchWindow` upper query bound) applied after grouping — or, when a caller passes the
+ * explicit `"unbounded"` sentinel (PR #883 F883-07), not capped at all. The underlying
+ * `ActualPositionInterval.findMany` query above is already unconditional regardless of this
+ * parameter (it was never limited at the database level, for any caller) — `"unbounded"` only
+ * skips the final in-memory `.slice()`, so it adds no new database query, no new row fetched
+ * from `ActualPositionInterval`, and no change to the grouping/sorting already performed above
+ * for every caller. It exists because a caller whose own output must contain "the N newest
+ * ELIGIBLE matches" (eligible by some filter this function has no knowledge of) can never
+ * correctly guarantee that invariant against a *bounded* candidate set — no finite buffer size
+ * tolerates an arbitrary number of filtered-out candidates among the most recent ones. Every
+ * other caller keeps the existing bounded default (`40`) unchanged.
  */
 export async function getPlayersActualPositionHistory(
   playerIds: string[],
   orgFilter: OrgFilterMode,
-  queryLimitPerPlayer = 40,
+  queryLimitPerPlayer: number | "unbounded" = 40,
 ): Promise<Map<string, PlayerMatchPositionUsage[]>> {
   const result = new Map<string, PlayerMatchPositionUsage[]>();
   if (orgFilter.type !== "org" || playerIds.length === 0) return result;
@@ -127,10 +137,8 @@ export async function getPlayersActualPositionHistory(
   }
 
   for (const [playerId, byMatch] of byPlayerAndMatch) {
-    result.set(
-      playerId,
-      [...byMatch.values()].sort((a, b) => b.playedAt.getTime() - a.playedAt.getTime()).slice(0, queryLimitPerPlayer),
-    );
+    const sorted = [...byMatch.values()].sort((a, b) => b.playedAt.getTime() - a.playedAt.getTime());
+    result.set(playerId, queryLimitPerPlayer === "unbounded" ? sorted : sorted.slice(0, queryLimitPerPlayer));
   }
 
   return result;
@@ -145,7 +153,7 @@ export async function getPlayersActualPositionHistory(
 export async function getPlayerActualPositionHistory(
   playerId: string,
   orgFilter: OrgFilterMode,
-  queryLimit = 40,
+  queryLimit: number | "unbounded" = 40,
 ): Promise<PlayerMatchPositionUsage[]> {
   const map = await getPlayersActualPositionHistory([playerId], orgFilter, queryLimit);
   return map.get(playerId) ?? [];

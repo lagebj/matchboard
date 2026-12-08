@@ -160,6 +160,20 @@ function toDate(value: Date | string | null): Date | null {
   return value instanceof Date ? value : new Date(value);
 }
 
+/**
+ * The real `startsAt <= now` kickoff-instant check (ADR-0101's 2026-09-17 bug fix) — never the
+ * coarser Europe/Oslo display-day `hasLeagueMatchPassed()` boundary, which stays `false` for
+ * hours after a same-day match has already kicked off. Exported so other canonical-history
+ * readers (e.g. `get-player-match-history.ts`'s AU-D2 lifecycle eligibility check, PR #883
+ * F883-05) can reuse the one definition instead of re-deriving it — this file already carried
+ * four separate inline copies of the same check before this one was factored out, and none of
+ * those four were touched to do so.
+ */
+export function hasMatchKickedOff(startsAt: Date | string | null, now: Date = new Date()): boolean {
+  const kickoff = toDate(startsAt);
+  return kickoff != null && kickoff <= now;
+}
+
 export type MatchLifecycleStatus =
   | "planning_open"
   | "planning_closed"

@@ -9,9 +9,12 @@ merges.
 
 | Unit | Slice | Status | PR | Notes |
 |---|---|---|---|---|
-| `AU-A2` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | (this PR) | Round Board / Today decision anatomy (A03-S1..S4). See "AU-A2" below. |
+| `AU-A2` | G1 | `MERGED` | [#882](https://github.com/lagebj/matchboard/pull/882) @ `3fcefafdf86d5c640793de6a87fb0de0cd368492` | Round Board / Today decision anatomy (A03-S1..S4). See "AU-A2" below. |
+| `AU-D2` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | (this PR) | Player Detail match coverage. Gate F's `ALREADY_CONFORMANT` classification was component-level only — the production loader had a real end-to-end gap. See "AU-D2" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
+
+**Status (2026-12-08 reconciliation):** `MERGED` as [#882](https://github.com/lagebj/matchboard/pull/882) @ `3fcefafdf86d5c640793de6a87fb0de0cd368492`. The row below previously read `IMPLEMENTED_AWAITING_REVIEW` because it was written in that same PR, before merge — this reconciliation only updates the status to reflect the merge that has since happened; it does not add any new verification claim beyond what the PR's own record (below) already stated.
 
 **Scope:** adopt the approved A03 situation/action/consequence/reason anatomy over the real,
 unmodified `isPlanningBoundaryClosed()`/`computeRoundPlanIntegrity()` domain logic — no new
@@ -72,6 +75,420 @@ existing `TodayPlanningAttention`/`RoundBoardRail` components were extended in p
 (`gate-a-golden-2026-10-16`) and already-governing ADRs (ADR-0126, ADR-0142, ADR-0157, ADR-0163,
 ADR-0167) — no new ADR required.
 
-**Recommended next G1 unit:** `AU-D2` or `AU-D5` (per `DEPENDENCY_GRAPH.md`'s own recommendation —
-both are explicitly named as the lowest-risk units in the entire programme, and establish the
-same adoption pattern this unit used). The other ten Gate F G1 units remain unstarted.
+**Recommended next G1 unit (as recorded by AU-A2):** `AU-D2` or `AU-D5`. `AU-D2` is now addressed
+below.
+
+## `AU-D2` — Player Detail match coverage
+
+**Gate F classification:** `ALREADY_CONFORMANT` (`PRODUCTION_ADOPTION_MATRIX.md`,
+`PRODUCTION_CONTRACTS.md`). **This PR's finding: that classification was component-level only and
+did not hold end-to-end.** `PlayerMatchTimeline` itself (the approved `GATE-D-W1-D04-FULL`/
+`GATE-D-W1-D04-PARTIAL` component) already rendered `minutes: number | null` and empty
+`actualPositions` correctly — its own presentation contract was genuinely conformant, which is
+presumably what Gate F verified. What Gate F did not verify is whether the *production loader*
+feeding that component could ever actually produce the D04-PARTIAL states. It could not:
+`get-player-match-history.ts`'s `PlayerMatchHistoryEntry.minutes` was typed as a non-nullable
+`number`, unconditionally derived from `getPlayerActualPositionHistory()` — itself driven
+entirely by `ActualPositionInterval`. A match with a confirmed appearance (post-match report
+`REPORTED`/`LOCKED`, attendance recorded) but zero qualifying `ActualPositionInterval` rows (e.g.
+Live Reporting was never used for that match, so no lineup/rotation data existed to derive
+intervals from) was **entirely absent** from the Matches tab — not shown with unknown minutes,
+simply not shown at all — even though that same match already counted toward
+`getPlayerAllTimeStats()`'s season-appearance total (`effective-participation.ts`). Per the
+`DECISION_REGISTER.md` DR-2 disposition (ADR-0164), this did not involve `ActualPositionInterval`
+being bypassed by a competing positional authority — the gap was the absence of any
+participation-without-position-evidence path at all, not a second source of position truth.
+
+**What changed (`src/lib/players/get-player-match-history.ts`):**
+
+- `PlayerMatchHistoryEntry.minutes` is now `number | null`.
+- The loader now also queries confirmed-but-interval-free appearances directly from
+  `PostMatchPlayerActual` (League) and `EventPostMatchPlayer` (Event), gated by the **same**
+  confirmed-attendance rule already authoritative for this player's season totals
+  (`getLeaguePlayerAllTimeStats`'s `attendanceStatus: { not: "NO_SHOW" }` / report
+  `REPORTED`/`LOCKED`, and `getEventPlayerAllTimeStats`'s `attendanceStatus: "PRESENT"` / report
+  `REPORTED`/`LOCKED`, both in `src/lib/selection/effective-participation.ts`) — not a new policy.
+  These rows are merged with the existing interval-derived rows, sorted, and capped at the
+  existing history `limit`, never duplicating a match that has both.
+  > **F883-06 correction (2026-12-08):** this bullet is the original PR #883 commit's design —
+  > accurate as of that commit, and preserved here unedited as the historical record. It is **no
+  > longer accurate for League** as of the "PR #883 remediation" sections below: the first
+  > remediation (F883-01) deliberately tightened League's query from
+  > `attendanceStatus: { not: "NO_SHOW" }` to `attendanceStatus: "PRESENT"`, specifically so it no
+  > longer matches `effective-participation.ts`'s rule for `UNKNOWN` attendance. Event's query was
+  > already `"PRESENT"` and is unaffected. See "PR #883 remediation" → F883-01 below for the full
+  > reasoning and the intentional, documented divergence this created.
+- For these confirmed-but-interval-free rows: `actualPositions: []` always (no position evidence
+  exists); `minutes` is `null` for League (no independent minutes field exists in
+  `PostMatchPlayerActual` at all — a genuine, disclosed domain gap, not fabricated), and for Event
+  is read directly from `EventPostMatchPlayer.minutesPlayed` when it happens to be non-null.
+  **Investigated and disclosed:** `minutesPlayed` is not an independently human-entered figure —
+  it is itself only ever backfilled from this same match's `ActualPositionInterval` rows
+  (`populateEventPlayerActualPositions`, `src/lib/evidence/actual-timeline.ts`), and only when
+  currently `null`. It can still be legitimately non-null with `actualPositions: []` because that
+  backfill excludes only `BENCH` intervals, not `"unknown"`-position ones (a substitution recorded
+  without a resolvable in/out slot) — a real, already-existing asymmetry in the interval pipeline,
+  not something this PR introduces. Reading an already-persisted field at read time is honest
+  reuse regardless of how its own write path happened to populate it.
+- `player-detail-production-adapter.ts`: `totalMinutes()` now skips `null` rows (contributes
+  nothing, never a fabricated recorded zero) instead of assuming every row has a number. Two
+  Evidence-tab stories (`position-concentration`, `match-context-phase`) previously sized their
+  "matches with recorded position data" sample off raw `matchHistory.length`, which was accurate
+  only because every row used to have position data by construction — now corrected to count only
+  rows with non-empty `actualPositions`, otherwise a confirmed-but-position-free match would
+  silently inflate that sample and its confidence tier.
+
+**Verified as not implementable within AU-D2's bound:** "known minutes, unknown position" for a
+**League** match with zero qualifying intervals. No field in `PostMatchPlayerActual` (or anywhere
+else reachable from a `Match`) independently records minutes — only `ActualPositionInterval`
+does, and per ADR-0164 that stays canonical for position evidence; inventing a second minutes
+source for League was out of this PR's bound ("Do not calculate missing minutes from scheduled
+match duration... or other approximations", "Avoid migrations and new write paths"). This case
+correctly falls back to `minutes: null` for League, same as "no minutes at all" — a disclosed,
+honest gap, not a blocker on the rest of the unit (Event already supports this exact
+distinction via `minutesPlayed`, and the dominant, previously-fully-invisible case — no minutes
+and no position for either source — is now fixed).
+
+**Reused without duplication:** `getPlayerActualPositionHistory()` (unmodified — still the single
+source for interval-derived rows), the existing confirmed-attendance rule from
+`effective-participation.ts` (not re-implemented, re-applied — ***superseded for League by the
+PR #883 remediation below***, which deliberately tightens League's own rule), and the existing
+goal/assist/selection lookups (their match-key lists were widened to cover the newly-surfaced
+matches, not rebuilt). `PlayerMatchTimeline`, `player-matches-view-model.ts`, and the UI Lab D04
+candidates are all unmodified.
+
+**Classification:** correction to Gate F's `ALREADY_CONFORMANT` call (component-level
+conformance was real; end-to-end conformance was not) — implemented within already-governing
+ADR-0164, no new ADR required, no schema change, no new write path.
+
+**Tests:** `src/lib/players/__tests__/get-player-match-history.test.ts` — 8 new real-DB integration
+tests (confirmed League appearance with no interval; `DRAFT`-report exclusion; `NO_SHOW`
+exclusion; tenant-isolation under the wrong organisation's filter; no duplication when both an
+interval and a confirmed row exist; Event `minutesPlayed` passthrough with and without a value;
+`LATE_ADDITION` exclusion matching the existing season-stats rule). `player-detail-production-
+adapter.test.ts` — 3 new tests (null-minutes aggregation, `buildMatchesInput` null passthrough,
+Evidence-story sample-size correction). All pre-existing tests in both files pass unmodified.
+
+**Production-data conformance:** verified directly against the real Prisma schema and query
+boundary (`get-player-match-history.test.ts`), not against hand-built `PlayerMatchRow` fixtures.
+
+**Component-level rendering conformance:** unchanged from Gate F — `PlayerMatchTimeline` was not
+touched, and the approved `GATE-D-W1-D04-FULL`/`GATE-D-W1-D04-PARTIAL` UI Lab captures already
+demonstrate its rendering of these exact states.
+
+**End-to-end experience conformance:** D04-FULL now PASS (was already reachable); D04-PARTIAL now
+PASS for Event and for League's "no minutes, no position" row; PARTIAL (disclosed, not
+implementable within this PR's bound) for League's "known minutes, unknown position" row
+specifically, for the reason above.
+
+**Visual Authority / design approval:** not applicable to this PR — no UI Lab candidate, shared
+Touchline/match-detail component, or manifest was touched (ADR-0159's gate scopes to those); the
+change is confined to the data-loader boundary beneath an already-approved, unmodified component.
+
+**Recommended next G1 unit:** `AU-D5` (per `DEPENDENCY_GRAPH.md`). The other nine Gate F G1 units
+remain unstarted.
+
+### PR #883 remediation (2026-12-08)
+
+An independent review of PR #883 (at HEAD `c4977598c327505a58b81c4435a6082784269542`) raised four
+findings, all dispositioned in the same PR before merge.
+
+**F883-01 (BLOCKING, RESOLVED) — unknown League attendance was not a confirmed appearance.** The
+League confirmed-only query used `attendanceStatus: { not: "NO_SHOW" }`, which also admits
+`UNKNOWN`. Investigated the actual write path rather than assuming: `completeReport()`
+(`src/lib/reports/report-mutations.ts`) refuses the DRAFT/REPORTED → LOCKED transition while any
+player has `UNKNOWN` attendance, and `REPORTED` is otherwise only ever reached by reopening an
+already-LOCKED report one step back down — `report-domain.ts`'s own comment confirms "no current
+writer produces [REPORTED from DRAFT]" — so by the normal write path `UNKNOWN` cannot survive to a
+REPORTED/LOCKED report at all, and `{ not: "NO_SHOW" }` / `{ equals: "PRESENT" }` are equivalent
+there. They are **not** equivalent for data that reached that state outside the normal write path
+(legacy data, import, direct repair): `src/lib/data-integrity/audit-data-integrity.ts`'s existing
+`REPORTED_REPORT_HAS_UNKNOWN_ATTENDANCE` check (`ERROR` severity) already recognizes exactly this
+combination as a data-integrity violation, with the explicit recommended action "Resolve
+attendance before trusting appearance counts. Do not automatically convert UNKNOWN." The League
+confirmed-only query was tightened to `attendanceStatus: "PRESENT"` (Event's was already strict
+`"PRESENT"`, unaffected). `effective-participation.ts`'s season totals were deliberately **not**
+touched — they still treat `UNKNOWN` as counted, which is this PR's documented, intentional
+divergence, not a bug in either reader: if that divergence is ever observed in real data, it is a
+signal to run the data-integrity audit and repair the underlying report, not evidence that the
+Matches tab or the season totals are wrong. A new test
+(`diverges from getPlayerAllTimeStats() for UNKNOWN attendance by design`) pins this down directly
+rather than leaving it an unverified comment.
+
+**F883-02 (MAJOR, RESOLVED) — the participation summary's "All time" label covered two different
+time windows.** `PlayerParticipationStrip`'s `matches`/`goals`/`assists` are genuinely all-time
+(from `getPlayerAllTimeStats()`), but `minutes`/`starts` are summed only over the queried
+`matchHistory` window (most recent 20 matches by default) — a pre-existing asymmetry AU-D2 made
+materially worse, since some rows in that window can now be `minutes: null`. Fixed the label text
+at both Overview and Matches-tab call sites
+(`src/app/(app)/o/[orgSlug]/players/[playerId]/page.tsx`) to
+`"All time (minutes/starts: recent matches)"` — Option B from the remediation brief (distinguish
+scopes in the label) rather than Option A (a new all-time minutes/starts aggregation path, which
+does not exist anywhere in the codebase today and would be a disproportionate addition for a label
+accuracy fix). Deliberately did **not** edit `player-participation-strip.tsx` itself: it is a
+shared `src/components/touchline/**` component, and editing it would trigger the Visual Authority
+Gate (ADR-0159) via `ui-lab-visual-review.yml`'s path filter — confirmed by reading that filter
+directly, not assumed. The page-level string change is outside every watched path, so the gate
+does not trigger, matching this PR's actual `Visual Authority Gate: NOT_APPLICABLE` check result.
+Not covered by a dedicated test: `page.tsx` has no existing render-test harness, and building one
+solely for a copy-string assertion would be disproportionate; verified instead by direct code
+inspection of both call sites.
+
+**F883-03 (MAJOR, RESOLVED) — minutes without position evidence could inflate a positional
+explanation.** The `position-concentration` Evidence story used the same general
+`recordedMinutes()` (renamed from `totalMinutes()` for clarity) as Overview/Matches, which also
+counts a confirmed Event appearance's `minutes` even when `actualPositions` is empty (e.g. an
+interval with an unresolved `"unknown"` position — real playing-time evidence, never position
+evidence). Added `positionSupportedMinutes()`, which only sums rows with at least one recorded
+actual position, and switched the `position-concentration` story to it exclusively; the
+interpretation text was reworded from "minutes of actual playing time" to "minutes of
+position-backed playing time" to make the distinction legible in the UI itself, not just in code.
+`recordedMinutes()` remains unchanged and still used by `buildOverviewInput()`/`buildMatchesInput()`
+— those are legitimately about general playing time, not position evidence, so they were not
+switched.
+
+**F883-04 (MINOR, RESOLVED) — missing boundary regression coverage.** Extended the existing
+real-DB integration suite (no parallel synthetic test architecture) with: League `UNKNOWN`
+attendance on both REPORTED and LOCKED reports (excluded); Event `UNKNOWN` attendance (excluded);
+the `UNKNOWN`-vs-season-stats divergence test above; a `CANCELLED` match and a future-dated match
+each with a REPORTED report and confirmed attendance (both still surfaced — the report's own
+completion is the single authoritative gate this loader relies on; neither case is blocked by the
+existing write path, so a reader-side policy was deliberately not invented for them, per the
+remediation brief's own instruction); an explicit `minutesPlayed: 0` staying `0`, never `null`;
+and a limit/ordering test proving a newer confirmed-only appearance is never displaced by an older
+interval-backed one under a tight `limit`. Plus three new `player-detail-production-adapter.test.ts`
+tests for the position-supported-minutes distinction (known position, no position, and a
+no-minutes case). All pre-existing tests in both files still pass unmodified.
+> **F883-06 correction (2026-12-08):** the claim above that a cancelled/future match "still
+> surfaced" was accurate for this (F883-01..04) remediation's own commit, and is preserved
+> unedited as the historical record of what that commit actually did and why (the review brief it
+> answered explicitly asked for "no new reader-side policy" for that case at the time). It is
+> **no longer accurate**: a follow-up review (F883-05 below) determined this was itself the
+> blocking defect, and both of the tests that asserted "still surfaced" were replaced (not kept
+> alongside new ones) with tests asserting exclusion. See F883-05 below for the real fix and its
+> tests.
+
+**Residual, disclosed limitations (unchanged from the original AU-D2 record):** League's "known
+minutes, unknown position" row remains unsupported (no independent minutes field exists for
+League). The `UNKNOWN`-attendance divergence between this loader and `effective-participation.ts`'s
+season totals is intentional and documented above, not a defect; reconciling the two (if ever
+wanted) is a separate, future domain-policy decision, not part of this remediation.
+
+**Verification:** `npx tsc --noEmit` clean; `npm run validate -- --fast` all steps pass (lint
+warnings present, in `src/lib/selection/compute-plan-integrity.ts`, are pre-existing and unrelated);
+`npm test` (both vitest configs) green; `npm run terminology:check` / `npm run docs:check` clean.
+CI and Security checks verified against the actual pushed HEAD (see the PR for the exact SHA and
+check results). `Visual Authority Gate`: `NOT_APPLICABLE` — confirmed no `src/components/touchline/**`,
+`src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`, or `src/app/touchline.css` path
+was touched by this remediation.
+
+### PR #883 second remediation (2026-12-08)
+
+A follow-up independent review found one blocking issue in the first remediation and one
+documentation inconsistency.
+
+**F883-05 (BLOCKING, RESOLVED) — future and cancelled matches could appear as completed player
+appearances.** Neither path the first remediation added excluded a match whose own lifecycle
+facts contradict "this was a completed appearance": a `CANCELLED` match, or one whose scheduled
+`startsAt` has not yet passed `now`, could still surface via the confirmed-attendance fallback
+(F883-01's own regression tests asserted this as the expected behavior) — and, independently of
+that fallback, via an interval-backed row too, since `getPlayerActualPositionHistory()`'s rows
+were never checked against the match's lifecycle at all. ADR-0101's existing
+`isPlanningBoundaryClosed()`/`deriveMatchLifecycleStatus()` (`src/lib/selection/
+planning-boundary.ts`) already derive this exact distinction, but calling either of those
+directly would mean interpreting a display-oriented label (`"cancelled"`/`"done"`/etc.) merely to
+extract two raw facts, and `isPlanningBoundaryClosed()` additionally closes on unrelated planning
+facts (`planningClosedAt`, `liveSessionStatus`, `reportStatus`) that have nothing to do with
+whether a match is eligible to be presented as a *completed historical appearance* — reusing it
+directly would have been reusing the wrong question. Instead, added one new, narrowly-scoped,
+exported pure function to that same file: `hasMatchKickedOff(startsAt, now)` — the real
+`startsAt <= now` instant check (ADR-0101's own 2026-09-17 bug-fix language, never the coarser
+`hasLeagueMatchPassed()` display-day boundary) factored out of what was previously four separate
+inline copies in that file, none of which were touched to make this change. `getPlayerMatchHistory()`
+now rejects a row (from either source) when `status === "CANCELLED"` or `!hasMatchKickedOff(startsAt, now)`.
+No second lifecycle state machine was introduced; no existing lifecycle function's behavior
+changed.
+
+A `now: Date = new Date()` parameter was added to `getPlayerMatchHistory()`'s signature (defaulting
+to the real clock in production) so tests can supply deterministic time values — no test in the
+new suite depends on the real wall clock.
+
+**The history-limit interaction:** `getPlayerActualPositionHistory()` was previously called with
+the caller's own `limit` directly, which is now wrong — lifecycle filtering happens *after* that
+fetch, so an ineligible recent match could consume a slot an older eligible match should have had.
+Fixed by requesting a larger candidate pool from that call (`Math.max(limit * 2, 40)`) before
+filtering, sorting, and only then slicing to the real `limit`. This has **no additional database
+query cost**: `getPlayersActualPositionHistory()`'s own Prisma query already fetches every
+`ActualPositionInterval` row for the player unconditionally (confirmed by reading it directly,
+not assumed) and only applies its `queryLimit` as an in-memory slice afterward, so requesting more
+of an already-unbounded result set is free. This is a bounded multiplier, not an unlimited fetch.
+The confirmed-attendance fallback queries were already unbounded (no `take`/limit at all), so they
+needed no equivalent change.
+> **F883-07 correction (2026-12-08):** this fixed buffer (`Math.max(limit * 2, 40)`) is itself
+> the defect a third review identified — preserved above unedited as the record of what this
+> commit actually implemented and believed sufficient at the time. **It is not sufficient**: no
+> finite buffer can guarantee "the `limit` newest eligible appearances" against an arbitrary
+> number of ineligible candidates newer than the oldest eligible one (a player with 41+ cancelled
+> matches more recent than their last valid one would lose it). See "PR #883 third remediation"
+> below for the real fix and a regression test using exactly 41 — one more than this buffer's own
+> floor of 40 — that fails against this implementation and passes against the corrected one
+> (verified directly: reverted to this exact line, re-ran that one test, watched it fail with the
+> expected "older match missing" symptom, then restored the fix and watched it pass).
+
+**ADR-0164 interaction:** canonical actual-position evidence remains independent of report
+completion — an interval-backed row is still never required to have a completed report, matching
+the established history contract and ADR-0164's own position. Lifecycle eligibility is a
+*separate* gate applied identically to every row regardless of source; it does not make canonical
+position evidence dependent on report status, it only withholds presentation of evidence attached
+to a match whose own recorded lifecycle (cancelled, or not yet kicked off) contradicts "this was a
+completed appearance."
+
+**ADR-0172 was read and found not directly applicable here, not assumed compatible.** ADR-0172
+establishes a closely related principle ("exclude future and cancelled fixtures from completed
+historical result claims") but its decided contract is specifically about *opponent-score*
+authority (`OpponentSportingEvidence` vs. canonical match results) — a different read model with a
+different precedence question. This PR does not extend ADR-0172's implementation, reference it as
+authority for player-appearance eligibility, or modify `buildOpponentContext()`/opponent-history
+queries; it independently reaches the same lifecycle-exclusion outcome for a different surface, by
+reusing `planning-boundary.ts`'s existing kickoff/cancellation facts instead.
+
+**No data was modified or deleted.** Every example above is a *read-time* exclusion from this one
+loader's output; the underlying `PostMatchPlayerActual`/`EventPostMatchPlayer`/
+`ActualPositionInterval`/`Match`/`EventMatch` rows are untouched and remain available to the
+existing data-integrity auditor and to direct inspection.
+
+**Tests (`src/lib/players/__tests__/get-player-match-history.test.ts`):** the two F883-04 tests
+that asserted "still surfaced" for a cancelled/future match were replaced (per this brief's own
+instruction, not kept alongside new ones) with a `describe("lifecycle eligibility (F883-05)")`
+block of 13 tests, all using an explicit, deterministic `now` (never the real clock): past/future/
+cancelled × confirmed-attendance path (League); past/future/cancelled × interval-backed path
+(League); a combined future+cancelled Event test (both paths); kickoff earlier today (included);
+the exact `startsAt === now` boundary (included — inclusive, matching `hasMatchKickedOff`/
+`isPlanningBoundaryClosed`'s own `<=`); one millisecond past `now` (excluded); the history-limit
+buffer fix (a newer cancelled interval-backed match must not displace an older valid one under a
+tight `limit`); and tenant isolation under lifecycle filtering. All pre-existing tests in this
+file (31 before this addition) continue to pass unmodified except the two replaced ones.
+
+**F883-06 (MINOR, RESOLVED) — stale documentation.** The original AU-D2 "What changed" bullet and
+the first remediation's own F883-04 write-up both described behavior the codebase no longer has
+(see the inline `> **F883-06 correction**` blockquotes added at each stale statement, above,
+rather than editing the original text in place — preserving the chronology: what each commit
+actually did and why, at the time it did it). The corrections state plainly: the match-history
+fallback requires confirmed `PRESENT` attendance (League and Event alike, as of F883-01); League
+all-time statistics (`effective-participation.ts`) retain their original, unchanged predicate; a
+mismatch between the two remains possible if and only if a `REPORTED`/`LOCKED` report already has
+inconsistent `UNKNOWN` attendance data (a scenario the existing data-integrity auditor's
+`REPORTED_REPORT_HAS_UNKNOWN_ATTENDANCE` check already identifies); this difference is documented
+and intentional, not silently reconciled.
+
+**Residual, disclosed limitations (unchanged):** League's "known minutes, unknown position" row
+remains unsupported. The `UNKNOWN`-attendance divergence between this loader and
+`effective-participation.ts`'s season totals remains intentional and documented, not a defect.
+
+**Verification:** see the "Verification" section of this same commit's PR description for the
+exact commands run and their real results (local `build` has a known, pre-existing sandbox-only
+OOM limitation unrelated to this change — see there for detail). `Visual Authority Gate`:
+`NOT_APPLICABLE` — no `src/components/touchline/**`, `src/components/matches/match-detail/**`,
+`src/app/dev/ui-lab/**`, or `src/app/touchline.css` path was touched.
+
+### PR #883 third remediation (2026-12-08) — F883-07
+
+A third independent review found the F883-05 fix's own oversampling buffer insufficient.
+
+**F883-07 (BLOCKING, RESOLVED) — premature history truncation.** F883-05's fix requested
+`Math.max(limit * 2, 40)` interval-backed candidates before applying lifecycle filtering. That
+number is a buffer, not a correctness guarantee: if **more than 40** of a player's newest
+interval-backed matches are simultaneously cancelled or future-dated, `getPlayerActualPositionHistory()`
+never returns the older, genuinely eligible match at all — it was truncated away before lifecycle
+filtering ever saw it. **The required invariant:** for every requested `limit` N, if at least N
+eligible appearances exist, return N eligible appearances — eligibility must be decided over the
+**complete** candidate set, with limiting applied only afterward, never the reverse.
+
+**Why a larger fixed number was rejected:** any finite buffer has the identical failure mode one
+candidate past its own size. The brief that raised this finding deliberately chose 41 — one more
+than the previous buffer's floor of 40 — specifically to prove the *buffer itself*, not merely its
+size, was wrong. Increasing the constant again would not have resolved the finding.
+
+**Implementation (Option B — retrieve the complete interval-backed candidate set):**
+
+- `src/lib/player-development/position-usage-history.ts`: `getPlayersActualPositionHistory()`/
+  `getPlayerActualPositionHistory()` now accept `queryLimitPerPlayer: number | "unbounded"`
+  (previously `number` only). `"unbounded"` skips the function's own final `.slice()`; every
+  existing caller keeps its existing bounded numeric default (`40`) completely unchanged — this
+  is additive, not a behavior change for any other consumer (`get-effective-position-profile.ts`,
+  `sync-effective-position.ts`, and others were re-checked; none pass `"unbounded"`, none are
+  affected). No second position-history computation engine was introduced — this is the same one
+  function, one database query, one grouping/sorting pass every caller already shared; the new
+  parameter only changes how much of that one already-computed, already-sorted result is
+  returned.
+- `src/lib/players/get-player-match-history.ts`: now calls that with `"unbounded"` and
+  restructured into three phases: (1) fetch the complete interval-backed and confirmed-attendance
+  candidate sets; (2) fetch minimal lifecycle facts (`startsAt`, `status`, and Event's `eventId`)
+  for that **complete** candidate set, build an eligibility-filtered "shell" for every candidate
+  (match identity, minutes, actual positions, started-at-kickoff — everything computable from
+  canonical evidence alone), filter out ineligible shells, sort newest-first, and **only then**
+  slice to the caller's `limit`; (3) fetch the expensive enrichment data (opponent name, goals,
+  assists, planned role) for **only the final, already-limited set of survivors** — never the
+  full candidate set.
+
+**Performance — examined honestly, not assumed zero-cost:**
+
+- The interval fetch itself: genuinely free. `getPlayersActualPositionHistory()`'s underlying
+  `ActualPositionInterval.findMany` was already unconditional at the database level for every
+  caller, before this change existed — `"unbounded"` adds no new query and no new row fetched
+  there. Its in-memory grouping and sorting were also already performed over the complete fetched
+  set before any slice (the slice was always the very last step) — so this part of the fix has no
+  measurable additional cost over what every caller of this function already paid.
+- The **real, new cost**: this loader's own lifecycle-metadata query (step 2 above) now scales
+  with the player's complete interval-backed-or-confirmed candidate history, not a bounded
+  window — two or three narrow, indexed-by-id columns (`startsAt`, `status`, and Event's
+  `eventId`) per candidate match, for both League and Event, where it previously scaled with
+  `Math.max(limit * 2, 40)`. This is real additional in-memory/row-count cost, not zero, and it is
+  the minimum necessary work: eligibility cannot be decided without it. It replaces what would
+  otherwise have been an even larger regression — the enrichment queries below scaling the same
+  way.
+- **Cost avoided by design:** the expensive queries — opponent name, `Goal`/`Assist`/`Selection`/
+  `EventGoalEvent`/`EventAssistEvent` lookups — are now scoped to the final, already-`limit`-sized
+  survivor set, exactly matching this loader's cost profile from before F883-05 existed at all.
+  Before this fix, those queries would have scaled with the full unbounded candidate set too (a
+  worse regression than the one being fixed) had `"unbounded"` been wired through naively without
+  this two-phase restructuring.
+- **One additional round trip, not an additional unbounded one:** splitting the previous single
+  combined `Match`/`EventMatch` query (lifecycle facts + opponent name together) into two
+  sequential queries (lifecycle over the full candidate set, then enrichment over the final set)
+  adds one network round trip per request, because the second query's key set is not known until
+  after the first one's results are filtered. This is a deliberate, disclosed latency trade for
+  correctness, not a new category of unbounded cost.
+- Existing consumers of the shared `position-usage-history.ts` service (`get-effective-position-
+  profile.ts`'s position-evolution computation, `sync-effective-position.ts`) are unaffected —
+  neither was changed, and neither passes `"unbounded"`.
+
+**ADR-0164 / canonical evidence preservation:** unchanged in substance from F883-05 — an
+interval-backed candidate's eligibility shell is built directly from its own `ActualPositionInterval`
+aggregation (minutes, actual positions), never from the confirmed-attendance fallback, and a
+report is still never required for it to appear.
+
+**Tests (`src/lib/players/__tests__/get-player-match-history.test.ts`, 31 → 34):**
+
+- The mandatory regression: 41 newer, cancelled, interval-backed League matches plus one older,
+  eligible, interval-backed match, `limit = 20`. Verified directly (not assumed) that this test
+  fails against the F883-05 buffer implementation (reverted the one line, re-ran, watched it fail
+  with "older match missing" — the exact predicted symptom — then restored the fix and watched it
+  pass).
+- An eligible interval-backed appearance with **no** completed-attendance record at all (no
+  `PostMatchReport`/`PostMatchPlayerActual` whatsoever) — still surfaces through canonical
+  interval evidence alone, proving ADR-0164 independence was not broken by the restructuring.
+- A mixed League-interval + Event-confirmed-only + cancelled-Event set: the newest N eligible
+  appearances are returned correctly under both a generous and a tight `limit`, the cancelled
+  match never consumes a slot, and ordering stays newest-first.
+- All 31 previously-added tests (F883-01 through F883-05/06) pass unmodified — none were
+  weakened, skipped, or deleted to make this pass.
+
+**Residual, disclosed limitations (unchanged):** League's "known minutes, unknown position" row
+remains unsupported. The `UNKNOWN`-attendance divergence between this loader and
+`effective-participation.ts`'s season totals remains intentional and documented, not a defect.
+
+**Verification:** see the "Verification" section of this same commit's PR description for the
+exact commands run and their real results. `Visual Authority Gate`: `NOT_APPLICABLE` — no
+`src/components/touchline/**`, `src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`,
+or `src/app/touchline.css` path was touched.

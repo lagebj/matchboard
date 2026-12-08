@@ -139,6 +139,37 @@ describe("buildOverviewInput", () => {
     expect(input.activeDevelopmentFocus?.href).toBe("/o/test-club/players/p1?tab=development");
   });
 
+  /**
+   * Gate G AU-D2: `matchHistory` can include a confirmed appearance with no qualifying
+   * position-interval coverage (`minutes: null`). The season total must reflect only what is
+   * actually known — the unknown match contributes nothing, but is never counted as a recorded
+   * zero.
+   */
+  it("never counts a confirmed appearance's unknown minutes as a recorded zero", () => {
+    const input = buildOverviewInput({
+      playerId: "p1",
+      orgSlug: "test-club",
+      seasonStats: { actualAppearances: 2, goals: 1, assists: 0, plannedButAbsent: 0 },
+      recentOpportunity: null,
+      profile: makeProfile(),
+      activeFocus: null,
+      latestObservation: null,
+      matchHistory: [
+        makeHistoryEntry({ minutes: 40 }),
+        makeHistoryEntry({
+          matchKey: "m2",
+          minutes: null,
+          actualPositions: [],
+          startedAtKickoff: false,
+          goals: 0,
+          plannedRole: null,
+        }),
+      ],
+    });
+    expect(input.participation.minutes).toBe(40);
+    expect(input.participation.starts).toBe(1);
+  });
+
   it("omits currentStory when no material evidence exists (ADR-0157 C5)", () => {
     const input = buildOverviewInput({
       playerId: "p1",
@@ -317,6 +348,21 @@ describe("buildMatchesInput", () => {
     expect(input.matches[1].context).toBeNull();
     expect(input.seasonSummary.minutes).toBe(80);
   });
+
+  it("preserves a confirmed appearance's unknown minutes as null, never zero", () => {
+    const input = buildMatchesInput({
+      orgSlug: "test-club",
+      seasonStats: { actualAppearances: 2, goals: 1, assists: 1, plannedButAbsent: 0 },
+      matchHistory: [
+        makeHistoryEntry(),
+        makeHistoryEntry({ matchKey: "m2", minutes: null, actualPositions: [], startedAtKickoff: false }),
+      ],
+    });
+    expect(input.matches[1].minutes).toBeNull();
+    expect(input.matches[1].actualPositions).toEqual([]);
+    // The season total reflects only the one match with known minutes.
+    expect(input.seasonSummary.minutes).toBe(40);
+  });
 });
 
 describe("buildDevelopmentInput", () => {
@@ -387,6 +433,102 @@ describe("buildEvidenceStories", () => {
     const positionStory = stories.find((s) => s.id === "position-concentration")!;
     expect(positionStory.confidence).toBeNull();
     expect(positionStory.title).toBe("No position evidence recorded yet");
+  });
+
+  /**
+   * Gate G AU-D2: a confirmed appearance with no qualifying position-interval coverage
+   * (`actualPositions: []`) must not inflate "matches with recorded position data" — that would
+   * be a misleading coverage label (`04_PLAYER_DETAIL_CONTRACT.md` / Gate G brief §9).
+   */
+  it("does not count a confirmed appearance with no position evidence toward the Position story's sample", () => {
+    const stories = buildEvidenceStories({
+      playerId: "p1",
+      orgSlug: "test-club",
+      seasonStats: { actualAppearances: 2, goals: 0, assists: 0, plannedButAbsent: 0 },
+      recentOpportunity: null,
+      profile: makeProfile(),
+      matchHistory: [
+        makeHistoryEntry(),
+        makeHistoryEntry({
+          matchKey: "m2",
+          minutes: null,
+          actualPositions: [],
+          startedAtKickoff: false,
+          goals: 0,
+          plannedRole: null,
+        }),
+      ],
+      developmentContext: null,
+    });
+    const positionStory = stories.find((s) => s.id === "position-concentration")!;
+    expect(positionStory.sample).toBe("1 match with recorded position data");
+    expect(positionStory.confidence).toBeNull(); // 1 match < 3-match Emerging threshold
+
+    const phaseStory = stories.find((s) => s.id === "match-context-phase")!;
+    expect(phaseStory.sample).toBe("1 match with recorded position data");
+  });
+
+  /**
+   * PR #883 remediation, F883-03: minutes without position evidence (e.g. an Event appearance
+   * whose only interval has an unresolved `"unknown"` position — real playing-time evidence, not
+   * position evidence) must never contribute to the Position story's minutes figure, even though
+   * they legitimately contribute to general recorded playing time elsewhere (Overview/Matches).
+   */
+  it("excludes minutes without position evidence from the Position story's minutes figure", () => {
+    const stories = buildEvidenceStories({
+      playerId: "p1",
+      orgSlug: "test-club",
+      seasonStats: { actualAppearances: 2, goals: 0, assists: 0, plannedButAbsent: 0 },
+      recentOpportunity: null,
+      profile: makeProfile(),
+      matchHistory: [
+        // Known position AND known minutes -- contributes.
+        makeHistoryEntry({ matchKey: "m1", minutes: 40, actualPositions: ["CM"] }),
+        // Known minutes, no position evidence (e.g. an "unknown"-position Event interval) --
+        // must NOT contribute to the position-backed minutes figure.
+        makeHistoryEntry({
+          matchKey: "m2",
+          source: "EVENT_MATCH",
+          minutes: 23,
+          actualPositions: [],
+          startedAtKickoff: false,
+          goals: 0,
+          plannedRole: null,
+        }),
+      ],
+      developmentContext: null,
+    });
+    const positionStory = stories.find((s) => s.id === "position-concentration")!;
+    // Only the 40 position-backed minutes count -- the 23 position-free minutes are excluded.
+    expect(positionStory.interpretation).toBe(
+      "Recorded support reflects declared positions and 40 minutes of position-backed playing time.",
+    );
+  });
+
+  it("renders the Position story's no-minutes interpretation when every match lacks position evidence, even with known minutes", () => {
+    const stories = buildEvidenceStories({
+      playerId: "p1",
+      orgSlug: "test-club",
+      seasonStats: { actualAppearances: 1, goals: 0, assists: 0, plannedButAbsent: 0 },
+      recentOpportunity: null,
+      profile: makeProfile(),
+      matchHistory: [
+        makeHistoryEntry({
+          matchKey: "m1",
+          source: "EVENT_MATCH",
+          minutes: 23,
+          actualPositions: [],
+          startedAtKickoff: false,
+          goals: 0,
+          plannedRole: null,
+        }),
+      ],
+      developmentContext: null,
+    });
+    const positionStory = stories.find((s) => s.id === "position-concentration")!;
+    expect(positionStory.interpretation).toBe(
+      "Recorded support reflects declared positions; no position-backed minutes have been recorded yet.",
+    );
   });
 
   it("never invents a match-phase pattern story for per-player phase data", () => {
