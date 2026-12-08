@@ -557,19 +557,18 @@ review.
    against any later `FAILED` run, independent of whether that `SUCCEEDED` run produced an
    observation. A failed attempt that occurs *after* an empty successful replacement is still
    correctly reported as unresolved (both directions covered by dedicated regression tests).
-2. **Historical query truncation could drop an active observation.** Described above. Fixed:
-   every currently active observation for the player is now fetched unconditionally (no `take`),
-   and merged by observation `id` with a separately bounded historical window (`take: limit + 1`,
-   used to detect whether the bound was actually reached). The function's return type changed from
-   a bare array to `{ groups, historyTruncated }` — `historyTruncated` is `true` only when the
-   bounded historical query reached its limit, and is a conservative, player-wide signal ("older
-   superseded history beyond this window may not be shown"), never a claim about whether an active
-   observation was affected (active observations are never subject to it). Both the active and
-   historical queries now order by `[{ createdAt: "desc" }, { id: "desc" }]`, and the in-memory
-   per-group sort breaks `createdAt` ties the same way, so ordering is deterministic even when two
-   revisions share an identical timestamp. The presentation (`EvidenceLineageHistory`) now renders
-   an explicit disclosure line when `historyTruncated` is `true`, so the UI never implies a
-   complete historical record when it isn't one.
+2. **Historical query truncation could drop an active observation.** Described above. Fixed in
+   this round by fetching every currently active observation for the player unconditionally (no
+   `take`), merged by observation `id` with a separately bounded historical window (`take: limit
+   + 1`, used to detect whether the bound was actually reached). The function's return type
+   changed from a bare array to `{ groups, historyTruncated }`. **This round's `historyTruncated`
+   definition was itself still wrong** — it was derived from the *combined* active+superseded
+   historical query reaching `limit`, so a player with more active observations than `limit` and
+   zero superseded ones was incorrectly reported as truncated. See "Second remediation round"
+   below for the actual correction. Both the active and historical queries order by
+   `[{ createdAt: "desc" }, { id: "desc" }]`, and the in-memory per-group sort breaks `createdAt`
+   ties the same way, so ordering is deterministic even when two revisions share an identical
+   timestamp — this part of the fix held up under the second round unchanged.
 3. **Source identification was category-only.** Added `sourceContext` to
    `QualitativeEvidenceLineageGroup` — reused directly from the `match`/`eventMatch` relations
    already present on `QualitativeEvidenceObservation` (no new query, no schema change, no N+1:
@@ -585,6 +584,45 @@ review.
    group was encountered first; this is correct in practice because every observation sharing a
    `(sourceType, sourceId)` lineage originates from the same underlying debrief/source, which is
    tied to exactly one match for its whole lifetime.
+
+**Second remediation round (pre-merge, same PR, HEAD `0d6390fa4` → current):** the first round's
+truncation fix preserved all active evidence, but `historyTruncated` itself was still wrong — it
+was set whenever the *combined* active+superseded query reached `limit`, even when every one of
+those observations was active and zero were superseded. A player with 101 active observations and
+no superseded ones (`limit: 100`) would see every observation correctly, but the UI would still
+claim older superseded history was omitted, which was never true.
+
+Fixed by replacing the single mixed "historical" query with two queries whose predicates are
+mutually exclusive by construction:
+- **Active** — `ACTIVE_RUN_FILTER` (`status: "SUCCEEDED", supersededAt: null`), no `take`. Exactly
+  as before: never bounded by `limit`.
+- **Superseded** — the logical complement of `ACTIVE_RUN_FILTER` among observations that can
+  exist at all. Every `QualitativeEvidenceObservation` is created by a `SUCCEEDED` run and no
+  write path ever changes a run's `status` away from `SUCCEEDED` afterwards (confirmed by
+  inspection of `recordDeterministicExtraction()`/the extraction runner), so that complement
+  reduces exactly to `status: "SUCCEEDED", supersededAt: { not: null }`. Bounded by `take: limit +
+  1`, same technique as before, to detect the cutoff.
+
+`historyTruncated` is now computed *exclusively* from the superseded query's own result size —
+it is `true` if and only if superseded observations were actually omitted, never merely because
+the player has many active observations. The three scenarios from the remediation brief's table
+(101 active / 0 superseded; 101 active / 1 superseded; 101 active / 101 superseded, all at
+`limit: 100`) are covered by a dedicated regression test and all resolve correctly: the first two
+report `historyTruncated: false` with every observation present, and the third reports `true`
+with all 101 active observations present but superseded evidence bounded to exactly 100.
+
+**Extraction-run query scaling (second remediation round):** the unresolved-failure check
+previously fetched *every* `SUCCEEDED`/`FAILED` run for each discovered source — bounded in query
+count (one batched query, no N+1), but unbounded in row count as a source accumulates
+resubmissions over time. Replaced with two `distinct: ["sourceType", "sourceId"]` queries ordered
+by `createdAt: "desc"` — one for `SUCCEEDED` runs, one for `FAILED` runs — which Prisma pushes
+down to PostgreSQL as `DISTINCT ON`, returning at most one row per discovered source per query
+regardless of how many times that source has ever been resubmitted. This is correct, not just
+smaller: if the single most recent failed run for a source predates that source's single most
+recent successful run, every *other* (necessarily older) failed run does too, so there is no
+case the full history could resolve differently. Both directions (a failure resolved by a later
+empty success; a failure occurring after an empty success) remain covered by existing regression
+tests and continue to pass unchanged.
 
 **D09-AMBIGUOUS — adopted only as far as persisted facts support it.**
 `QualitativeEvidenceExtractionRun` has no player field at all; only a *successful* run ever
@@ -632,7 +670,7 @@ existing active-only reader (unmodified); `recordDeterministicExtraction()` (unm
 change, no new Server Action.
 
 **Tests:**
-`src/lib/evidence/__tests__/qualitative-evidence-lineage.test.ts` — 19 real-DB integration tests
+`src/lib/evidence/__tests__/qualitative-evidence-lineage.test.ts` — 20 real-DB integration tests
 against `getQualitativeEvidenceLineageForPlayer()`. The original 11 (a single active observation;
 multiple successive revisions with only the latest active; an explicit revision superseded by a
 tentative one; a successful empty replacement that preserves the superseded observation without
@@ -641,16 +679,22 @@ observation stays active; an unchanged-fingerprint resubmission producing no dup
 independent, correctly-ordered groups per distinct source; tenant isolation under a different
 organisation; no leakage of an unrelated player's source history; PAIR-scope observations
 surfacing in both the primary's and secondary's own lineage; an empty-lineage player returning
-`[]`) plus 8 added by the remediation round: a failed attempt resolved by a later successful
+`[]`) plus 9 added across both remediation rounds: a failed attempt resolved by a later successful
 *empty* replacement is correctly no longer reported as unresolved (the exact Jan 1 / Jan 2 / Jan 3
-scenario from the remediation brief); a failed attempt occurring *after* an empty successful
-replacement is still reported as unresolved; an old active observation survives a deliberately
-tiny historical-window bound crowded out by newer unrelated sources, with `historyTruncated` true;
-no duplicate entry when an active observation also falls inside the bounded historical window;
+scenario from the first remediation round); a failed attempt occurring *after* an empty successful
+replacement is still reported as unresolved; an old active observation survives even when newer
+unrelated *active* sources are numerous, with `historyTruncated: false` since none of that noise
+is superseded (first round's own bug, caught and corrected in the second round — see below); no
+duplicate entry when an active observation also falls inside the bounded historical window;
 deterministic, reproducible ordering when two revisions share an identical timestamp;
-`historyTruncated` is `false` when the bound was not reached; an Event-match-linked observation's
-`sourceContext` carries `EVENT_MATCH` plus the parent `eventId`; and `sourceContext` is `null`
-(never fabricated) for a source with no match relation.
+`historyTruncated` is `false` when the superseded bound was not reached; an Event-match-linked
+observation's `sourceContext` carries `EVENT_MATCH` plus the parent `eventId`; `sourceContext` is
+`null` (never fabricated) for a source with no match relation; and the second round's own
+dedicated regression, reproducing the remediation brief's exact table in one test — 101 active /
+0 superseded, then 101 active / 1 superseded, then 101 active / 101 superseded, all at `limit:
+100` — asserting at each step that every active observation is present and `historyTruncated`
+reflects only the superseded count (`false`, `false`, then `true` with superseded evidence bounded
+to exactly 100).
 `src/components/touchline/evidence/__tests__/evidence-lineage-history.test.tsx` — 9 component
 tests against the real component (not a fixture-only harness): the original 4 (empty state;
 active vs. superseded labelling and styling with no Edit/Retract controls present; the generic

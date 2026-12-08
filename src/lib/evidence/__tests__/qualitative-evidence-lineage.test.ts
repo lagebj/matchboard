@@ -10,7 +10,11 @@ import {
   createTestEvent,
   createTestEventSquad,
 } from "@/test/support/factories";
-import { recordDeterministicExtraction, getQualitativeEvidenceLineageForPlayer } from "../qualitative-evidence-service";
+import {
+  recordDeterministicExtraction,
+  getQualitativeEvidenceLineageForPlayer,
+  type QualitativeEvidenceLineageGroup,
+} from "../qualitative-evidence-service";
 
 /**
  * AU-D5 (Gate G) — the historical lineage reader (`GATE-D-W1-D09-LINEAGE` / `-AMBIGUOUS`
@@ -119,6 +123,19 @@ async function createRawActiveObservation(params: {
     },
   });
   return { run, observation };
+}
+
+/** Same as `createRawActiveObservation`, but the run is immediately marked superseded — a
+ * directly-constructed SUPERSEDED observation, for exercising the historical (non-active) side of
+ * `getQualitativeEvidenceLineageForPlayer()`'s query bounding without needing a full realistic
+ * active-replacement lifecycle (already covered by the retraction/revision tests above). */
+async function createRawSupersededObservation(params: Parameters<typeof createRawActiveObservation>[0]) {
+  const result = await createRawActiveObservation(params);
+  await testDb.qualitativeEvidenceExtractionRun.update({
+    where: { id: result.run.id },
+    data: { supersededAt: new Date(params.createdAt.getTime() + 1) },
+  });
+  return result;
 }
 
 describe("getQualitativeEvidenceLineageForPlayer", () => {
@@ -481,9 +498,9 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
     expect(group.latestUnresolvedFailedAttemptAt?.getTime()).toBe(new Date("2026-01-03T00:00:00Z").getTime());
   });
 
-  // PR #884 remediation 2: a fixed `take(limit)` over ALL observations can push an old but still
-  // active observation out of the window. Every active observation must survive regardless.
-  it("an old active observation survives even when newer unrelated sources exceed the historical window bound", async () => {
+  // PR #884 remediation 2 (first round): active and superseded evidence must be queried
+  // separately so a `limit`-bounded window can never drop an old but still-active observation.
+  it("an old active observation survives even when newer unrelated sources are numerous, with no superseded evidence at all", async () => {
     const grp = await createTestGroup(testDb, fixture.organisationId);
     const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
     const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9103 });
@@ -498,9 +515,9 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
       createdAt: new Date("2020-01-01T00:00:00Z"),
     });
 
-    // Several newer, unrelated, active observations from distinct sources -- more of them than
-    // the tiny bound below, which is exactly the condition that drops the old active entry under
-    // a naive `take(limit)` over all observations.
+    // Several newer, unrelated, ALSO-active observations from distinct sources -- more of them
+    // than the tiny bound below. None of this is superseded evidence, so none of it should ever
+    // count toward `historyTruncated` either (PR #884, second remediation round).
     for (let i = 0; i < 5; i++) {
       await createRawActiveObservation({
         organisationId: fixture.organisationId,
@@ -518,8 +535,83 @@ describe("getQualitativeEvidenceLineageForPlayer", () => {
     expect(oldGroup).toBeDefined();
     expect(oldGroup!.observations.map((o) => o.id)).toEqual([oldActive.id]);
     expect(oldGroup!.hasActiveObservation).toBe(true);
-    expect(historyTruncated).toBe(true);
+    // All 6 observations created above are active, 0 are superseded -- this must NOT be reported
+    // as truncated, however small `limit` is, since `limit` only bounds superseded evidence.
+    expect(historyTruncated).toBe(false);
   });
+
+  // PR #884 remediation (second round): `historyTruncated` must be derived exclusively from the
+  // SUPERSEDED side of the query, never from the total (active + superseded) count, and active
+  // evidence must never be bounded by `limit` at all -- the exact table from the remediation
+  // brief: 101 active / 0, 1, then 101 superseded, all at `limit: 100`.
+  it("limit bounds only superseded evidence; active evidence is never truncated regardless of its own count", async () => {
+    const grp = await createTestGroup(testDb, fixture.organisationId);
+    const soloTeam = await createTestTeam(testDb, fixture.organisationId, grp.id);
+    const player = await createTestPlayer(testDb, fixture.organisationId, soloTeam.id, { playerCode: 9110 });
+    const countActive = (groups: QualitativeEvidenceLineageGroup[]) =>
+      groups.reduce((n, g) => n + g.observations.filter((o) => o.isActive).length, 0);
+    const countSuperseded = (groups: QualitativeEvidenceLineageGroup[]) =>
+      groups.reduce((n, g) => n + g.observations.filter((o) => !o.isActive).length, 0);
+
+    for (let i = 0; i < 101; i++) {
+      await createRawActiveObservation({
+        organisationId: fixture.organisationId,
+        teamId: soloTeam.id,
+        playerId: player.id,
+        sourceType: "QUICK_OBSERVATION",
+        sourceId: `lineage-bulk-active-${i}`,
+        statement: `Active ${i}.`,
+        createdAt: new Date(Date.UTC(2026, 10, 1 + i)),
+      });
+    }
+
+    // 101 active, 0 superseded, limit 100: every active observation is returned; not truncated.
+    {
+      const { groups, historyTruncated } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId, 100);
+      expect(countActive(groups)).toBe(101);
+      expect(countSuperseded(groups)).toBe(0);
+      expect(historyTruncated).toBe(false);
+    }
+
+    await createRawSupersededObservation({
+      organisationId: fixture.organisationId,
+      teamId: soloTeam.id,
+      playerId: player.id,
+      sourceType: "QUICK_OBSERVATION",
+      sourceId: "lineage-bulk-superseded-single",
+      statement: "A single superseded note.",
+      createdAt: new Date(Date.UTC(2026, 11, 1)),
+    });
+
+    // 101 active, 1 superseded, limit 100: all 102 observations returned; still not truncated.
+    {
+      const { groups, historyTruncated } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId, 100);
+      expect(countActive(groups)).toBe(101);
+      expect(countSuperseded(groups)).toBe(1);
+      expect(historyTruncated).toBe(false);
+    }
+
+    for (let i = 0; i < 100; i++) {
+      await createRawSupersededObservation({
+        organisationId: fixture.organisationId,
+        teamId: soloTeam.id,
+        playerId: player.id,
+        sourceType: "QUICK_OBSERVATION",
+        sourceId: `lineage-bulk-superseded-${i}`,
+        statement: `Superseded ${i}.`,
+        createdAt: new Date(Date.UTC(2026, 11, 2 + i)),
+      });
+    }
+
+    // 101 active, 101 superseded (now), limit 100: every active observation is still complete
+    // (101), but superseded evidence is bounded to exactly `limit` (100) and truncated is true.
+    {
+      const { groups, historyTruncated } = await getQualitativeEvidenceLineageForPlayer(player.id, fixture.organisationId, 100);
+      expect(countActive(groups)).toBe(101);
+      expect(countSuperseded(groups)).toBe(100);
+      expect(historyTruncated).toBe(true);
+    }
+  }, 30000);
 
   it("does not duplicate an active observation that also falls inside the bounded historical window", async () => {
     const grp = await createTestGroup(testDb, fixture.organisationId);
