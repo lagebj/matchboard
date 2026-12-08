@@ -324,6 +324,16 @@ not assumed) and only applies its `queryLimit` as an in-memory slice afterward, 
 of an already-unbounded result set is free. This is a bounded multiplier, not an unlimited fetch.
 The confirmed-attendance fallback queries were already unbounded (no `take`/limit at all), so they
 needed no equivalent change.
+> **F883-07 correction (2026-12-08):** this fixed buffer (`Math.max(limit * 2, 40)`) is itself
+> the defect a third review identified — preserved above unedited as the record of what this
+> commit actually implemented and believed sufficient at the time. **It is not sufficient**: no
+> finite buffer can guarantee "the `limit` newest eligible appearances" against an arbitrary
+> number of ineligible candidates newer than the oldest eligible one (a player with 41+ cancelled
+> matches more recent than their last valid one would lose it). See "PR #883 third remediation"
+> below for the real fix and a regression test using exactly 41 — one more than this buffer's own
+> floor of 40 — that fails against this implementation and passes against the corrected one
+> (verified directly: reverted to this exact line, re-ran that one test, watched it fail with the
+> expected "older match missing" symptom, then restored the fix and watched it pass).
 
 **ADR-0164 interaction:** canonical actual-position evidence remains independent of report
 completion — an interval-backed row is still never required to have a completed report, matching
@@ -380,3 +390,105 @@ exact commands run and their real results (local `build` has a known, pre-existi
 OOM limitation unrelated to this change — see there for detail). `Visual Authority Gate`:
 `NOT_APPLICABLE` — no `src/components/touchline/**`, `src/components/matches/match-detail/**`,
 `src/app/dev/ui-lab/**`, or `src/app/touchline.css` path was touched.
+
+### PR #883 third remediation (2026-12-08) — F883-07
+
+A third independent review found the F883-05 fix's own oversampling buffer insufficient.
+
+**F883-07 (BLOCKING, RESOLVED) — premature history truncation.** F883-05's fix requested
+`Math.max(limit * 2, 40)` interval-backed candidates before applying lifecycle filtering. That
+number is a buffer, not a correctness guarantee: if **more than 40** of a player's newest
+interval-backed matches are simultaneously cancelled or future-dated, `getPlayerActualPositionHistory()`
+never returns the older, genuinely eligible match at all — it was truncated away before lifecycle
+filtering ever saw it. **The required invariant:** for every requested `limit` N, if at least N
+eligible appearances exist, return N eligible appearances — eligibility must be decided over the
+**complete** candidate set, with limiting applied only afterward, never the reverse.
+
+**Why a larger fixed number was rejected:** any finite buffer has the identical failure mode one
+candidate past its own size. The brief that raised this finding deliberately chose 41 — one more
+than the previous buffer's floor of 40 — specifically to prove the *buffer itself*, not merely its
+size, was wrong. Increasing the constant again would not have resolved the finding.
+
+**Implementation (Option B — retrieve the complete interval-backed candidate set):**
+
+- `src/lib/player-development/position-usage-history.ts`: `getPlayersActualPositionHistory()`/
+  `getPlayerActualPositionHistory()` now accept `queryLimitPerPlayer: number | "unbounded"`
+  (previously `number` only). `"unbounded"` skips the function's own final `.slice()`; every
+  existing caller keeps its existing bounded numeric default (`40`) completely unchanged — this
+  is additive, not a behavior change for any other consumer (`get-effective-position-profile.ts`,
+  `sync-effective-position.ts`, and others were re-checked; none pass `"unbounded"`, none are
+  affected). No second position-history computation engine was introduced — this is the same one
+  function, one database query, one grouping/sorting pass every caller already shared; the new
+  parameter only changes how much of that one already-computed, already-sorted result is
+  returned.
+- `src/lib/players/get-player-match-history.ts`: now calls that with `"unbounded"` and
+  restructured into three phases: (1) fetch the complete interval-backed and confirmed-attendance
+  candidate sets; (2) fetch minimal lifecycle facts (`startsAt`, `status`, and Event's `eventId`)
+  for that **complete** candidate set, build an eligibility-filtered "shell" for every candidate
+  (match identity, minutes, actual positions, started-at-kickoff — everything computable from
+  canonical evidence alone), filter out ineligible shells, sort newest-first, and **only then**
+  slice to the caller's `limit`; (3) fetch the expensive enrichment data (opponent name, goals,
+  assists, planned role) for **only the final, already-limited set of survivors** — never the
+  full candidate set.
+
+**Performance — examined honestly, not assumed zero-cost:**
+
+- The interval fetch itself: genuinely free. `getPlayersActualPositionHistory()`'s underlying
+  `ActualPositionInterval.findMany` was already unconditional at the database level for every
+  caller, before this change existed — `"unbounded"` adds no new query and no new row fetched
+  there. Its in-memory grouping and sorting were also already performed over the complete fetched
+  set before any slice (the slice was always the very last step) — so this part of the fix has no
+  measurable additional cost over what every caller of this function already paid.
+- The **real, new cost**: this loader's own lifecycle-metadata query (step 2 above) now scales
+  with the player's complete interval-backed-or-confirmed candidate history, not a bounded
+  window — two or three narrow, indexed-by-id columns (`startsAt`, `status`, and Event's
+  `eventId`) per candidate match, for both League and Event, where it previously scaled with
+  `Math.max(limit * 2, 40)`. This is real additional in-memory/row-count cost, not zero, and it is
+  the minimum necessary work: eligibility cannot be decided without it. It replaces what would
+  otherwise have been an even larger regression — the enrichment queries below scaling the same
+  way.
+- **Cost avoided by design:** the expensive queries — opponent name, `Goal`/`Assist`/`Selection`/
+  `EventGoalEvent`/`EventAssistEvent` lookups — are now scoped to the final, already-`limit`-sized
+  survivor set, exactly matching this loader's cost profile from before F883-05 existed at all.
+  Before this fix, those queries would have scaled with the full unbounded candidate set too (a
+  worse regression than the one being fixed) had `"unbounded"` been wired through naively without
+  this two-phase restructuring.
+- **One additional round trip, not an additional unbounded one:** splitting the previous single
+  combined `Match`/`EventMatch` query (lifecycle facts + opponent name together) into two
+  sequential queries (lifecycle over the full candidate set, then enrichment over the final set)
+  adds one network round trip per request, because the second query's key set is not known until
+  after the first one's results are filtered. This is a deliberate, disclosed latency trade for
+  correctness, not a new category of unbounded cost.
+- Existing consumers of the shared `position-usage-history.ts` service (`get-effective-position-
+  profile.ts`'s position-evolution computation, `sync-effective-position.ts`) are unaffected —
+  neither was changed, and neither passes `"unbounded"`.
+
+**ADR-0164 / canonical evidence preservation:** unchanged in substance from F883-05 — an
+interval-backed candidate's eligibility shell is built directly from its own `ActualPositionInterval`
+aggregation (minutes, actual positions), never from the confirmed-attendance fallback, and a
+report is still never required for it to appear.
+
+**Tests (`src/lib/players/__tests__/get-player-match-history.test.ts`, 31 → 34):**
+
+- The mandatory regression: 41 newer, cancelled, interval-backed League matches plus one older,
+  eligible, interval-backed match, `limit = 20`. Verified directly (not assumed) that this test
+  fails against the F883-05 buffer implementation (reverted the one line, re-ran, watched it fail
+  with "older match missing" — the exact predicted symptom — then restored the fix and watched it
+  pass).
+- An eligible interval-backed appearance with **no** completed-attendance record at all (no
+  `PostMatchReport`/`PostMatchPlayerActual` whatsoever) — still surfaces through canonical
+  interval evidence alone, proving ADR-0164 independence was not broken by the restructuring.
+- A mixed League-interval + Event-confirmed-only + cancelled-Event set: the newest N eligible
+  appearances are returned correctly under both a generous and a tight `limit`, the cancelled
+  match never consumes a slot, and ordering stays newest-first.
+- All 31 previously-added tests (F883-01 through F883-05/06) pass unmodified — none were
+  weakened, skipped, or deleted to make this pass.
+
+**Residual, disclosed limitations (unchanged):** League's "known minutes, unknown position" row
+remains unsupported. The `UNKNOWN`-attendance divergence between this loader and
+`effective-participation.ts`'s season totals remains intentional and documented, not a defect.
+
+**Verification:** see the "Verification" section of this same commit's PR description for the
+exact commands run and their real results. `Visual Authority Gate`: `NOT_APPLICABLE` — no
+`src/components/touchline/**`, `src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`,
+or `src/app/touchline.css` path was touched.

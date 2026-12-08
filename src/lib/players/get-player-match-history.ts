@@ -45,6 +45,20 @@ export type PlayerMatchHistoryEntry = {
   eventId: string | null;
 };
 
+/**
+ * The lifecycle-independent, enrichment-independent part of a row — everything this loader can
+ * compute from the candidate's own canonical evidence (interval minutes/positions, or the
+ * confirmed-attendance fallback's known minutes) plus the one cheap lifecycle fact (`playedAt` +
+ * match `status`) needed to decide eligibility (PR #883, F883-05/F883-07). Deliberately excludes
+ * `opponentOrEventName`/`goals`/`assists`/`plannedRole` — those require the enrichment queries
+ * further down, which must stay scoped to the final, already-limited result (see F883-07 in
+ * `GATE_G_STATUS.md` for why).
+ */
+type CandidateShell = Pick<
+  PlayerMatchHistoryEntry,
+  "matchKey" | "source" | "playedAt" | "minutes" | "actualPositions" | "startedAtKickoff" | "eventId"
+>;
+
 export async function getPlayerMatchHistory(
   playerId: string,
   orgFilter: OrgFilterMode,
@@ -53,17 +67,21 @@ export async function getPlayerMatchHistory(
 ): Promise<PlayerMatchHistoryEntry[]> {
   if (orgFilter.type !== "org") return [];
 
-  // PR #883 remediation (F883-05): lifecycle eligibility (below) is applied AFTER this fetch,
-  // which can drop entries -- a cancelled or not-yet-kicked-off match consumed a slot here that
-  // an older, genuinely eligible match would otherwise have taken. `getPlayerActualPositionHistory()`'s
-  // own underlying query (`getPlayersActualPositionHistory()`) already fetches every interval for
-  // the player unconditionally at the DB level and only applies its `queryLimit` as a JS slice
-  // afterward (confirmed by reading `position-usage-history.ts` directly) -- so requesting a
-  // larger slice here has no additional DB query cost, only a larger in-memory sort/slice over
-  // data already fetched. A bounded multiplier (not an unlimited fetch) gives enough headroom for
-  // the realistic case (a handful of inconsistent cancelled/future rows among otherwise-recent
-  // matches) without ever fetching more rows from the database.
-  const usage = await getPlayerActualPositionHistory(playerId, orgFilter, Math.max(limit * 2, 40));
+  // PR #883 remediation (F883-07, superseding F883-05's fixed oversampling buffer): this
+  // loader's own invariant is "the `limit` newest ELIGIBLE appearances", not "the `limit` newest
+  // CANDIDATES that happened to survive lifecycle filtering". No finite buffer can guarantee that
+  // invariant against an arbitrary number of lifecycle-ineligible candidates newer than the
+  // oldest genuinely eligible one — so this now requests the player's COMPLETE interval-backed
+  // candidate set via the `"unbounded"` sentinel, never an artificial intermediate cap.
+  // `getPlayersActualPositionHistory()`'s own underlying query was already unconditional at the
+  // database level for every caller (re-confirmed by reading `position-usage-history.ts` again
+  // for this fix) — `"unbounded"` adds no new database query and no new row fetched from
+  // `ActualPositionInterval` itself; it only skips that function's own final in-memory slice.
+  // What DOES change, honestly: this loader's own candidate set can now be as large as the
+  // player's entire interval-backed match history, not a bounded window — see the lifecycle
+  // query below for how the rest of this function avoids inheriting that same unbounded cost for
+  // its own (more expensive) enrichment queries.
+  const usage = await getPlayerActualPositionHistory(playerId, orgFilter, "unbounded");
 
   const intervalLeagueKeys = usage.filter((u) => u.source === "LEAGUE_MATCH").map((u) => u.matchKey);
   const intervalEventKeys = usage.filter((u) => u.source === "EVENT_MATCH").map((u) => u.matchKey);
@@ -72,7 +90,8 @@ export async function getPlayerMatchHistory(
   // reached REPORTED/LOCKED with this player recorded as attending — with zero qualifying
   // `ActualPositionInterval` rows (e.g. Live Reporting was never used and no lineup/rotation data
   // exists to derive intervals from). `getPlayerActualPositionHistory()` alone can never surface
-  // such a match at all.
+  // such a match at all. This query was already unbounded (no `take`/limit) before F883-07 and is
+  // unchanged here.
   //
   // PR #883 remediation (F883-01): League's filter is deliberately stricter than
   // `effective-participation.ts`'s `attendanceStatus: { not: "NO_SHOW" }` (which also admits
@@ -135,62 +154,36 @@ export async function getPlayerMatchHistory(
 
   if (usage.length === 0 && leagueConfirmedOnlyKeys.length === 0 && eventConfirmedOnlyKeys.length === 0) return [];
 
-  const leagueKeys = [...new Set([...intervalLeagueKeys, ...leagueConfirmedOnlyKeys])];
-  const eventKeys = [...new Set([...intervalEventKeys, ...eventConfirmedOnlyKeys])];
+  // PR #883 remediation (F883-07): the FULL candidate set — every match that could possibly
+  // appear, before lifecycle filtering or limiting. Used ONLY for the lifecycle-metadata query
+  // immediately below (status + the `playedAt` confirmed-only rows still need). This query's own
+  // result size scales with the player's full interval-backed-or-confirmed candidate history, not
+  // with `limit` — a real, honest cost increase (two narrow, indexed-by-id columns, plus
+  // Event's `eventId` for the href, per candidate match) that this loader did not have before
+  // F883-07. It is still the minimum necessary work: eligibility cannot be decided without it.
+  const candidateLeagueKeys = [...new Set([...intervalLeagueKeys, ...leagueConfirmedOnlyKeys])];
+  const candidateEventKeys = [...new Set([...intervalEventKeys, ...eventConfirmedOnlyKeys])];
 
-  const [leagueMatches, eventMatches, leagueGoals, leagueAssists, leagueSelections, eventGoals, eventAssists] =
-    await Promise.all([
-      leagueKeys.length > 0
-        ? db.match.findMany({
-            where: { id: { in: leagueKeys }, organisationId: orgFilter.organisationId },
-            select: { id: true, opponent: true, startsAt: true, status: true },
-          })
-        : Promise.resolve([]),
-      eventKeys.length > 0
-        ? db.eventMatch.findMany({
-            where: { id: { in: eventKeys }, organisationId: orgFilter.organisationId },
-            select: { id: true, opponentName: true, eventId: true, startsAt: true, status: true },
-          })
-        : Promise.resolve([]),
-      leagueKeys.length > 0
-        ? db.goal.findMany({
-            where: { playerId, report: { matchId: { in: leagueKeys }, status: { in: ["REPORTED", "LOCKED"] } } },
-            select: { id: true, report: { select: { matchId: true } } },
-          })
-        : Promise.resolve([]),
-      leagueKeys.length > 0
-        ? db.assist.findMany({
-            where: { playerId, report: { matchId: { in: leagueKeys }, status: { in: ["REPORTED", "LOCKED"] } } },
-            select: { id: true, report: { select: { matchId: true } } },
-          })
-        : Promise.resolve([]),
-      leagueKeys.length > 0
-        ? db.selection.findMany({
-            where: { playerId, matchId: { in: leagueKeys }, organisationId: orgFilter.organisationId },
-            select: { matchId: true, role: true },
-          })
-        : Promise.resolve([]),
-      eventKeys.length > 0
-        ? db.eventGoalEvent.findMany({
-            where: { playerId, report: { eventMatchId: { in: eventKeys }, status: { in: ["REPORTED", "LOCKED"] } } },
-            select: { id: true, report: { select: { eventMatchId: true } } },
-          })
-        : Promise.resolve([]),
-      eventKeys.length > 0
-        ? db.eventAssistEvent.findMany({
-            where: { playerId, report: { eventMatchId: { in: eventKeys }, status: { in: ["REPORTED", "LOCKED"] } } },
-            select: { id: true, report: { select: { eventMatchId: true } } },
-          })
-        : Promise.resolve([]),
-    ]);
+  const [leagueLifecycle, eventLifecycle] = await Promise.all([
+    candidateLeagueKeys.length > 0
+      ? db.match.findMany({
+          where: { id: { in: candidateLeagueKeys }, organisationId: orgFilter.organisationId },
+          select: { id: true, startsAt: true, status: true },
+        })
+      : Promise.resolve([]),
+    candidateEventKeys.length > 0
+      ? db.eventMatch.findMany({
+          where: { id: { in: candidateEventKeys }, organisationId: orgFilter.organisationId },
+          select: { id: true, startsAt: true, status: true, eventId: true },
+        })
+      : Promise.resolve([]),
+  ]);
 
-  const leagueOpponentById = new Map(leagueMatches.map((m) => [m.id, m.opponent]));
-  const eventOpponentById = new Map(eventMatches.map((m) => [m.id, m.opponentName]));
-  const eventEventIdById = new Map(eventMatches.map((m) => [m.id, m.eventId]));
-  const leagueStartsAtById = new Map(leagueMatches.map((m) => [m.id, m.startsAt]));
-  const eventStartsAtById = new Map(eventMatches.map((m) => [m.id, m.startsAt]));
-  const leagueStatusById = new Map(leagueMatches.map((m) => [m.id, m.status]));
-  const eventStatusById = new Map(eventMatches.map((m) => [m.id, m.status]));
+  const leagueStartsAtById = new Map(leagueLifecycle.map((m) => [m.id, m.startsAt]));
+  const eventStartsAtById = new Map(eventLifecycle.map((m) => [m.id, m.startsAt]));
+  const leagueStatusById = new Map(leagueLifecycle.map((m) => [m.id, m.status]));
+  const eventStatusById = new Map(eventLifecycle.map((m) => [m.id, m.status]));
+  const eventEventIdById = new Map(eventLifecycle.map((m) => [m.id, m.eventId]));
 
   // PR #883 remediation (F883-05): a cancelled match, or one that has not yet kicked off, must
   // never present as a completed player appearance — regardless of which path (interval-backed
@@ -204,6 +197,138 @@ export async function getPlayerMatchHistory(
     if (status === "CANCELLED") return false;
     return hasMatchKickedOff(startsAt ?? null, now);
   }
+
+  // PR #883 remediation (F883-07): build every candidate's full eligibility-relevant shell —
+  // canonical minutes/positions/kickoff fact for interval-backed rows, or the confirmed-attendance
+  // fallback's known minutes — filter out lifecycle-ineligible ones, sort newest-first, and ONLY
+  // THEN slice to the caller's `limit`. This is the correctness-critical step F883-07 fixes: it
+  // operates over the COMPLETE eligible set, so an arbitrary number of ineligible candidates
+  // newer than the oldest eligible one can never hide it.
+  const intervalShells: CandidateShell[] = usage.flatMap((u): CandidateShell[] => {
+    const status = u.source === "LEAGUE_MATCH" ? leagueStatusById.get(u.matchKey) : eventStatusById.get(u.matchKey);
+    // Canonical actual-position evidence is independent of report completion (ADR-0164) -- this
+    // loader never requires a completed report for an interval-backed row, matching the
+    // established history contract. It still must pass the same lifecycle eligibility check as
+    // every other row: a cancelled or not-yet-kicked-off match's intervals (inconsistent
+    // persisted data) must not present as a completed appearance either.
+    if (!isEligibleAppearance(u.playedAt, status)) return [];
+
+    const totalMinutes = Object.values(u.minutesByPosition).reduce((sum, m) => sum + m, 0);
+    const actualPositions = Object.entries(u.minutesByPosition)
+      .sort(([, a], [, b]) => b - a)
+      .map(([position]) => position);
+
+    return [
+      {
+        matchKey: u.matchKey,
+        source: u.source,
+        playedAt: u.playedAt,
+        minutes: Math.round(totalMinutes),
+        actualPositions,
+        startedAtKickoff: u.startedAtKickoff,
+        eventId: u.source === "EVENT_MATCH" ? (eventEventIdById.get(u.matchKey) ?? null) : null,
+      },
+    ];
+  });
+
+  // Confirmed appearances with no qualifying interval coverage (see above) — minutes/position
+  // evidence is genuinely absent, never backfilled from a plan or approximated from a schedule.
+  const leagueConfirmedShells: CandidateShell[] = leagueConfirmedOnlyKeys.flatMap((matchId): CandidateShell[] => {
+    const playedAt = leagueStartsAtById.get(matchId);
+    if (!playedAt) return []; // org filter excluded the match — skip defensively, never throw.
+    if (!isEligibleAppearance(playedAt, leagueStatusById.get(matchId))) return [];
+    return [
+      {
+        matchKey: matchId,
+        source: "LEAGUE_MATCH",
+        playedAt,
+        minutes: null,
+        actualPositions: [],
+        startedAtKickoff: false,
+        eventId: null,
+      },
+    ];
+  });
+
+  const eventConfirmedShells: CandidateShell[] = eventConfirmedOnlyKeys.flatMap((matchId): CandidateShell[] => {
+    const playedAt = eventStartsAtById.get(matchId);
+    if (!playedAt) return [];
+    if (!isEligibleAppearance(playedAt, eventStatusById.get(matchId))) return [];
+    return [
+      {
+        matchKey: matchId,
+        source: "EVENT_MATCH",
+        playedAt,
+        minutes: eventConfirmedMinutesByKey.get(matchId) ?? null,
+        actualPositions: [],
+        startedAtKickoff: false,
+        eventId: eventEventIdById.get(matchId) ?? null,
+      },
+    ];
+  });
+
+  const finalShells = [...intervalShells, ...leagueConfirmedShells, ...eventConfirmedShells]
+    .sort((a, b) => b.playedAt.getTime() - a.playedAt.getTime())
+    .slice(0, limit);
+
+  if (finalShells.length === 0) return [];
+
+  // PR #883 remediation (F883-07): enrichment (opponent name, goals, assists, planned role) is
+  // deliberately deferred until AFTER the eligibility filter + sort + limit above, scoped ONLY to
+  // `finalShells`'s own match keys — never to the full candidate set. This restores this loader's
+  // pre-F883-05 cost profile for every query below: each one's result size is bounded by `limit`,
+  // exactly as it always was, regardless of how large the player's full candidate history is.
+  const finalLeagueKeys = [...new Set(finalShells.filter((s) => s.source === "LEAGUE_MATCH").map((s) => s.matchKey))];
+  const finalEventKeys = [...new Set(finalShells.filter((s) => s.source === "EVENT_MATCH").map((s) => s.matchKey))];
+
+  const [leagueMatches, eventMatches, leagueGoals, leagueAssists, leagueSelections, eventGoals, eventAssists] =
+    await Promise.all([
+      finalLeagueKeys.length > 0
+        ? db.match.findMany({
+            where: { id: { in: finalLeagueKeys }, organisationId: orgFilter.organisationId },
+            select: { id: true, opponent: true },
+          })
+        : Promise.resolve([]),
+      finalEventKeys.length > 0
+        ? db.eventMatch.findMany({
+            where: { id: { in: finalEventKeys }, organisationId: orgFilter.organisationId },
+            select: { id: true, opponentName: true },
+          })
+        : Promise.resolve([]),
+      finalLeagueKeys.length > 0
+        ? db.goal.findMany({
+            where: { playerId, report: { matchId: { in: finalLeagueKeys }, status: { in: ["REPORTED", "LOCKED"] } } },
+            select: { id: true, report: { select: { matchId: true } } },
+          })
+        : Promise.resolve([]),
+      finalLeagueKeys.length > 0
+        ? db.assist.findMany({
+            where: { playerId, report: { matchId: { in: finalLeagueKeys }, status: { in: ["REPORTED", "LOCKED"] } } },
+            select: { id: true, report: { select: { matchId: true } } },
+          })
+        : Promise.resolve([]),
+      finalLeagueKeys.length > 0
+        ? db.selection.findMany({
+            where: { playerId, matchId: { in: finalLeagueKeys }, organisationId: orgFilter.organisationId },
+            select: { matchId: true, role: true },
+          })
+        : Promise.resolve([]),
+      finalEventKeys.length > 0
+        ? db.eventGoalEvent.findMany({
+            where: { playerId, report: { eventMatchId: { in: finalEventKeys }, status: { in: ["REPORTED", "LOCKED"] } } },
+            select: { id: true, report: { select: { eventMatchId: true } } },
+          })
+        : Promise.resolve([]),
+      finalEventKeys.length > 0
+        ? db.eventAssistEvent.findMany({
+            where: { playerId, report: { eventMatchId: { in: finalEventKeys }, status: { in: ["REPORTED", "LOCKED"] } } },
+            select: { id: true, report: { select: { eventMatchId: true } } },
+          })
+        : Promise.resolve([]),
+    ]);
+
+  const leagueOpponentById = new Map(leagueMatches.map((m) => [m.id, m.opponent]));
+  const eventOpponentById = new Map(eventMatches.map((m) => [m.id, m.opponentName]));
 
   const leagueGoalCount = new Map<string, number>();
   for (const g of leagueGoals) {
@@ -235,84 +360,18 @@ export async function getPlayerMatchHistory(
     }
   }
 
-  const intervalEntries: PlayerMatchHistoryEntry[] = usage.flatMap((u): PlayerMatchHistoryEntry[] => {
-    const status = u.source === "LEAGUE_MATCH" ? leagueStatusById.get(u.matchKey) : eventStatusById.get(u.matchKey);
-    // Canonical actual-position evidence is independent of report completion (ADR-0164) -- this
-    // loader never requires a completed report for an interval-backed row, matching the
-    // established history contract. It still must pass the same lifecycle eligibility check as
-    // every other row: a cancelled or not-yet-kicked-off match's intervals (inconsistent
-    // persisted data) must not present as a completed appearance either.
-    if (!isEligibleAppearance(u.playedAt, status)) return [];
-
-    const opponent = u.source === "LEAGUE_MATCH" ? leagueOpponentById.get(u.matchKey) : eventOpponentById.get(u.matchKey);
-    const totalMinutes = Object.values(u.minutesByPosition).reduce((sum, m) => sum + m, 0);
-    const actualPositions = Object.entries(u.minutesByPosition)
-      .sort(([, a], [, b]) => b - a)
-      .map(([position]) => position);
-
-    return [
-      {
-        matchKey: u.matchKey,
-        source: u.source,
-        playedAt: u.playedAt,
-        opponentOrEventName: opponent ?? "Unknown opponent",
-        minutes: Math.round(totalMinutes),
-        actualPositions,
-        goals: u.source === "LEAGUE_MATCH" ? (leagueGoalCount.get(u.matchKey) ?? 0) : (eventGoalCount.get(u.matchKey) ?? 0),
-        assists:
-          u.source === "LEAGUE_MATCH" ? (leagueAssistCount.get(u.matchKey) ?? 0) : (eventAssistCount.get(u.matchKey) ?? 0),
-        plannedRole: u.source === "LEAGUE_MATCH" ? (leagueRoleById.get(u.matchKey) ?? null) : null,
-        startedAtKickoff: u.startedAtKickoff,
-        eventId: u.source === "LEAGUE_MATCH" ? null : (eventEventIdById.get(u.matchKey) ?? null),
-      },
-    ];
+  return finalShells.map((shell): PlayerMatchHistoryEntry => {
+    const opponent = shell.source === "LEAGUE_MATCH" ? leagueOpponentById.get(shell.matchKey) : eventOpponentById.get(shell.matchKey);
+    return {
+      ...shell,
+      opponentOrEventName: opponent ?? "Unknown opponent",
+      goals:
+        shell.source === "LEAGUE_MATCH" ? (leagueGoalCount.get(shell.matchKey) ?? 0) : (eventGoalCount.get(shell.matchKey) ?? 0),
+      assists:
+        shell.source === "LEAGUE_MATCH"
+          ? (leagueAssistCount.get(shell.matchKey) ?? 0)
+          : (eventAssistCount.get(shell.matchKey) ?? 0),
+      plannedRole: shell.source === "LEAGUE_MATCH" ? (leagueRoleById.get(shell.matchKey) ?? null) : null,
+    };
   });
-
-  // Confirmed appearances with no qualifying interval coverage (see above) — minutes/position
-  // evidence is genuinely absent, never backfilled from a plan or approximated from a schedule.
-  const leagueConfirmedEntries: PlayerMatchHistoryEntry[] = leagueConfirmedOnlyKeys.flatMap((matchId) => {
-    const playedAt = leagueStartsAtById.get(matchId);
-    if (!playedAt) return []; // org filter excluded the match — skip defensively, never throw.
-    if (!isEligibleAppearance(playedAt, leagueStatusById.get(matchId))) return [];
-    return [
-      {
-        matchKey: matchId,
-        source: "LEAGUE_MATCH",
-        playedAt,
-        opponentOrEventName: leagueOpponentById.get(matchId) ?? "Unknown opponent",
-        minutes: null,
-        actualPositions: [],
-        goals: leagueGoalCount.get(matchId) ?? 0,
-        assists: leagueAssistCount.get(matchId) ?? 0,
-        plannedRole: leagueRoleById.get(matchId) ?? null,
-        startedAtKickoff: false,
-        eventId: null,
-      },
-    ];
-  });
-
-  const eventConfirmedEntries: PlayerMatchHistoryEntry[] = eventConfirmedOnlyKeys.flatMap((matchId) => {
-    const playedAt = eventStartsAtById.get(matchId);
-    if (!playedAt) return [];
-    if (!isEligibleAppearance(playedAt, eventStatusById.get(matchId))) return [];
-    return [
-      {
-        matchKey: matchId,
-        source: "EVENT_MATCH",
-        playedAt,
-        opponentOrEventName: eventOpponentById.get(matchId) ?? "Unknown opponent",
-        minutes: eventConfirmedMinutesByKey.get(matchId) ?? null,
-        actualPositions: [],
-        goals: eventGoalCount.get(matchId) ?? 0,
-        assists: eventAssistCount.get(matchId) ?? 0,
-        plannedRole: null,
-        startedAtKickoff: false,
-        eventId: eventEventIdById.get(matchId) ?? null,
-      },
-    ];
-  });
-
-  return [...intervalEntries, ...leagueConfirmedEntries, ...eventConfirmedEntries]
-    .sort((a, b) => b.playedAt.getTime() - a.playedAt.getTime())
-    .slice(0, limit);
 }
