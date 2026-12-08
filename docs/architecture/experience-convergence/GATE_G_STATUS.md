@@ -10,7 +10,8 @@ merges.
 | Unit | Slice | Status | PR | Notes |
 |---|---|---|---|---|
 | `AU-A2` | G1 | `MERGED` | [#882](https://github.com/lagebj/matchboard/pull/882) @ `3fcefafdf86d5c640793de6a87fb0de0cd368492` | Round Board / Today decision anatomy (A03-S1..S4). See "AU-A2" below. |
-| `AU-D2` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | (this PR) | Player Detail match coverage. Gate F's `ALREADY_CONFORMANT` classification was component-level only — the production loader had a real end-to-end gap. See "AU-D2" below. |
+| `AU-D2` | G1 | `MERGED` | [#883](https://github.com/lagebj/matchboard/pull/883) @ `8351ec16a427f8d7e61c6abeed443d989daac6d7` | Player Detail match coverage. Gate F's `ALREADY_CONFORMANT` classification was component-level only — the production loader had a real end-to-end gap. See "AU-D2" below. |
+| `AU-D5` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | (this PR) | Evidence lineage / supersession display (`GATE-D-W1-D09-LINEAGE`, `GATE-D-W1-D09-AMBIGUOUS`) in the Player Detail Evidence tab. See "AU-D5" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -79,6 +80,8 @@ ADR-0167) — no new ADR required.
 below.
 
 ## `AU-D2` — Player Detail match coverage
+
+**Status (2026-12-08 reconciliation, from AU-D5):** `MERGED` as [#883](https://github.com/lagebj/matchboard/pull/883) @ `8351ec16a427f8d7e61c6abeed443d989daac6d7`. The row above previously read `IMPLEMENTED_AWAITING_REVIEW` because it was written in that same PR, before merge — this reconciliation only updates the status to reflect the merge that has since happened (mirroring the same correction already applied to `AU-A2` above); it adds no new verification claim beyond what the PR's own record (below) already stated.
 
 **Gate F classification:** `ALREADY_CONFORMANT` (`PRODUCTION_ADOPTION_MATRIX.md`,
 `PRODUCTION_CONTRACTS.md`). **This PR's finding: that classification was component-level only and
@@ -492,3 +495,279 @@ remains unsupported. The `UNKNOWN`-attendance divergence between this loader and
 exact commands run and their real results. `Visual Authority Gate`: `NOT_APPLICABLE` — no
 `src/components/touchline/**`, `src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`,
 or `src/app/touchline.css` path was touched.
+
+## `AU-D5` — Evidence lineage / supersession display
+
+**Gate F classification:** `PRESENTATION_ADOPTION` (`PRODUCTION_CONTRACTS.md`,
+`PRODUCTION_ADOPTION_MATRIX.md`) for `GATE-D-W1-D09-LINEAGE` and `GATE-D-W1-D09-AMBIGUOUS` —
+backend (`qualitative-evidence-service.ts`, `qualitative-evidence-extraction-contract.ts`) was
+already correct and is unmodified here; the gap was a genuinely new presentation layer, not a
+domain-logic defect. Design authority for both scenarios is recorded as `OWNER_APPROVED*` in
+`docs/ui-lab/gate-d-w1-candidates/DESIGN_AUTHORITY_REGISTER.md` — the `*` means manually
+reconstructed (PR #854 @ `f38a261f`) and provisional, not independently re-verified by the live
+gate (no `sourcePr` on the candidate; `npm run visual-authority:status -- --gate D` reports it
+`UNVERIFIABLE`, not `APPROVED`). This PR treats that provisional state as sufficient to adopt
+(per the owner's decision #6 recorded in `BLOCKERS.md`, D09 may proceed independently of the
+unrelated D07/D08 authority conflict) but does not claim it as a live, re-verified approval of
+this PR's own diff — see "Visual Authority" below.
+
+**Production data path:** added one new read-only helper,
+`getQualitativeEvidenceLineageForPlayer(playerId, organisationId, limit?)`
+(`src/lib/evidence/qualitative-evidence-service.ts`). Every existing read helper in that file
+applies `ACTIVE_RUN_FILTER` (`status: "SUCCEEDED", supersededAt: null`) and is unmodified — this
+is the one new reader allowed to see superseded evidence, and it is never called from any
+active-evidence consumer. It queries `QualitativeEvidenceObservation` for the player as primary
+or secondary reference, groups results by the source's own identity
+(`organisationId + sourceType + sourceId`, never by wording or inferred player identity — per the
+AU-D5 brief's explicit instruction), and orders each group chronologically. `isActive` is derived
+from the same lifecycle facts `ACTIVE_RUN_FILTER` already encodes (`status === "SUCCEEDED" &&
+supersededAt === null`); the schema's own `SUPERSEDED` enum value is never set by any existing
+write path and is not relied on. A group's `hasActiveObservation` is `false` only when its latest
+successful run produced zero observations (the real retraction path, per
+`recordDeterministicExtraction()`'s own doc comment) — the prior observations stay visible as
+superseded, and nothing is fabricated to replace them. A group's `hasUnresolvedFailedAttempt`
+records that a later run on the exact same source failed validation, without ever naming a cause
+— the real runner (`qualitative-evidence-extraction-runner.ts`) collapses every shape and semantic
+rejection into the same `failureCode: "PROVIDER_OUTPUT_INVALID"`, so a specific cause is not a
+persisted fact this reader can honestly surface.
+
+**Query bounding — original claim, then corrected (see the remediation round below for what is
+actually true on this PR's current HEAD):** the first version of this reader ordered `createdAt:
+"desc"` before a single `take: limit` over *every* observation for the player, reasoning that
+this would only ever drop the player's oldest history. That reasoning was wrong — a `take(limit)`
+over the player's combined active+superseded observations can push an old but still-*active*
+observation out of the window entirely if enough newer, unrelated, superseded observations from
+*other* sources exist. The remediation round below replaces this with an unconditional active-set
+fetch merged with a separately bounded historical window, closing that gap. The original failed-
+run lookup (a single batched `OR` across discovered groups, no N+1) is unchanged in shape — only
+which runs it compares against changed; see below.
+
+**Remediation round (pre-merge, same PR, HEAD after a review pass):** two correctness defects and
+one presentation gap were found and fixed before this PR went to the owner for Visual Authority
+review.
+
+1. **Unresolved-failure detection was keyed off the wrong run.** The original code derived "the
+   source's latest run" from the `extractionRun` of the observations already in hand — but a
+   successful extraction that produces *zero* observations (a real retraction) has no observation
+   of its own, so that run was invisible to the check. A failed attempt that occurred *before*
+   such an empty successful replacement could therefore be reported as still-unresolved even
+   though it had, in fact, already been superseded. Fixed by querying every `SUCCEEDED`/`FAILED`
+   run for the source directly (`qualitativeEvidenceExtractionRun.findMany`, batched across all
+   discovered groups in one query — no N+1) and comparing the latest `SUCCEEDED` run's timestamp
+   against any later `FAILED` run, independent of whether that `SUCCEEDED` run produced an
+   observation. A failed attempt that occurs *after* an empty successful replacement is still
+   correctly reported as unresolved (both directions covered by dedicated regression tests).
+2. **Historical query truncation could drop an active observation.** Described above. Fixed in
+   this round by fetching every currently active observation for the player unconditionally (no
+   `take`), merged by observation `id` with a separately bounded historical window (`take: limit
+   + 1`, used to detect whether the bound was actually reached). The function's return type
+   changed from a bare array to `{ groups, historyTruncated }`. **This round's `historyTruncated`
+   definition was itself still wrong** — it was derived from the *combined* active+superseded
+   historical query reaching `limit`, so a player with more active observations than `limit` and
+   zero superseded ones was incorrectly reported as truncated. See "Second remediation round"
+   below for the actual correction. Both the active and historical queries order by
+   `[{ createdAt: "desc" }, { id: "desc" }]`, and the in-memory per-group sort breaks `createdAt`
+   ties the same way, so ordering is deterministic even when two revisions share an identical
+   timestamp — this part of the fix held up under the second round unchanged.
+3. **Source identification was category-only.** Added `sourceContext` to
+   `QualitativeEvidenceLineageGroup` — reused directly from the `match`/`eventMatch` relations
+   already present on `QualitativeEvidenceObservation` (no new query, no schema change, no N+1:
+   both relations are selected on the same observation query that already runs). For a League
+   match: match date, opponent (`Match.opponent`), and a link built with the existing
+   `matchHref()` helper (`player-detail-production-adapter.ts`) to `/o/{orgSlug}/matches/{matchId}`.
+   For an Event match: the same, using `EventMatch.opponentName`/`startsAt`, linking to the parent
+   Event's detail page (`/o/{orgSlug}/events/{eventId}`) — there is no standalone Event-match
+   route, matching the existing convention `matchHref()` already encodes for Event matches
+   elsewhere on Player Detail. `sourceContext` is `null`, and no date/opponent/link is rendered,
+   for a source with neither relation set (e.g. a team-level reflection note) — never fabricated.
+   **Known remaining limitation:** `sourceContext` is derived from whichever observation in the
+   group was encountered first; this is correct in practice because every observation sharing a
+   `(sourceType, sourceId)` lineage originates from the same underlying debrief/source, which is
+   tied to exactly one match for its whole lifetime.
+
+**Second remediation round (pre-merge, same PR, HEAD `0d6390fa4` → current):** the first round's
+truncation fix preserved all active evidence, but `historyTruncated` itself was still wrong — it
+was set whenever the *combined* active+superseded query reached `limit`, even when every one of
+those observations was active and zero were superseded. A player with 101 active observations and
+no superseded ones (`limit: 100`) would see every observation correctly, but the UI would still
+claim older superseded history was omitted, which was never true.
+
+Fixed by replacing the single mixed "historical" query with two queries whose predicates are
+mutually exclusive by construction:
+- **Active** — `ACTIVE_RUN_FILTER` (`status: "SUCCEEDED", supersededAt: null`), no `take`. Exactly
+  as before: never bounded by `limit`.
+- **Superseded** — the logical complement of `ACTIVE_RUN_FILTER` among observations that can
+  exist at all. Every `QualitativeEvidenceObservation` is created by a `SUCCEEDED` run and no
+  write path ever changes a run's `status` away from `SUCCEEDED` afterwards (confirmed by
+  inspection of `recordDeterministicExtraction()`/the extraction runner), so that complement
+  reduces exactly to `status: "SUCCEEDED", supersededAt: { not: null }`. Bounded by `take: limit +
+  1`, same technique as before, to detect the cutoff.
+
+`historyTruncated` is now computed *exclusively* from the superseded query's own result size —
+it is `true` if and only if superseded observations were actually omitted, never merely because
+the player has many active observations. The three scenarios from the remediation brief's table
+(101 active / 0 superseded; 101 active / 1 superseded; 101 active / 101 superseded, all at
+`limit: 100`) are covered by a dedicated regression test and all resolve correctly: the first two
+report `historyTruncated: false` with every observation present, and the third reports `true`
+with all 101 active observations present but superseded evidence bounded to exactly 100.
+
+**Extraction-run query scaling (second remediation round):** the unresolved-failure check
+previously fetched *every* `SUCCEEDED`/`FAILED` run for each discovered source — bounded in query
+count (one batched query, no N+1), but unbounded in row count as a source accumulates
+resubmissions over time. This round replaced it with two `distinct: ["sourceType", "sourceId"]`
+queries ordered by `createdAt: "desc"`, on the stated assumption that Prisma pushes `distinct` +
+`orderBy` down to PostgreSQL's `DISTINCT ON`. **That assumption was wrong for this schema** — see
+"Third remediation round" below for the correction and why.
+
+**Third remediation round (pre-merge, same PR, HEAD `255281e4` → current):** the second round's
+`distinct` assumption does not hold here. This Prisma schema (`prisma/schema.prisma`) does not
+enable the `nativeDistinct` preview feature; without it, Prisma's query engine does not push
+`distinct` down as SQL `DISTINCT ON` — it fetches every row matching `where`/`orderBy` and
+deduplicates in the query engine process itself. The two `distinct` queries from the second round
+were therefore still bounded in query *count* (two queries, no N+1) but not in row *count*: as a
+source accumulates resubmissions, the full matching row set for that status still had to be
+transferred and deduplicated, just not by this application's own JS code.
+
+Replaced with a single `groupBy()` aggregate:
+```ts
+db.qualitativeEvidenceExtractionRun.groupBy({
+  by: ["sourceType", "sourceId", "status"],
+  where: { organisationId, status: { in: ["SUCCEEDED", "FAILED"] }, OR: sourceOr },
+  _max: { createdAt: true },
+})
+```
+This is a genuine database-side aggregate — Prisma translates `groupBy` + `_max` into a real SQL
+`GROUP BY ... ` with `MAX("createdAt")`, computed by PostgreSQL itself, not fetched row-by-row and
+reduced in the application. It returns at most one row per `(sourceType, sourceId, status)`
+combination that actually has at least one matching run, regardless of how many runs that source
+has ever accumulated, and replaces both of the second round's queries with one. The correctness
+argument is unchanged from the second round: only the single latest `SUCCEEDED` run's timestamp
+and the single latest `FAILED` run's timestamp per source are ever needed — if the latest failure
+predates the latest success, every older failure does too, so there is no case where loading more
+history could change the answer. A failure is unresolved only when `latestFailedAt >
+latestSucceededAt` (strict); an exact tie is **not** unresolved, preserved unchanged from the
+second round and now covered by a dedicated regression test. Tenant isolation is enforced the
+same way as every other query in this file: `organisationId` is a hard `where` clause on the
+aggregate itself, not a post-filter — covered by a dedicated cross-organisation regression test
+using a same-`(sourceType, sourceId)` but different-organisation `FAILED` run, which must not
+affect the result.
+
+Both directions from the original fix (a failure resolved by a later empty success; a failure
+occurring after an empty success) remain covered by existing regression tests and continue to
+pass unchanged, alongside four new tests: many successive successful/failed attempts on one
+source (asserting the correct state after every transition, not just the final one); the
+equal-timestamp case; multiple independent sources kept correctly separated by one aggregate
+query; and the cross-organisation isolation case above.
+
+**D09-AMBIGUOUS — adopted only as far as persisted facts support it.**
+`QualitativeEvidenceExtractionRun` has no player field at all; only a *successful* run ever
+produces a `QualitativeEvidenceObservation`, which is the only thing that links evidence to a
+player. A fully rejected submission — `validateExtractionSemantics()` rejecting the entire
+response for an unresolvable player reference, producing zero observations for anyone — is
+therefore **structurally unattributable to any specific player** and does not, and cannot
+honestly, appear in anyone's Player Detail lineage. This PR does not invent an attribution for it.
+What *is* shown, generically, through `hasUnresolvedFailedAttempt`: when a source that already
+has active evidence for this player later fails a new extraction attempt, that fact is shown
+without asserting why (no "ambiguous player reference" claim, no invented submitted text) — this
+is the one part of D09-AMBIGUOUS's real behavior (a failed replacement never supersedes prior
+evidence) that production data actually supports for this player. The UI Lab's
+`RejectedExtractionDisplay` (showing a submitted-text-plus-reason pair) was deliberately not
+adapted into production: no persisted record pairs those two facts for a specific player.
+
+**Production presentation:** `src/components/touchline/evidence/evidence-lineage-history.tsx` (new
+component, `EvidenceLineageHistory`) — a server component (no client state), reusing the approved
+`GATE-D-W1-D09-LINEAGE` visual direction (`Surface`/`SectionHeader`, active/superseded badge,
+explicit/tentative badge, strike-through on superseded text, created/superseded dates) from
+`src/app/dev/ui-lab/gate-d/d09-evidence-lineage/shared/evidence-lineage-display.tsx`, adapted to
+the richer group-based production data shape rather than importing the dev-only UI Lab file
+directly. Wired into the existing Player Detail "Evidence" tab
+(`src/app/(app)/o/[orgSlug]/players/[playerId]/page.tsx`'s `EvidenceTab`) above the pre-existing
+Assistant-Coach "evidence stories" sections — no new top-level route, no new tab, no duplicated
+navigation. That tab already enforces tenant isolation once, at the page level (`db.player.findFirst`
+scoped by `orgWhere`, `notFound()` otherwise) before any tab renders; the new reader additionally
+takes `organisationId` as a required parameter and applies it at the query boundary itself, so it
+is safe even if called from a future, differently-gated surface. Honest empty state ("No evidence
+history has been recorded for this player yet.") when a player has no lineage at all.
+
+**Mutation/action availability: read-only, by design, not by omission.** The UI Lab candidate's
+Edit/Retract controls are simulated local state with no server call — this PR does not ship them.
+The real authorized mutation path for this evidence is resubmitting the originating post-match
+debrief (`submitDebrief()`, `src/lib/post-match/debrief/service.ts`), which already supersedes via
+the unmodified `recordDeterministicExtraction()` without any new mutation surface; there is no
+existing authorized workflow to edit or retract a *single* extracted observation independently of
+its source, and this PR does not invent one (explicitly out of AU-D5's bound). `EvidenceLineageHistory`
+renders no Edit/Retract controls at all.
+
+**Reused without duplication:** `qualitative-evidence-service.ts`'s `ACTIVE_RUN_FILTER` and every
+existing active-only reader (unmodified); `recordDeterministicExtraction()` (unmodified);
+`qualitative-evidence-extraction-contract.ts`/`-runner.ts` (unmodified); `Surface`/`SectionHeader`
+(existing production UI primitives, not UI-Lab-only). No second supersession engine, no schema
+change, no new Server Action.
+
+**Tests:**
+`src/lib/evidence/__tests__/qualitative-evidence-lineage.test.ts` — 24 real-DB integration tests
+against `getQualitativeEvidenceLineageForPlayer()`. The original 11 (a single active observation;
+multiple successive revisions with only the latest active; an explicit revision superseded by a
+tentative one; a successful empty replacement that preserves the superseded observation without
+fabricating a new one; a failed replacement surfaced generically while the previous active
+observation stays active; an unchanged-fingerprint resubmission producing no duplicate entry;
+independent, correctly-ordered groups per distinct source; tenant isolation under a different
+organisation; no leakage of an unrelated player's source history; PAIR-scope observations
+surfacing in both the primary's and secondary's own lineage; an empty-lineage player returning
+`[]`) plus 9 added across both remediation rounds: a failed attempt resolved by a later successful
+*empty* replacement is correctly no longer reported as unresolved (the exact Jan 1 / Jan 2 / Jan 3
+scenario from the first remediation round); a failed attempt occurring *after* an empty successful
+replacement is still reported as unresolved; an old active observation survives even when newer
+unrelated *active* sources are numerous, with `historyTruncated: false` since none of that noise
+is superseded (first round's own bug, caught and corrected in the second round — see below); no
+duplicate entry when an active observation also falls inside the bounded historical window;
+deterministic, reproducible ordering when two revisions share an identical timestamp;
+`historyTruncated` is `false` when the superseded bound was not reached; an Event-match-linked
+observation's `sourceContext` carries `EVENT_MATCH` plus the parent `eventId`; `sourceContext` is
+`null` (never fabricated) for a source with no match relation; and the second round's own
+dedicated regression, reproducing the remediation brief's exact table in one test — 101 active /
+0 superseded, then 101 active / 1 superseded, then 101 active / 101 superseded, all at `limit:
+100` — asserting at each step that every active observation is present and `historyTruncated`
+reflects only the superseded count (`false`, `false`, then `true` with superseded evidence bounded
+to exactly 100); plus 4 added by the third remediation round (the `groupBy` aggregate): the
+correct latest-of-each-type selection across many successive successful/failed attempts on one
+source, asserted after every transition; an exact-tie timestamp is not treated as unresolved;
+unresolved-failure status stays correctly separated across multiple independent sources under
+one aggregate query; and a same-`(sourceType, sourceId)` `FAILED` run in a different organisation
+never influences the result.
+`src/components/touchline/evidence/__tests__/evidence-lineage-history.test.tsx` — 9 component
+tests against the real component (not a fixture-only harness): the original 4 (empty state;
+active vs. superseded labelling and styling with no Edit/Retract controls present; the generic
+failed-attempt note, asserted to never mention "ambiguous"; the retraction note) plus 5 added by
+the remediation round: League-match `sourceContext` renders the opponent, date, and a
+`/o/{orgSlug}/matches/{matchId}` link; Event-match `sourceContext` links to
+`/o/{orgSlug}/events/{eventId}` instead; no match link is rendered when `sourceContext` is `null`;
+the truncation disclosure renders when `historyTruncated` is `true`; and it does not render when
+`false`. All new and existing tests pass; `npx tsc --noEmit`, `npm run lint`, `npm run
+terminology:check`, `npm run docs:check`, and `npm run policy:verify` all pass; the full
+`npm test` suite (every `vitest` project) was re-run end-to-end and remains green.
+
+**Active-evidence isolation — verified, not assumed:** every pre-existing active-only reader
+(`getQualitativeEvidenceForMatch`/`-ForTeamWindow`/`-ForMatches`/`-ForOpponent`/`-ForPlayer`) is
+byte-for-byte unmodified in this PR and still applies `ACTIVE_RUN_FILTER`; the new lineage reader
+is never imported by any of them, by `team-season-profile`, by Assistant Coach, or by any other
+calculation consumer — confirmed by inspection, not merely by naming convention. No new numeric
+score, no AI inference presented as a coach observation, no `explicitness` interpreted as a rating.
+
+**Visual Authority:** this PR touches `src/components/touchline/evidence/evidence-lineage-history.tsx`
+(and its test), which matches the `src/components/touchline/` applicable prefix in
+`scripts/visual-authority/classify.mjs` — the gate is applicable, not `NOT_APPLICABLE`. This PR
+does not post `/visual-approve` or `/visual-reject` on its own diff. `npm run visual-authority:status
+-- --gate D` reports D09-LINEAGE/D09-AMBIGUOUS's design authority as `OWNER_APPROVED*`
+(`UNVERIFIABLE` by the live tool, for the reason above) — that status describes the UI Lab
+candidate's own approval record, not a statement about this PR's specific diff. The gate's own
+PR-scoped check (`visual-authority-gate.yml`) is the authority on whether this PR may merge;
+until the owner comments `/visual-approve <sha>` on this PR, it stays `PENDING`/awaiting review —
+this document does not assert a merge-ready visual approval that has not actually happened.
+
+**Classification:** implementation-only, `PRESENTATION_ADOPTION` against already-approved (if
+provisional) design authority and already-governing ADR-0152 — no new ADR required, no schema
+change.
+
+**Recommended next G1 unit:** per `DEPENDENCY_GRAPH.md`, the remaining Gate F G1 units are
+unstarted; this record does not pick the next one.
