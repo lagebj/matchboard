@@ -404,60 +404,342 @@ describe("getPlayerMatchHistory", () => {
   });
 
   /**
-   * Lifecycle (F883-04): neither a cancelled nor a future match is normally reachable with a
-   * REPORTED/LOCKED report (the UI only exposes report completion for a match that has already
-   * been played) — there is no enforced write-path guard rejecting it outright, so this pins down
-   * the loader's actual current behavior for that inconsistent-persisted-evidence case rather
-   * than inventing a new reader-side policy. The report's own completion remains the single
-   * authoritative gate; a cancelled/future match reaching that state is a data-integrity concern
-   * for the existing auditor, not something this loader re-validates.
+   * Lifecycle eligibility (PR #883 remediation, F883-05): a cancelled match, or one that has not
+   * yet kicked off, must never present as a completed player appearance — via EITHER the
+   * confirmed-attendance fallback OR an interval-backed row. The persisted report/attendance/
+   * interval records may themselves be inconsistent with the match's own lifecycle facts (legacy
+   * data, import, direct repair); this loader never modifies that data, it only declines to
+   * present it as a completed historical appearance. All times below are explicit, deterministic
+   * `now` values passed to `getPlayerMatchHistory()` — never the real wall clock.
    */
-  it("surfaces a confirmed appearance for a CANCELLED match exactly as it would for any other reported match", async () => {
-    const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
-    const player = own.players[0];
-    const matchId = Object.values(own.matches)[0];
-    await db.match.update({ where: { id: matchId }, data: { status: "CANCELLED" } });
+  describe("lifecycle eligibility (F883-05)", () => {
+    const NOW = new Date("2026-06-15T12:00:00Z");
+    const PAST = new Date("2026-06-01T10:00:00Z");
+    const FUTURE = new Date("2026-07-01T10:00:00Z");
 
-    const report = await db.postMatchReport.create({
-      data: { organisationId: own.organisationId, matchId, status: "REPORTED" },
-    });
-    await db.postMatchPlayerActual.create({
-      data: {
-        organisationId: own.organisationId,
-        matchId,
-        reportId: report.id,
-        playerId: player.id,
-        attendanceStatus: "PRESENT",
-      },
-    });
+    it("includes a past match, PRESENT attendance, completed report (confirmed-attendance path)", async () => {
+      const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const player = own.players[0];
+      const matchId = Object.values(own.matches)[0];
+      await db.match.update({ where: { id: matchId }, data: { startsAt: PAST } });
 
-    const ownOrgFilter = orgFilterFor(own.organisationId);
-    const result = await getPlayerMatchHistory(player.id, ownOrgFilter);
-    expect(result.find((r) => r.matchKey === matchId)).toBeDefined();
-  });
+      const report = await db.postMatchReport.create({
+        data: { organisationId: own.organisationId, matchId, status: "REPORTED" },
+      });
+      await db.postMatchPlayerActual.create({
+        data: { organisationId: own.organisationId, matchId, reportId: report.id, playerId: player.id, attendanceStatus: "PRESENT" },
+      });
 
-  it("surfaces a confirmed appearance for a future-dated match exactly as it would for any other reported match", async () => {
-    const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
-    const player = own.players[0];
-    const matchId = Object.values(own.matches)[0];
-    await db.match.update({ where: { id: matchId }, data: { startsAt: new Date("2099-01-01T10:00:00Z") } });
-
-    const report = await db.postMatchReport.create({
-      data: { organisationId: own.organisationId, matchId, status: "REPORTED" },
-    });
-    await db.postMatchPlayerActual.create({
-      data: {
-        organisationId: own.organisationId,
-        matchId,
-        reportId: report.id,
-        playerId: player.id,
-        attendanceStatus: "PRESENT",
-      },
+      const result = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 20, NOW);
+      expect(result.find((r) => r.matchKey === matchId)).toBeDefined();
     });
 
-    const ownOrgFilter = orgFilterFor(own.organisationId);
-    const result = await getPlayerMatchHistory(player.id, ownOrgFilter);
-    expect(result.find((r) => r.matchKey === matchId)).toBeDefined();
+    it("excludes a future match, PRESENT attendance, completed report (confirmed-attendance path)", async () => {
+      const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const player = own.players[0];
+      const matchId = Object.values(own.matches)[0];
+      await db.match.update({ where: { id: matchId }, data: { startsAt: FUTURE } });
+
+      const report = await db.postMatchReport.create({
+        data: { organisationId: own.organisationId, matchId, status: "REPORTED" },
+      });
+      await db.postMatchPlayerActual.create({
+        data: { organisationId: own.organisationId, matchId, reportId: report.id, playerId: player.id, attendanceStatus: "PRESENT" },
+      });
+
+      const result = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 20, NOW);
+      expect(result.find((r) => r.matchKey === matchId)).toBeUndefined();
+    });
+
+    it("excludes a cancelled match, PRESENT attendance, completed report (confirmed-attendance path)", async () => {
+      const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const player = own.players[0];
+      const matchId = Object.values(own.matches)[0];
+      await db.match.update({ where: { id: matchId }, data: { startsAt: PAST, status: "CANCELLED" } });
+
+      const report = await db.postMatchReport.create({
+        data: { organisationId: own.organisationId, matchId, status: "REPORTED" },
+      });
+      await db.postMatchPlayerActual.create({
+        data: { organisationId: own.organisationId, matchId, reportId: report.id, playerId: player.id, attendanceStatus: "PRESENT" },
+      });
+
+      const result = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 20, NOW);
+      expect(result.find((r) => r.matchKey === matchId)).toBeUndefined();
+    });
+
+    it("includes a past match with valid actual-position intervals (interval-backed path)", async () => {
+      const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const player = own.players[0];
+      const matchId = Object.values(own.matches)[0];
+      await db.match.update({ where: { id: matchId }, data: { startsAt: PAST } });
+
+      await db.actualPositionInterval.create({
+        data: {
+          organisationId: own.organisationId,
+          matchId,
+          playerId: player.id,
+          position: "CM",
+          startedAtMs: 0,
+          endedAtMs: 30 * 60 * 1000,
+          source: "STARTING_LINEUP",
+        },
+      });
+
+      const result = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 20, NOW);
+      const row = result.find((r) => r.matchKey === matchId);
+      expect(row).toBeDefined();
+      expect(row!.minutes).toBe(30);
+    });
+
+    it("excludes a future match with stored actual-position intervals (interval-backed path) — ADR-0164's independence from report completion does not override lifecycle eligibility", async () => {
+      const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const player = own.players[0];
+      const matchId = Object.values(own.matches)[0];
+      await db.match.update({ where: { id: matchId }, data: { startsAt: FUTURE } });
+
+      await db.actualPositionInterval.create({
+        data: {
+          organisationId: own.organisationId,
+          matchId,
+          playerId: player.id,
+          position: "CM",
+          startedAtMs: 0,
+          endedAtMs: 30 * 60 * 1000,
+          source: "STARTING_LINEUP",
+        },
+      });
+
+      const result = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 20, NOW);
+      expect(result.find((r) => r.matchKey === matchId)).toBeUndefined();
+    });
+
+    it("excludes a cancelled match with stored actual-position intervals (interval-backed path)", async () => {
+      const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const player = own.players[0];
+      const matchId = Object.values(own.matches)[0];
+      await db.match.update({ where: { id: matchId }, data: { startsAt: PAST, status: "CANCELLED" } });
+
+      await db.actualPositionInterval.create({
+        data: {
+          organisationId: own.organisationId,
+          matchId,
+          playerId: player.id,
+          position: "CM",
+          startedAtMs: 0,
+          endedAtMs: 30 * 60 * 1000,
+          source: "STARTING_LINEUP",
+        },
+      });
+
+      const result = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 20, NOW);
+      expect(result.find((r) => r.matchKey === matchId)).toBeUndefined();
+    });
+
+    it("includes a match whose kickoff was earlier today (not future)", async () => {
+      const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const player = own.players[0];
+      const matchId = Object.values(own.matches)[0];
+      await db.match.update({ where: { id: matchId }, data: { startsAt: new Date("2026-06-15T08:00:00Z") } }); // same day as NOW, earlier
+
+      const report = await db.postMatchReport.create({
+        data: { organisationId: own.organisationId, matchId, status: "REPORTED" },
+      });
+      await db.postMatchPlayerActual.create({
+        data: { organisationId: own.organisationId, matchId, reportId: report.id, playerId: player.id, attendanceStatus: "PRESENT" },
+      });
+
+      const result = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 20, NOW);
+      expect(result.find((r) => r.matchKey === matchId)).toBeDefined();
+    });
+
+    it("treats kickoff exactly equal to now as having kicked off (inclusive boundary, matching hasMatchKickedOff/planning-boundary.ts)", async () => {
+      const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const player = own.players[0];
+      const matchId = Object.values(own.matches)[0];
+      await db.match.update({ where: { id: matchId }, data: { startsAt: NOW } });
+
+      const report = await db.postMatchReport.create({
+        data: { organisationId: own.organisationId, matchId, status: "REPORTED" },
+      });
+      await db.postMatchPlayerActual.create({
+        data: { organisationId: own.organisationId, matchId, reportId: report.id, playerId: player.id, attendanceStatus: "PRESENT" },
+      });
+
+      const result = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 20, NOW);
+      expect(result.find((r) => r.matchKey === matchId)).toBeDefined();
+    });
+
+    it("excludes a match one millisecond in the future of now", async () => {
+      const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const player = own.players[0];
+      const matchId = Object.values(own.matches)[0];
+      await db.match.update({ where: { id: matchId }, data: { startsAt: new Date(NOW.getTime() + 1) } });
+
+      const report = await db.postMatchReport.create({
+        data: { organisationId: own.organisationId, matchId, status: "REPORTED" },
+      });
+      await db.postMatchPlayerActual.create({
+        data: { organisationId: own.organisationId, matchId, reportId: report.id, playerId: player.id, attendanceStatus: "PRESENT" },
+      });
+
+      const result = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 20, NOW);
+      expect(result.find((r) => r.matchKey === matchId)).toBeUndefined();
+    });
+
+    it("excludes a future Event match (confirmed-attendance path) and a cancelled Event match with stored intervals", async () => {
+      const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const player = own.players[0];
+
+      // Future Event match, confirmed PRESENT attendance, no interval.
+      const futureEvent = await db.event.create({
+        data: {
+          name: "F883-05 Future Event",
+          eventType: "CUP",
+          startsAt: FUTURE,
+          endsAt: new Date(FUTURE.getTime() + 8 * 60 * 60 * 1000),
+          gameFormat: "SEVEN_A_SIDE",
+          organisationId: own.organisationId,
+          footballGroupId: own.footballGroupId,
+        },
+      });
+      const futureSquad = await db.eventSquad.create({
+        data: { eventId: futureEvent.id, name: "Squad", intent: "COMPETITIVE", targetSize: 7, organisationId: own.organisationId },
+      });
+      const futureEventMatch = await db.eventMatch.create({
+        data: {
+          eventId: futureEvent.id,
+          eventSquadId: futureSquad.id,
+          category: "CUP",
+          opponentName: "Future FC",
+          startsAt: FUTURE,
+          organisationId: own.organisationId,
+        },
+      });
+      const futureReport = await db.eventPostMatchReport.create({
+        data: { eventMatchId: futureEventMatch.id, status: "REPORTED", organisationId: own.organisationId },
+      });
+      await db.eventPostMatchPlayer.create({
+        data: {
+          organisationId: own.organisationId,
+          reportId: futureReport.id,
+          playerId: player.id,
+          attendanceStatus: "PRESENT",
+        },
+      });
+
+      // Cancelled Event match, valid stored interval.
+      const cancelledEvent = await db.event.create({
+        data: {
+          name: "F883-05 Cancelled Event",
+          eventType: "CUP",
+          startsAt: PAST,
+          endsAt: new Date(PAST.getTime() + 8 * 60 * 60 * 1000),
+          gameFormat: "SEVEN_A_SIDE",
+          organisationId: own.organisationId,
+          footballGroupId: own.footballGroupId,
+        },
+      });
+      const cancelledSquad = await db.eventSquad.create({
+        data: { eventId: cancelledEvent.id, name: "Squad", intent: "COMPETITIVE", targetSize: 7, organisationId: own.organisationId },
+      });
+      const cancelledEventMatch = await db.eventMatch.create({
+        data: {
+          eventId: cancelledEvent.id,
+          eventSquadId: cancelledSquad.id,
+          category: "CUP",
+          opponentName: "Cancelled FC",
+          startsAt: PAST,
+          status: "CANCELLED",
+          organisationId: own.organisationId,
+        },
+      });
+      await db.actualPositionInterval.create({
+        data: {
+          organisationId: own.organisationId,
+          eventMatchId: cancelledEventMatch.id,
+          playerId: player.id,
+          position: "CM",
+          startedAtMs: 0,
+          endedAtMs: 20 * 60 * 1000,
+          source: "STARTING_LINEUP",
+        },
+      });
+
+      const result = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 20, NOW);
+      expect(result.find((r) => r.matchKey === futureEventMatch.id)).toBeUndefined();
+      expect(result.find((r) => r.matchKey === cancelledEventMatch.id)).toBeUndefined();
+    });
+
+    /**
+     * The history-limit buffer fix: `getPlayerActualPositionHistory()` is now requested with a
+     * larger candidate pool than the caller's own `limit`, specifically so that lifecycle
+     * filtering (applied after that fetch) can drop the newest, ineligible interval-backed match
+     * without silently consuming the slot an older, genuinely eligible match should occupy.
+     */
+    it("does not let a newer cancelled interval-backed match displace an older valid one under a tight limit", async () => {
+      const own = await seedTestFixture(db, {
+        createOrganisation: true,
+        teams: [{ name: "F883-05 Team A" }, { name: "F883-05 Team B" }],
+        rotationPaths: [],
+        matchDates: {
+          "F883-05 Team A": new Date("2026-05-01T10:00:00Z"), // older, valid
+          "F883-05 Team B": new Date("2026-06-10T10:00:00Z"), // newer, but cancelled
+        },
+      });
+      const player = own.players[0];
+      const olderValidMatchId = own.matches["F883-05 Team A"]!;
+      const newerCancelledMatchId = own.matches["F883-05 Team B"]!;
+      await db.match.update({ where: { id: newerCancelledMatchId }, data: { status: "CANCELLED" } });
+
+      await db.actualPositionInterval.create({
+        data: {
+          organisationId: own.organisationId,
+          matchId: olderValidMatchId,
+          playerId: player.id,
+          position: "CM",
+          startedAtMs: 0,
+          endedAtMs: 30 * 60 * 1000,
+          source: "STARTING_LINEUP",
+        },
+      });
+      await db.actualPositionInterval.create({
+        data: {
+          organisationId: own.organisationId,
+          matchId: newerCancelledMatchId,
+          playerId: player.id,
+          position: "CM",
+          startedAtMs: 0,
+          endedAtMs: 30 * 60 * 1000,
+          source: "STARTING_LINEUP",
+        },
+      });
+
+      const result = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 1, NOW);
+      expect(result).toHaveLength(1);
+      expect(result[0]!.matchKey).toBe(olderValidMatchId);
+    });
+
+    it("preserves tenant isolation under lifecycle filtering", async () => {
+      const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const other = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+      const player = own.players[0];
+      const matchId = Object.values(own.matches)[0];
+      await db.match.update({ where: { id: matchId }, data: { startsAt: PAST } });
+
+      const report = await db.postMatchReport.create({
+        data: { organisationId: own.organisationId, matchId, status: "REPORTED" },
+      });
+      await db.postMatchPlayerActual.create({
+        data: { organisationId: own.organisationId, matchId, reportId: report.id, playerId: player.id, attendanceStatus: "PRESENT" },
+      });
+
+      const wrongOrgResult = await getPlayerMatchHistory(player.id, orgFilterFor(other.organisationId), 20, NOW);
+      expect(wrongOrgResult).toEqual([]);
+
+      const correctOrgResult = await getPlayerMatchHistory(player.id, orgFilterFor(own.organisationId), 20, NOW);
+      expect(correctOrgResult.find((r) => r.matchKey === matchId)).toBeDefined();
+    });
   });
 
   /**
