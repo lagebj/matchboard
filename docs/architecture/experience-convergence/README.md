@@ -25,6 +25,7 @@ Read this file first, then the document that matches what you need:
 | [`DEPENDENCY_GRAPH.md`](./DEPENDENCY_GRAPH.md) | What order should Gate G slices ship in, and what blocks what? |
 | [`DECISION_REGISTER.md`](./DECISION_REGISTER.md) | Which architectural/policy decisions are still open, and what do they block? |
 | [`GATE_F_ACCEPTANCE.md`](./GATE_F_ACCEPTANCE.md) | Is Gate F complete, and under what verdict? |
+| [`GATE_G_STATUS.md`](./GATE_G_STATUS.md) | Which Gate G adoption units have actually been implemented, and what did each PR do? |
 
 ## Source authority used by this programme
 

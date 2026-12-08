@@ -51,6 +51,37 @@ describe("RoundBoardRail", () => {
     expect(onResolve).toHaveBeenCalledWith(resolvableItem);
   });
 
+  // AU-A2 (Gate G G1, A03-S4): the inspectable-reason zone of the decision-anatomy grammar.
+  it("renders a Why? disclosure revealing the real consequence and reason, collapsed by default", async () => {
+    const user = userEvent.setup();
+    const item: RoundBoardAttentionItem = {
+      id: "s1",
+      playerId: null,
+      matchId: null,
+      summary: "Squad below minimum",
+      detail: "Blue has 5 of 7",
+      severity: "BLOCKED",
+      resolvable: false,
+      consequence: "The match cannot be finalised normally until the squad reaches minimum size.",
+      reason: "Squad below configured minimum accepted size",
+    };
+    render(<RoundBoardRail {...baseProps()} attention={[item]} />);
+
+    expect(screen.queryByText(/squad below configured minimum/i)).not.toBeInTheDocument();
+    const toggle = screen.getByRole("button", { name: /why\?/i });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("The match cannot be finalised normally until the squad reaches minimum size.")).toBeInTheDocument();
+    expect(screen.getByText("Squad below configured minimum accepted size")).toBeInTheDocument();
+  });
+
+  it("never renders a Why? toggle for an item with no real consequence or reason", () => {
+    render(<RoundBoardRail {...baseProps()} />);
+    expect(screen.queryByRole("button", { name: /why\?/i })).not.toBeInTheDocument();
+  });
+
   it("renders Assistant Coach insights after the deterministic list, clearly labelled, never replacing it", () => {
     render(
       <RoundBoardRail

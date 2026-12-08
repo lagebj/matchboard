@@ -121,6 +121,10 @@ export type SignalEntry = {
   /** The signal's own stable `idempotencyKey` (`compute-plan-integrity.ts`) — preferred over an
    * array-index-derived id, which is not stable across re-renders when the signal list reorders. */
   idempotencyKey?: string;
+  /** AU-A2 (Gate G G1): `PlanIntegritySignal.consequence`/`classificationReason`, passed through
+   * unmodified so the rail's "Why?" disclosure can show the real reason, not a re-derived one. */
+  consequence?: string;
+  reason?: string;
 };
 
 type SignalSummary = {
@@ -163,6 +167,15 @@ type RoundBoardProps = {
    * drives the "Planning closed" banner and the Regenerate/Clear button gate; per-match editing
    * gates (drag/drop, add player) use their own per-match live check — see MatchColumn.isFinalized. */
   planningBoundaryOpen: boolean;
+  /**
+   * AU-A2 (Gate G G1, A03-S2 "closed plan review"): `isMatchRoundPlanningEditable()`'s real
+   * `reason` string for why the round-wide boundary is closed — the canonical boundary adapter
+   * already computes a precise reason (kickoff passed / live reporting started / planning
+   * closed); shown verbatim instead of the component's own generic restatement when supplied.
+   * Optional because historical tests/UI Lab fixtures predate this field; production always
+   * supplies it when `planningBoundaryOpen` is false.
+   */
+  planningBoundaryReason?: string;
   matchRoundId: string;
   /**
    * Gate C W2 remediation (W2-F01): the organisation this round belongs to, used purely to build
@@ -576,6 +589,7 @@ function MatchLane({
 export function RoundBoard({
   roundLabel,
   planningBoundaryOpen,
+  planningBoundaryReason,
   matchRoundId,
   orgSlug,
   matches,
@@ -1178,6 +1192,8 @@ export function RoundBoard({
       summary: w.playerName ?? w.teamName ?? w.code,
       detail: w.message,
       severity: w.severity === "HARD_BLOCK" ? ("BLOCKED" as const) : ("DECISION_REQUIRED" as const),
+      consequence: w.consequence,
+      reason: w.reason,
     }));
 
   const vm = buildRoundBoardViewModel({
@@ -1209,6 +1225,8 @@ export function RoundBoard({
       severity: a.severity,
       playerId: a.playerId,
       matchId: a.matchId,
+      consequence: a.consequence,
+      reason: a.reason,
     })),
     eligibleCoverage: {
       eligiblePlayerCount: coverage?.eligibleAvailablePlayerCount ?? 0,
@@ -1530,9 +1548,10 @@ export function RoundBoard({
             </>
           }
           description={
-            allMatchesClosed
+            planningBoundaryReason ??
+            (allMatchesClosed
               ? "All matches have passed their planning boundary (kickoff passed or live reporting started). Assignments are now read-only. Reschedule a specific match to reopen its plan if it hasn't actually started."
-              : "This round's planning boundary is closed. Reschedule a specific match to reopen its plan if it hasn't actually started."
+              : "This round's planning boundary is closed. Reschedule a specific match to reopen its plan if it hasn't actually started.")
           }
         />
       )}

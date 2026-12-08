@@ -49,7 +49,17 @@ export type RoundBoardAdapterInput = {
   dateRangeLabel: string;
   matches: BoardMatchInput[];
   /** From `computeRoundPlanIntegrity()` — Blocked and Decision required only, never planning notes. */
-  attentionSignals: { id: string; summary: string; detail: string; severity: "BLOCKED" | "DECISION_REQUIRED"; playerId?: string | null; matchId?: string | null }[];
+  attentionSignals: {
+    id: string;
+    summary: string;
+    detail: string;
+    severity: "BLOCKED" | "DECISION_REQUIRED";
+    playerId?: string | null;
+    matchId?: string | null;
+    /** AU-A2: `PlanIntegritySignal.consequence`/`classificationReason`, passed through as-is. */
+    consequence?: string;
+    reason?: string;
+  }[];
   /**
    * From `computeRoundPlanIntegrity()`'s `coverage` — the canonical eligible-opportunity
    * denominator (distinct players whose core team has a playable fixture this round), never
@@ -144,6 +154,8 @@ export function buildRoundBoardViewModel(input: RoundBoardAdapterInput): RoundBo
     detail: s.detail,
     severity: s.severity,
     resolvable: isResolvable(s),
+    consequence: s.consequence,
+    reason: s.reason,
   }));
 
   const status: RoundStatus = blocked > 0 ? "BLOCKED" : decisions > 0 ? "NEEDS_DECISIONS" : "READY";

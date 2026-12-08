@@ -2,6 +2,41 @@ import { describe, it, expect } from "vitest";
 import { sortAttentionForSelection, buildRoundBoardDevelopmentContext, buildRoundBoardViewModel } from "../round-board-production-adapter";
 import type { RoundBoardAttentionItem } from "../round-board-view-model";
 
+describe("round-board-production-adapter — buildRoundBoardViewModel threads consequence/reason through (AU-A2, Gate G G1)", () => {
+  it("passes consequence and reason through to the attention item unchanged", () => {
+    const vm = buildRoundBoardViewModel({
+      roundLabel: "Round 1",
+      dateRangeLabel: "",
+      matches: [],
+      attentionSignals: [
+        {
+          id: "s1",
+          summary: "Blocked: Blue is below minimum squad size",
+          detail: "5 players selected. Minimum accepted squad size is 7.",
+          severity: "BLOCKED",
+          consequence: "The match cannot be finalised normally until the squad reaches minimum size.",
+          reason: "Squad below configured minimum accepted size",
+        },
+      ],
+      eligibleCoverage: { eligiblePlayerCount: 0, assignedEligiblePlayerCount: 0 },
+    });
+    expect(vm.attention[0]!.consequence).toBe("The match cannot be finalised normally until the squad reaches minimum size.");
+    expect(vm.attention[0]!.reason).toBe("Squad below configured minimum accepted size");
+  });
+
+  it("leaves consequence and reason undefined when the input signal omits them, never fabricating a value", () => {
+    const vm = buildRoundBoardViewModel({
+      roundLabel: "Round 1",
+      dateRangeLabel: "",
+      matches: [],
+      attentionSignals: [{ id: "s1", summary: "A", detail: "B", severity: "BLOCKED" }],
+      eligibleCoverage: { eligiblePlayerCount: 0, assignedEligiblePlayerCount: 0 },
+    });
+    expect(vm.attention[0]!.consequence).toBeUndefined();
+    expect(vm.attention[0]!.reason).toBeUndefined();
+  });
+});
+
 describe("round-board-production-adapter — buildRoundBoardViewModel eligibleCoverage (Gate C W2 / C04)", () => {
   it("passes the given eligibleCoverage through unchanged, never re-deriving it", () => {
     const vm = buildRoundBoardViewModel({

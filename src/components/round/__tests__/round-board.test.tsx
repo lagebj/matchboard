@@ -610,6 +610,67 @@ describe("RoundBoard — the closed-boundary banner distinguishes mixed from ful
   });
 });
 
+// AU-A2 (Gate G G1, A03-S2 "closed plan review"): the closed-boundary banner must show the real
+// reason `isMatchRoundPlanningEditable()` computed, not just a generic restatement, when supplied.
+describe("RoundBoard — the closed-boundary banner shows the real boundary reason (AU-A2)", () => {
+  it("shows the real planningBoundaryReason text when supplied", () => {
+    const props = baseProps();
+    props.matches[0]!.isFinalized = true;
+    props.matches[1]!.isFinalized = true;
+    render(
+      <RoundBoard
+        {...props}
+        planningBoundaryOpen={false}
+        planningBoundaryReason="Scheduled kickoff has passed for one or more matches in this round."
+      />,
+    );
+    expect(screen.getByText("Scheduled kickoff has passed for one or more matches in this round.")).toBeTruthy();
+    expect(screen.queryByText(/all matches have passed their planning boundary/i)).toBeNull();
+  });
+
+  it("falls back to the generic description when no real reason is supplied", () => {
+    const props = baseProps();
+    props.matches[0]!.isFinalized = true;
+    props.matches[1]!.isFinalized = true;
+    render(<RoundBoard {...props} planningBoundaryOpen={false} />);
+    expect(screen.getByText(/all matches have passed their planning boundary/i)).toBeTruthy();
+  });
+});
+
+// AU-A2 (Gate G G1, A03-S4 "plan-integrity signal with source context"): the rail's "Why?"
+// disclosure must come from the real signal's consequence/reason, never a fabricated explanation.
+describe("RoundBoard — attention items expose an inspectable reason (AU-A2)", () => {
+  it("renders a Why? disclosure with the real consequence and reason when the signal carries them", async () => {
+    const user = userEvent.setup();
+    const props = baseProps();
+    props.warnings = [
+      {
+        code: "SQUAD_BELOW_MINIMUM",
+        message: "Blue has 5 of 7",
+        severity: "HARD_BLOCK",
+        teamName: "Blue",
+        consequence: "The match cannot be finalised normally until the squad reaches minimum size.",
+        reason: "Squad below configured minimum accepted size",
+      } as SignalEntry,
+    ];
+    render(<RoundBoard {...props} />);
+
+    expect(screen.queryByText(/squad below configured minimum/i)).toBeNull();
+    await user.click(screen.getByRole("button", { name: /why\?/i }));
+    expect(screen.getByText("The match cannot be finalised normally until the squad reaches minimum size.")).toBeTruthy();
+    expect(screen.getByText("Squad below configured minimum accepted size")).toBeTruthy();
+  });
+
+  it("never renders a Why? disclosure for a signal without a real consequence or reason", () => {
+    const props = baseProps();
+    props.warnings = [
+      { code: "SQUAD_BELOW_MINIMUM", message: "Blue has 5 of 7", severity: "HARD_BLOCK", teamName: "Blue" } as SignalEntry,
+    ];
+    render(<RoundBoard {...props} />);
+    expect(screen.queryByRole("button", { name: /why\?/i })).toBeNull();
+  });
+});
+
 // Gate C W2 remediation (second pass, P2): the desktop "Move to..." picker offered every other
 // match regardless of its planning boundary — the central movePlayerToMatch command already
 // rejects a closed destination, but the picker still invited the coach to pick one.
