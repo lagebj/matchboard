@@ -11,7 +11,8 @@ merges.
 |---|---|---|---|---|
 | `AU-A2` | G1 | `MERGED` | [#882](https://github.com/lagebj/matchboard/pull/882) @ `3fcefafdf86d5c640793de6a87fb0de0cd368492` | Round Board / Today decision anatomy (A03-S1..S4). See "AU-A2" below. |
 | `AU-D2` | G1 | `MERGED` | [#883](https://github.com/lagebj/matchboard/pull/883) @ `8351ec16a427f8d7e61c6abeed443d989daac6d7` | Player Detail match coverage. Gate F's `ALREADY_CONFORMANT` classification was component-level only — the production loader had a real end-to-end gap. See "AU-D2" below. |
-| `AU-D5` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | (this PR) | Evidence lineage / supersession display (`GATE-D-W1-D09-LINEAGE`, `GATE-D-W1-D09-AMBIGUOUS`) in the Player Detail Evidence tab. See "AU-D5" below. |
+| `AU-D5` | G1 | `MERGED` | [#884](https://github.com/lagebj/matchboard/pull/884) @ `66397249e231937873f28095e51a38e7ecc94b22` | Evidence lineage / supersession display (`GATE-D-W1-D09-LINEAGE`, `GATE-D-W1-D09-AMBIGUOUS`) in the Player Detail Evidence tab. See "AU-D5" below. |
+| `AU-A1` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | (this PR) | Match identity/lifecycle presentation conformance (A01, A02) and the disclosed cancelled-state regression gap. See "AU-A1" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -498,6 +499,8 @@ or `src/app/touchline.css` path was touched.
 
 ## `AU-D5` — Evidence lineage / supersession display
 
+**Status (2026-12-09 reconciliation, from AU-A1):** `MERGED` as [#884](https://github.com/lagebj/matchboard/pull/884) @ `66397249e231937873f28095e51a38e7ecc94b22`, merged December 8, 2026. The row and section below previously read `IMPLEMENTED_AWAITING_REVIEW` because they were written in that same PR, before merge — this reconciliation only updates the status to reflect the merge that has since happened (mirroring the same correction already applied to `AU-A2`/`AU-D2` above); it adds no new verification claim beyond what the PR's own record (below) already stated.
+
 **Gate F classification:** `PRESENTATION_ADOPTION` (`PRODUCTION_CONTRACTS.md`,
 `PRODUCTION_ADOPTION_MATRIX.md`) for `GATE-D-W1-D09-LINEAGE` and `GATE-D-W1-D09-AMBIGUOUS` —
 backend (`qualitative-evidence-service.ts`, `qualitative-evidence-extraction-contract.ts`) was
@@ -768,6 +771,134 @@ this document does not assert a merge-ready visual approval that has not actuall
 **Classification:** implementation-only, `PRESENTATION_ADOPTION` against already-approved (if
 provisional) design authority and already-governing ADR-0152 — no new ADR required, no schema
 change.
+
+**Recommended next G1 unit:** per `DEPENDENCY_GRAPH.md`, the remaining Gate F G1 units are
+unstarted; this record does not pick the next one.
+
+## `AU-A1` — Match identity/lifecycle presentation conformance (A01, A02)
+
+**Gate F classification:** `ALREADY_CONFORMANT` (`PRODUCTION_ADOPTION_MATRIX.md`,
+`PRODUCTION_CONTRACTS.md`) for A01/A02, naming `src/components/touchline/match/
+operational-match-card.tsx`, `match-score-header.tsx`, `touchline-widget.tsx`, and
+`src/lib/matches/match-presentation.ts` as the production owners, with one disclosed gap: "A02
+doesn't yet demonstrate the `cancelled` lifecycle state."
+
+**This PR's finding: the classification is correct for the named components' own rendering logic,
+but the production-wiring description is stale for one of the two surfaces, in the same spirit as
+`AU-D2`'s "component-level vs. end-to-end" correction.** Verified directly, not assumed:
+
+- **Today match card.** `OperationalMatchCard` (via its thin wrapper, `NextMatchHero`) has **zero
+  real production callers** today. `grep`-confirmed: the only non-test, non-`dev/ui-lab`
+  references to either symbol are `next-match-hero.tsx`'s own definition and a doc-comment mention
+  in `today-next-action.tsx` explaining that ADR-0143 ("Today Matchday Follow-up") moved the
+  featured-upcoming-match role to a different, later component, `TodayMatchday`
+  (`src/components/touchline/today/today-matchday.tsx`). `TodayMatchday` does **not** consume
+  `MatchPresentation`/`buildMatchPresentation()`/`matchPresentationPhase()` at all — it derives its
+  own "Played"/"Report incomplete"/"FT" labels directly from `match.lifecycleStatus` and
+  `match.score` (already disclosed and partially fixed once before, for issue #853 — see that
+  component's own top-of-file comment). This is not a new competing lifecycle *engine*
+  (`resolveTodayMatchdayPhase()` still defers to the real `MatchLifecycleStatus` facts, never
+  re-derives them from timestamps alone where a canonical status exists), but it is a second,
+  independent lifecycle-to-label *presentation* mapping, and until this PR it had no `cancelled`
+  case at all.
+- **Match Details header.** `MatchScoreHeader`'s only real (non-test, non-`dev/ui-lab`) production
+  caller is Follow Live (`follow-live-client.tsx`), matching its own doc comment ("the raised-card
+  scoreboard treatment used by Follow Live and the read-only viewer") — it is not actually mounted
+  on the League/Event Match Details route. That route's real identity surface is a different,
+  real, already-correct component: `MatchIdentityCard`
+  (`src/components/matches/match-detail/match-identity-card.tsx`), which already consumes
+  `buildMatchPresentation()`/`matchPresentationPhase()` directly and **already has its own
+  passing cancelled-state test** (`match-identity-card.test.tsx`: "cancelled match: shows the em
+  dash and 'Cancelled', never a fabricated score").
+
+Neither finding changes A01/A02's underlying verdict — every real production surface that actually
+renders match identity/lifecycle (`MatchIdentityCard`, `MatchRow`/`MatchCard`/`MatchHeader` in
+`src/components/ui/match-presentation.tsx`, `MatchScoreHeader` on Follow Live, and now
+`TodayMatchday`) reads lifecycle truth correctly and never fabricates a score, outcome, or `FT` for
+an unconfirmed/cancelled match. But `operational-match-card.tsx`/`NextMatchHero` specifically is
+**not currently reachable from any real route** — it remains correct, tested, and load-bearing
+only as the approved `gate-a-golden-2026-10-16` UI Lab reference (`/dev/ui-lab/gate-a/
+a02-match-lifecycle`) that this verification compares production against, which is exactly why it
+was not removed as dead code here (removing it would delete the golden reference Gate G's own
+methodology depends on). This is recorded here, not filed as an ARR: there is no competing
+behavior at runtime (only one component is ever live for this role), so it is a documentation/
+governance staleness in the Gate F contract's "target production surface" description, not an
+architectural mismatch with two active writers of the same truth.
+
+**Cancelled-state regression coverage added (test-only, both named components):**
+`operational-match-card.test.tsx` and `match-score-header.test.tsx` each gained a test asserting
+`CANCELLED`/`Cancelled`, an em dash, no fabricated score, no outcome, no `LIVE`/`REPORT NEEDED`
+reading, plus a home/away-orientation test for the cancelled case. Both components' existing
+cancelled-handling code (verified by direct reading — `phase === "cancelled"` branches already
+present before this PR) needed no change; only the missing regression coverage the Gate F record
+disclosed was added.
+
+**Real defect found and fixed (small, directly related, per AU-A1's own bound — no schema change,
+no new lifecycle state, reuses the existing canonical `"cancelled"` `MatchLifecycleStatus`):**
+`TodayMatchday`'s own phase resolver, `resolveTodayMatchdayPhase()`
+(`src/lib/touchline/presentation/today-matchday-phase.ts`), had no cancelled-lifecycle case. A
+cancelled match reaching this component (the real, if currently unreachable, path
+`selectFeaturedTodayFootballMatch()` implements — see below) would read as upcoming:
+`isPostMatch` would be `false`, so the component would render kickoff-countdown and squad/lineup
+readiness copy for a match that cannot happen, and — more seriously —
+`resolveTodayMatchdayAction()`'s step 7 could offer "Start live reporting" (linking to a real
+live-entry route) inside the imminent-kickoff window, since nothing in the existing phase/action
+resolution chain checked for cancellation. Fixed by adding a new `"CANCELLED"` phase, resolved
+immediately after the existing active-live-session check and before any kickoff-proximity
+arithmetic (mirroring the already-established "canonical lifecycle outranks local phase
+arithmetic" principle this file already applies to `POST_MATCH`), and rendering it in
+`TodayMatchday` as "Cancelled" with an em dash and no readiness/countdown copy — never collapsed
+into the `POST_MATCH` or upcoming branches. `resolveTodayMatchdayAction()`'s own step 7
+(`START_LIVE`) requires `phase === "IMMINENT"`, so once the phase is correctly `"CANCELLED"` that
+branch can no longer fire; no change to `resolveTodayMatchdayAction()`'s own logic was needed
+beyond widening its `phase` parameter's type to accept the new literal.
+
+**Disclosed, not fixed — filed as [issue #885](https://github.com/lagebj/matchboard/issues/885):**
+the fix above is currently unreachable with real data. Both upstream queries that build
+`TodayMatchday`'s candidate pool filter cancelled matches out *before*
+`selectFeaturedTodayFootballMatch()` ever runs — League's `get-assistant-command-centre.ts`
+queries `status: "SCHEDULED"` only, and Event's `get-today-football-matches.ts` queries
+`status: { not: "CANCELLED" }` — even though `selectFeaturedTodayFootballMatch()` itself
+(`today-football-match.ts`) has an explicit, already-tested rule 5 for showing a cancelled match
+as a quiet anchor when every same-day candidate is cancelled. Closing that reachability gap (one
+way or the other — hide cancelled matches from Matchday entirely and treat rule 5 as intentionally
+dead, or admit them and let this PR's fix render them) is a product/UX decision outside AU-A1's
+bound, not an engineering default to make unilaterally inside this PR.
+
+**`touchline-widget.tsx`:** inspected — a generic secondary-widget surface wrapper (squad-status
+metrics, quick-action grids), not itself a match-identity/lifecycle renderer. It carries no
+lifecycle logic of its own and needed no change for A01/A02 conformance.
+
+**Responsive/accessibility/navigation:** not independently re-verified beyond what the existing
+component tests and the accessible link/text assertions above already cover — no new Playwright
+suite was added (AU-A1's own acceptance criterion is narrowly "add a cancelled-state fixture/test
+to close the one disclosed gap," and the repository's existing UI Lab Playwright coverage already
+exercises A01/A02 at the approved golden candidate, which this PR does not touch).
+
+**Reused without duplication:** `buildMatchPresentation()`, `matchPresentationPhase()`,
+`awaitingReportLabel()` (all unmodified). No second `MatchPresentation` projection was introduced;
+`resolveTodayMatchdayPhase()`'s pre-existing "canonical lifecycle outranks arithmetic" pattern was
+extended, not forked.
+
+**Tests:** `operational-match-card.test.tsx` (+2), `match-score-header.test.tsx` (+2),
+`today-matchday-phase.test.ts` (+3), `today-matchday.test.tsx` (+2). All pre-existing tests in
+every touched file pass unmodified. `npx tsc --noEmit` clean; targeted `eslint` on every touched
+file clean.
+
+**Visual Authority / design approval:** this PR touches `src/components/touchline/today/
+today-matchday.tsx`, which falls under the `src/components/touchline/` applicable prefix —
+the Visual Authority Gate (ADR-0159) is applicable, not `NOT_APPLICABLE`. The change is
+presentation-logic-only (new conditional branches reusing the component's own existing tokens/
+typography; no new visual treatment introduced), but the gate's own check, not this document, is
+the authority on whether it requires a fresh `/visual-approve`. This PR does not post
+`/visual-approve`/`/visual-reject` on its own diff.
+
+**Classification:** `ALREADY_CONFORMANT` confirmed for A01 (home/away identity, navigation,
+own-team marking) and for A02's four previously-demonstrated lifecycle states; the cancelled gap
+A02 disclosed is closed with real regression coverage plus one small, directly-related production
+fix (not merely test coverage) in a second real production surface the original contract did not
+name. No new ADR required — reuses existing `MatchLifecycleStatus`/ADR-0101 lifecycle facts
+throughout.
 
 **Recommended next G1 unit:** per `DEPENDENCY_GRAPH.md`, the remaining Gate F G1 units are
 unstarted; this record does not pick the next one.

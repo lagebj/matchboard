@@ -55,4 +55,42 @@ describe("MatchScoreHeader", () => {
     expect(screen.getByText(/^FT/)).toBeInTheDocument();
     expect(screen.getByText("2 : 0")).toBeInTheDocument();
   });
+
+  // AU-A1 (Gate F's disclosed A02 gap): a cancelled match's own-production header (Follow Live's
+  // framed scoreboard) must show "Cancelled" and an em dash, never FT, never a fabricated score
+  // or outcome, and never a live/awaiting-report reading.
+  it("shows Cancelled and an em dash for a cancelled match, never FT or a fabricated score", () => {
+    const presentation = buildMatchPresentation({
+      id: "m1",
+      teamName: "Rød",
+      opponentName: "Graabein United",
+      isHome: true,
+      kickoffAt: new Date("2027-03-13T12:40:00Z"),
+      lifecycleStatus: "cancelled",
+      ownGoals: 2,
+      opponentGoals: 0,
+      outcome: "WON",
+      cancelledReason: "Waterlogged pitch",
+    });
+    render(<MatchScoreHeader presentation={presentation} />);
+    expect(screen.getByText("Cancelled")).toBeInTheDocument();
+    expect(screen.getByText("—")).toBeInTheDocument();
+    expect(screen.queryByText(/^FT/)).not.toBeInTheDocument();
+    expect(screen.queryByText("2 : 0")).not.toBeInTheDocument();
+    expect(screen.queryByText("LIVE")).not.toBeInTheDocument();
+  });
+
+  it("preserves correct home/away team identity for a cancelled match", () => {
+    const presentation = buildMatchPresentation({
+      id: "m1",
+      teamName: "Rød",
+      opponentName: "Graabein United",
+      isHome: false,
+      kickoffAt: new Date("2027-03-13T12:40:00Z"),
+      lifecycleStatus: "cancelled",
+    });
+    render(<MatchScoreHeader presentation={presentation} />);
+    expect(screen.getByText("Graabein United")).toBeInTheDocument();
+    expect(screen.getByText("Rød")).toBeInTheDocument();
+  });
 });

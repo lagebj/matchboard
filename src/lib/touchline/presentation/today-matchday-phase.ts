@@ -19,7 +19,7 @@ export const MATCHDAY_VERIFY_WINDOW_MINUTES = 120;
  * may become the preferred Matchday action (D5). */
 export const MATCHDAY_START_LIVE_WINDOW_MINUTES = 45;
 
-export type TodayMatchdayPhase = "PREPARE" | "VERIFY" | "IMMINENT" | "LIVE" | "POST_MATCH";
+export type TodayMatchdayPhase = "PREPARE" | "VERIFY" | "IMMINENT" | "LIVE" | "POST_MATCH" | "CANCELLED";
 
 export type ResolveTodayMatchdayPhaseInput = {
   nowIso: string;
@@ -57,17 +57,30 @@ export function resolveTodayMatchdayPhase(input: ResolveTodayMatchdayPhaseInput)
     return { phase: "LIVE", minutesToKickoff, kickoffPassed: false };
   }
 
-  // 2. Canonical post-match lifecycle — never overridden by kickoff-proximity guesses.
+  // 2. Canonical cancellation — like the post-match check below, never overridden by
+  // kickoff-proximity guesses (AU-A1). A cancelled match is neither "upcoming" (PREPARE/VERIFY/
+  // IMMINENT would invite live-reporting/prep actions) nor a completed result (POST_MATCH would
+  // imply a score/report exists). Checked before the post-match set below since the two are
+  // mutually exclusive in practice, but cancellation is the more specific canonical fact.
+  if (input.lifecycleStatus === "cancelled") {
+    return {
+      phase: "CANCELLED",
+      minutesToKickoff,
+      kickoffPassed: minutesToKickoff != null ? minutesToKickoff < 0 : true,
+    };
+  }
+
+  // 3. Canonical post-match lifecycle — never overridden by kickoff-proximity guesses.
   if (POST_MATCH_LIFECYCLE_STATUSES.has(input.lifecycleStatus)) {
     return { phase: "POST_MATCH", minutesToKickoff, kickoffPassed: minutesToKickoff != null ? minutesToKickoff < 0 : true };
   }
 
-  // 3. Missing kickoff — same-day context with no known time.
+  // 4. Missing kickoff — same-day context with no known time.
   if (minutesToKickoff == null) {
     return { phase: "PREPARE", minutesToKickoff: null, kickoffPassed: false };
   }
 
-  // 4. Positive minutes to kickoff.
+  // 5. Positive minutes to kickoff.
   if (minutesToKickoff >= 0) {
     if (minutesToKickoff > MATCHDAY_VERIFY_WINDOW_MINUTES) {
       return { phase: "PREPARE", minutesToKickoff, kickoffPassed: false };
@@ -78,7 +91,7 @@ export function resolveTodayMatchdayPhase(input: ResolveTodayMatchdayPhaseInput)
     return { phase: "IMMINENT", minutesToKickoff, kickoffPassed: false };
   }
 
-  // 5. Kickoff has passed with no active session and no canonical post-match lifecycle yet.
+  // 6. Kickoff has passed with no active session and no canonical post-match lifecycle yet.
   if (input.canEnterLiveReporting) {
     return { phase: "IMMINENT", minutesToKickoff, kickoffPassed: true };
   }

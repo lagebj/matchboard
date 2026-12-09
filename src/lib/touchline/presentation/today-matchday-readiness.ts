@@ -188,7 +188,7 @@ export type TodayMatchdayAction = {
  * selected player or missing required lineup (D3.11 closing rule).
  */
 export function resolveTodayMatchdayAction(input: {
-  phase: "PREPARE" | "VERIFY" | "IMMINENT" | "LIVE" | "POST_MATCH";
+  phase: "PREPARE" | "VERIFY" | "IMMINENT" | "LIVE" | "POST_MATCH" | "CANCELLED";
   readiness: TodayMatchdayReadiness;
   canEnterLiveReporting: boolean;
   startLiveHref: string;

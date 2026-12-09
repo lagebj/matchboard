@@ -126,6 +126,46 @@ describe("resolveTodayMatchdayPhase", () => {
     expect(result.phase).toBe("PREPARE");
     expect(result.kickoffPassed).toBe(true);
   });
+
+  // AU-A1 regression: a cancelled match must never be read as upcoming (which would otherwise
+  // let `resolveTodayMatchdayAction()`'s IMMINENT branch offer "Start live reporting" on a match
+  // that cannot happen) or as a completed result.
+  it("resolves CANCELLED for a cancelled match within the imminent kickoff window, never IMMINENT", () => {
+    const result = resolveTodayMatchdayPhase({
+      nowIso: NOW_ISO,
+      startsAtIso: startsAtMinutesFromNow(10),
+      lifecycleStatus: "cancelled",
+      hasActiveLiveSession: false,
+      canEnterLiveReporting: true,
+    });
+    expect(result.phase).toBe("CANCELLED");
+    expect(result.kickoffPassed).toBe(false);
+  });
+
+  it("resolves CANCELLED for a cancelled match whose kickoff has already passed", () => {
+    const result = resolveTodayMatchdayPhase({
+      nowIso: NOW_ISO,
+      startsAtIso: startsAtMinutesFromNow(-30),
+      lifecycleStatus: "cancelled",
+      hasActiveLiveSession: false,
+      canEnterLiveReporting: true,
+    });
+    expect(result.phase).toBe("CANCELLED");
+    expect(result.kickoffPassed).toBe(true);
+  });
+
+  it("resolves CANCELLED for a cancelled match with no known kickoff time", () => {
+    const result = resolveTodayMatchdayPhase({
+      nowIso: NOW_ISO,
+      startsAtIso: null,
+      lifecycleStatus: "cancelled",
+      hasActiveLiveSession: false,
+      canEnterLiveReporting: false,
+    });
+    expect(result.phase).toBe("CANCELLED");
+    expect(result.kickoffPassed).toBe(true);
+    expect(result.minutesToKickoff).toBeNull();
+  });
 });
 
 describe("formatMatchdayCountdown", () => {

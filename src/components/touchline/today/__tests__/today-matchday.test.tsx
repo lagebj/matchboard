@@ -83,4 +83,31 @@ describe("TodayMatchday", () => {
     expect(screen.getByText("2–0")).toBeInTheDocument();
     expect(screen.getByText(/Report complete/)).toBeInTheDocument();
   });
+
+  // AU-A1 regression: a cancelled match reaching Today's Matchday card (e.g. when every same-day
+  // match is cancelled, `selectFeaturedTodayFootballMatch()`'s own quiet-anchor rule) must read as
+  // clearly cancelled — no fabricated score, no FT/outcome, no upcoming-match readiness/countdown
+  // implying prep work still applies to a match that cannot happen.
+  it("shows Cancelled, an em dash, and no readiness copy for a cancelled match", () => {
+    const match = makeMatch({ id: "m1", lifecycleStatus: "cancelled", score: null });
+    render(<TodayMatchday match={match} readiness={READINESS} action={ACTION} nowIso={NOW_ISO} />);
+    expect(screen.getAllByText("Cancelled").length).toBeGreaterThan(0);
+    expect(screen.getByText("—")).toBeInTheDocument();
+    expect(screen.queryByText(/^FT/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Played/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Report incomplete/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/planned$/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Lineup (prepared|not prepared)/)).not.toBeInTheDocument();
+  });
+
+  it("never shows an upcoming kickoff-time countdown for a cancelled match within the imminent window", () => {
+    const match = makeMatch({
+      id: "m1",
+      lifecycleStatus: "cancelled",
+      score: null,
+      startsAt: "2027-03-13T14:10:00.000Z",
+    });
+    render(<TodayMatchday match={match} readiness={READINESS} action={ACTION} nowIso={NOW_ISO} />);
+    expect(screen.queryByText(/Kickoff in/)).not.toBeInTheDocument();
+  });
 });

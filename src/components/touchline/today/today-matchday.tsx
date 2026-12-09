@@ -63,6 +63,11 @@ export function TodayMatchday({
   // defect was the literal "FT" word implying a final result, not the score number itself.
   const isDone = match.lifecycleStatus === "done";
   const postMatchStatusWord = isDone ? "FT" : match.lifecycleStatus === "report_incomplete" ? "Report incomplete" : "Played";
+  // AU-A1: a cancelled match is neither upcoming (no countdown/prep readiness, which could
+  // otherwise invite a "Start live reporting"/prep action on a match that cannot happen) nor a
+  // completed result (no score, no FT/outcome) — distinct from both branches below, never
+  // collapsed into either (`resolveTodayMatchdayPhase()`'s matching "CANCELLED" phase).
+  const isCancelled = phase === "CANCELLED";
   const kickoffTime = match.startsAt ? formatKickoffTime(new Date(match.startsAt)) : null;
   const countdown = headerCountdown(phase, minutesToKickoff);
   const metaParts = [match.venueLabel, match.containerLabel].filter(Boolean);
@@ -71,9 +76,11 @@ export function TodayMatchday({
     <Surface variant="active" padding="md" className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
         <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--accent)]">
-          {isPostMatch ? "Today's match" : "Matchday"}
+          {isCancelled ? "Cancelled" : isPostMatch ? "Today's match" : "Matchday"}
         </p>
-        <span className="text-xs text-[var(--text-muted)]">{countdown ?? (isPostMatch ? null : kickoffTime)}</span>
+        <span className="text-xs text-[var(--text-muted)]">
+          {countdown ?? (isPostMatch || isCancelled ? null : kickoffTime)}
+        </span>
       </div>
 
       <div className="flex items-start justify-between gap-3">
@@ -88,6 +95,8 @@ export function TodayMatchday({
           <span className="font-mono text-[18px] font-semibold text-[var(--foreground)]">
             {match.score ? `${match.score.own}\u2013${match.score.opponent}` : "\u2014"}
           </span>
+        ) : isCancelled ? (
+          <span className="font-mono text-[18px] font-semibold text-[var(--foreground)]">{"\u2014"}</span>
         ) : (
           countdown && kickoffTime && (
             <span className="text-sm font-semibold text-[var(--foreground)]">{kickoffTime}</span>
@@ -101,6 +110,10 @@ export function TodayMatchday({
           {match.containerLabel ? ` · ${match.containerLabel}` : ""}
           {isDone ? " · Report complete" : ""}
         </p>
+      ) : isCancelled ? (
+        <p className="text-[13px] text-[var(--text-soft)]">
+          Cancelled{match.containerLabel ? ` · ${match.containerLabel}` : ""}
+        </p>
       ) : (
         <div className="flex flex-col gap-1 text-[13px] text-[var(--text-soft)]">
           <p>{formatSquadPlannedLine(readiness.selection)}</p>
@@ -111,7 +124,7 @@ export function TodayMatchday({
         </div>
       )}
 
-      {!isPostMatch && action.detail && (
+      {!isPostMatch && !isCancelled && action.detail && (
         <div className="flex flex-col gap-0.5 rounded-[var(--tl-c-radius-inner,8px)] border border-[var(--border-subtle)] bg-[var(--tl-c-surface)] px-3 py-2">
           <p className="text-[13px] font-semibold text-[var(--foreground)]">{action.title}</p>
           <p className="text-[12px] text-[var(--text-muted)]">{action.detail}</p>
