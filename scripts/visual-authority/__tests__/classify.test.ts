@@ -53,6 +53,51 @@ describe("classify", () => {
     const result = classify(["src/lib/foo.ts", "src/app/dev/ui-lab/gate-b/b01-planned-ready/fixtures.ts", "README.md"]);
     expect(result.applicable).toBe(true);
   });
+
+  /**
+   * Gate G AU-D1a remediation (PR #888): a test-only file nested under a broad
+   * APPLICABLE_PREFIXES directory can never change what gets rendered or captured — it is never
+   * imported by a production component, a UI Lab candidate page, or the capture script. Matching
+   * it anyway made an unrelated test-only PR inherit the whole registry's unresolved approval
+   * debt via resolve-approval.mjs's unscopedScenarioIds() fallback (no scenario ever lists a test
+   * file as its own componentOwners entry).
+   */
+  it("a new test file nested under a shared Touchline component directory is NOT applicable on its own", () => {
+    const result = classify(["src/components/touchline/player/__tests__/player-position-map-widget.test.tsx"]);
+    expect(result.applicable).toBe(false);
+  });
+
+  it("a .test.ts file (not under __tests__/) under a UI Lab candidate directory is NOT applicable on its own", () => {
+    const result = classify(["src/app/dev/ui-lab/gate-b/b01-planned-ready/page.test.tsx"]);
+    expect(result.applicable).toBe(false);
+  });
+
+  it("a match-detail component's own __tests__ file is NOT applicable on its own", () => {
+    const result = classify(["src/components/matches/match-detail/__tests__/match-identity-card.test.tsx"]);
+    expect(result.applicable).toBe(false);
+  });
+
+  it("a real production component change under the same directory as a test file remains applicable", () => {
+    const result = classify([
+      "src/components/touchline/player/player-position-map-widget.tsx",
+      "src/components/touchline/player/__tests__/player-position-map-widget.test.tsx",
+    ]);
+    expect(result.applicable).toBe(true);
+  });
+
+  it("a real UI Lab candidate page change remains applicable even alongside its own test file", () => {
+    const result = classify([
+      "src/app/dev/ui-lab/gate-b/b01-planned-ready/page.tsx",
+      "src/app/dev/ui-lab/gate-b/b01-planned-ready/__tests__/page.test.tsx",
+    ]);
+    expect(result.applicable).toBe(true);
+    expect(result.scenarios).toContain("gate-b/b01-planned-ready");
+  });
+
+  it("the ui-lab-visual-review.mjs script's own test file is NOT itself applicable (only the real script is)", () => {
+    const result = classify(["scripts/visual-authority/__tests__/classify.test.ts"]);
+    expect(result.applicable).toBe(false);
+  });
 });
 
 describe("classifyLightweightDeployEligibility", () => {
