@@ -25,6 +25,18 @@ function isUiLabManifestOrAttestation(path) {
 
 function matchedRule(path) {
   if (APPLICABLE_EXACT.has(path)) return `exact path: ${path}`;
+  // A test file can never change what gets rendered or captured — it is never imported by a
+  // production component, a UI Lab candidate page, or scripts/ui-lab-visual-review.mjs itself.
+  // Matching it anyway (e.g. a brand-new __tests__ file nested under one of the broad
+  // APPLICABLE_PREFIXES below) was a real governance defect (Gate G AU-D1a remediation, PR #888):
+  // it made classify() report `applicable: true` for a diff that touches no rendered content at
+  // all, which in turn made resolve-approval.mjs's unscopedScenarioIds() fall back to evaluating
+  // every scenario in the entire registry (since a test file is never any scenario's own
+  // componentOwners entry), surfacing unrelated, pre-existing scenario staleness on a PR that
+  // never touched that scenario's rendered content. A PR that also changes the real page/
+  // component a test exercises is still applicable via that file's own path, unaffected by this
+  // exclusion.
+  if (isTestFile(path)) return null;
   for (const prefix of APPLICABLE_PREFIXES) {
     if (path.startsWith(prefix)) return `prefix: ${prefix}`;
   }
