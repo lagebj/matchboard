@@ -12,7 +12,7 @@ merges.
 | `AU-A2` | G1 | `MERGED` | [#882](https://github.com/lagebj/matchboard/pull/882) @ `3fcefafdf86d5c640793de6a87fb0de0cd368492` | Round Board / Today decision anatomy (A03-S1..S4). See "AU-A2" below. |
 | `AU-D2` | G1 | `MERGED` | [#883](https://github.com/lagebj/matchboard/pull/883) @ `8351ec16a427f8d7e61c6abeed443d989daac6d7` | Player Detail match coverage. Gate F's `ALREADY_CONFORMANT` classification was component-level only — the production loader had a real end-to-end gap. See "AU-D2" below. |
 | `AU-D5` | G1 | `MERGED` | [#884](https://github.com/lagebj/matchboard/pull/884) @ `66397249e231937873f28095e51a38e7ecc94b22` | Evidence lineage / supersession display (`GATE-D-W1-D09-LINEAGE`, `GATE-D-W1-D09-AMBIGUOUS`) in the Player Detail Evidence tab. See "AU-D5" below. |
-| `AU-A1` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | (this PR) | Match identity/lifecycle presentation conformance (A01, A02) and the disclosed cancelled-state regression gap. See "AU-A1" below. |
+| `AU-A1` | G1 | `MERGED` | [#886](https://github.com/lagebj/matchboard/pull/886) @ `7ea70cc3008e4b28c7ed7b739ba3e0462dc7b596` | Match identity/lifecycle presentation conformance (A01, A02), the disclosed cancelled-state regression gap, and a PR-review remediation round for cancellation precedence in Today's Matchday action/phase. See "AU-A1" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -776,6 +776,8 @@ change.
 unstarted; this record does not pick the next one.
 
 ## `AU-A1` — Match identity/lifecycle presentation conformance (A01, A02)
+
+**Status (2026-12-09 reconciliation):** `MERGED` as [#886](https://github.com/lagebj/matchboard/pull/886) @ `7ea70cc3008e4b28c7ed7b739ba3e0462dc7b596`. The row and section below (including the "PR #886 remediation" subsection) previously read `IMPLEMENTED_AWAITING_REVIEW` because they were written in that same PR, before merge — this reconciliation only updates the status to reflect the merge that has since happened (mirroring the same correction already applied to `AU-A2`/`AU-D2`/`AU-D5` above); it adds no new verification claim beyond what the PR's own record (below) already stated. The Visual Authority Gate's `AWAITING_APPROVAL` scenarios recorded in the remediation subsection were necessarily re-approved by the owner before this PR could merge (the gate is a required, merge-blocking check per ADR-0159) — this document does not separately re-verify that approval's content, only that the merge itself happened.
 
 **Gate F classification:** `ALREADY_CONFORMANT` (`PRODUCTION_ADOPTION_MATRIX.md`,
 `PRODUCTION_CONTRACTS.md`) for A01/A02, naming `src/components/touchline/match/
