@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import type { OrgFilterMode } from "@/lib/tenancy/resolve-org-filter";
 import { normalizeCanonicalPosition } from "@/domain/positions/canonical-aliases";
+import { hasMatchKickedOff } from "@/lib/selection/planning-boundary";
 
 /**
  * One match's actual positional usage for one player — "actual completed-match positional
@@ -41,6 +42,19 @@ export type PlayerMatchPositionUsage = {
  * accumulates persistent evidence for a borrowing group's own players (ADR-0106); this query
  * only ever selects on `playerId`, so a guest-only row (`playerId: null`) can never match.
  *
+ * Gate G AU-D1a remediation: also excludes an interval attached to a match whose own recorded
+ * lifecycle contradicts "this is a completed-or-in-progress football match" — a `CANCELLED`
+ * match, or one whose scheduled `startsAt` has not yet passed `now` (the real `hasMatchKickedOff()`
+ * instant check, reused unchanged from `planning-boundary.ts`, the same canonical predicate
+ * `get-player-match-history.ts`'s own F883-05 fix already applies to the Player Detail Matches
+ * tab — never a second, independent lifecycle interpretation). A `LIVE` (kicked-off, not yet
+ * reported) match's intervals ARE eligible: ADR-0164 makes canonical actual-position evidence
+ * independent of report completion, and a live-reporting interval is already a real, recorded
+ * fact the instant it is created, not a projection of a future or hypothetical event. Applied
+ * once, at this shared boundary, before the final per-player `.slice()` — over the complete
+ * fetched candidate set, never a bounded/oversampled one (the exact invariant PR #883's F883-07
+ * remediation established for the sibling Matches-tab loader).
+ *
  * Ordered most-recent-first per player, capped at `queryLimitPerPlayer` matches (the contract's
  * `recentMatchWindow` upper query bound) applied after grouping — or, when a caller passes the
  * explicit `"unbounded"` sentinel (PR #883 F883-07), not capped at all. The underlying
@@ -58,6 +72,7 @@ export async function getPlayersActualPositionHistory(
   playerIds: string[],
   orgFilter: OrgFilterMode,
   queryLimitPerPlayer: number | "unbounded" = 40,
+  now: Date = new Date(),
 ): Promise<Map<string, PlayerMatchPositionUsage[]>> {
   const result = new Map<string, PlayerMatchPositionUsage[]>();
   if (orgFilter.type !== "org" || playerIds.length === 0) return result;
@@ -87,19 +102,19 @@ export async function getPlayersActualPositionHistory(
     leagueMatchIds.length > 0
       ? db.match.findMany({
           where: { id: { in: leagueMatchIds }, organisationId: orgFilter.organisationId },
-          select: { id: true, startsAt: true },
+          select: { id: true, startsAt: true, status: true },
         })
       : Promise.resolve([]),
     eventMatchIds.length > 0
       ? db.eventMatch.findMany({
           where: { id: { in: eventMatchIds }, organisationId: orgFilter.organisationId },
-          select: { id: true, startsAt: true },
+          select: { id: true, startsAt: true, status: true },
         })
       : Promise.resolve([]),
   ]);
 
-  const leagueDateById = new Map(leagueMatches.map((m) => [m.id, m.startsAt]));
-  const eventDateById = new Map(eventMatches.map((m) => [m.id, m.startsAt]));
+  const leagueMetaById = new Map(leagueMatches.map((m) => [m.id, { startsAt: m.startsAt, status: m.status }]));
+  const eventMetaById = new Map(eventMatches.map((m) => [m.id, { startsAt: m.startsAt, status: m.status }]));
 
   // playerId -> matchKey -> usage.
   const byPlayerAndMatch = new Map<string, Map<string, PlayerMatchPositionUsage>>();
@@ -108,8 +123,14 @@ export async function getPlayersActualPositionHistory(
     if (!interval.playerId) continue; // guest-attributed row — never matched by this query anyway.
     const isLeague = Boolean(interval.matchId);
     const key = isLeague ? interval.matchId! : interval.eventMatchId!;
-    const playedAt = isLeague ? leagueDateById.get(key) : eventDateById.get(key);
-    if (!playedAt) continue; // match not found under this org filter — skip defensively, never throw.
+    const meta = isLeague ? leagueMetaById.get(key) : eventMetaById.get(key);
+    if (!meta) continue; // match not found under this org filter — skip defensively, never throw.
+    const playedAt = meta.startsAt;
+
+    // A cancelled match, or one that has not yet kicked off, never contributes actual-position
+    // evidence — see the function-level doc comment above for why this reuses
+    // `hasMatchKickedOff()` rather than inventing a second lifecycle interpretation.
+    if (meta.status === "CANCELLED" || !hasMatchKickedOff(playedAt, now)) continue;
 
     // ADR-0154 §13: normalized, but NEVER spread -- a sided exact code (LCM minutes) stays its
     // own distinct evidence, never aggregated into its unsided sibling (CM).
@@ -154,7 +175,8 @@ export async function getPlayerActualPositionHistory(
   playerId: string,
   orgFilter: OrgFilterMode,
   queryLimit: number | "unbounded" = 40,
+  now: Date = new Date(),
 ): Promise<PlayerMatchPositionUsage[]> {
-  const map = await getPlayersActualPositionHistory([playerId], orgFilter, queryLimit);
+  const map = await getPlayersActualPositionHistory([playerId], orgFilter, queryLimit, now);
   return map.get(playerId) ?? [];
 }

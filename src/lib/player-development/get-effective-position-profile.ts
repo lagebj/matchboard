@@ -44,7 +44,7 @@ export async function getEffectivePlayerPositionProfilesForPlayers(
       where: { id: { in: playerIds }, organisationId: orgFilter.organisationId },
       select: { id: true, primaryPosition: true, secondaryPosition: true, tertiaryPosition: true },
     }),
-    getPlayersActualPositionHistory(playerIds, orgFilter),
+    getPlayersActualPositionHistory(playerIds, orgFilter, 40, now),
     getObservationSignalsForPlayers(playerIds, orgFilter),
   ]);
 

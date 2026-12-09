@@ -6,6 +6,7 @@ import {
   getEffectivePlayerPositionProfileForPlayer,
   getEffectivePlayerPositionProfilesForPlayers,
 } from "../get-effective-position-profile";
+import { buildPositionMapEntries } from "@/lib/touchline/presentation/player-position-map-adapter";
 
 let db: PrismaClient;
 let fixture: TestFixtureIds;
@@ -193,5 +194,43 @@ describe("getEffectivePlayerPositionProfilesForPlayers", () => {
       await getEffectivePlayerPositionProfilesForPlayers([player.id], orgFilterFor(own.organisationId))
     ).get(player.id)!;
     expect(ownOrgProfile.primary).toBe("CB");
+  });
+
+  /**
+   * Gate G AU-D1a remediation: proves the lifecycle-eligibility fix reaches all the way to the
+   * real production adapter's output, not only the lower loader. Strong CB evidence attached
+   * entirely to a cancelled match must produce neither a CB entry in the effective profile nor a
+   * CB position dot once that same, real (unmocked) profile is passed through
+   * `buildPositionMapEntries()`.
+   */
+  it("ineligible evidence produces neither a profile entry nor a position-map dot for that position", async () => {
+    const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+    const player = own.players[0];
+    const matchId = Object.values(own.matches)[0];
+
+    await db.player.update({ where: { id: player.id }, data: { primaryPosition: "ST", secondaryPosition: null, tertiaryPosition: null } });
+    await db.match.update({ where: { id: matchId }, data: { status: "CANCELLED" } });
+    await db.actualPositionInterval.create({
+      data: {
+        organisationId: own.organisationId,
+        matchId,
+        playerId: player.id,
+        position: "CB",
+        startedAtMs: 0,
+        endedAtMs: 70 * 60 * 1000,
+        source: "STARTING_LINEUP",
+      },
+    });
+
+    const profile = (
+      await getEffectivePlayerPositionProfilesForPlayers([player.id], orgFilterFor(own.organisationId))
+    ).get(player.id)!;
+    expect(profile.positions.find((p) => p.positionId === "CB")).toBeUndefined();
+
+    const mapEntries = buildPositionMapEntries(profile);
+    expect(mapEntries.find((e) => e.positionCode === "CB")).toBeUndefined();
+    // The declared primary (ADR-0154 normalizes "ST" to canonical "CF") is unaffected by the
+    // ineligible CB evidence either way.
+    expect(mapEntries.find((e) => e.positionCode === "CF")).toBeDefined();
   });
 });
