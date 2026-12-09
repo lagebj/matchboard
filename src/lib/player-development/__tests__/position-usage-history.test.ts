@@ -7,6 +7,23 @@ import { getPlayerActualPositionHistory, getPlayersActualPositionHistory } from 
 let db: PrismaClient;
 let fixture: TestFixtureIds;
 let orgFilter: OrgFilterMode;
+let freshFixtureCounter = 0;
+
+/** `Team.name` is globally unique, not per-organisation — a second `seedTestFixture()` call in
+ * the same test file needs team names distinct from the default fixture's ("Bla"/"Hvit"/"Rod"). */
+function freshFixtureTeams() {
+  freshFixtureCounter += 1;
+  return [{ name: `AU-D1a Usage Fixture Team ${freshFixtureCounter}` }];
+}
+
+function orgFilterFor(organisationId: string): OrgFilterMode {
+  return {
+    type: "org",
+    filter: { organisationId },
+    filterNullable: { organisationId },
+    organisationId,
+  };
+}
 
 vi.mock("@/lib/db", () => ({
   get db() {
@@ -132,5 +149,70 @@ describe("getPlayersActualPositionHistory", () => {
 
     expect(single).toEqual(batch.get(player.id));
     expect(single.find((u) => u.matchKey === matchId)!.minutesByPosition.GK).toBe(45);
+  });
+
+  /**
+   * AU-D1a (Gate G) verification: a sided exact tactical position (ADR-0154) must stay its own
+   * distinct evidence bucket, never aggregated into its unsided sibling — `LCB` minutes and `RCB`
+   * minutes for the same player/match are two separate entries, not one combined `CB` total.
+   */
+  it("keeps LCB and RCB minutes as two distinct buckets within the same match, never merged into CB", async () => {
+    const player = fixture.players[8];
+    const matchId = Object.values(fixture.matches)[0];
+
+    await db.actualPositionInterval.create({
+      data: {
+        organisationId: fixture.organisationId,
+        matchId,
+        playerId: player.id,
+        position: "LCB",
+        startedAtMs: 0,
+        endedAtMs: 20 * 60 * 1000,
+        source: "STARTING_LINEUP",
+      },
+    });
+    await db.actualPositionInterval.create({
+      data: {
+        organisationId: fixture.organisationId,
+        matchId,
+        playerId: player.id,
+        position: "RCB",
+        startedAtMs: 20 * 60 * 1000,
+        endedAtMs: 40 * 60 * 1000,
+        source: "STARTING_LINEUP",
+      },
+    });
+
+    const result = await getPlayersActualPositionHistory([player.id], orgFilter);
+    const usage = result.get(player.id)!.find((u) => u.matchKey === matchId)!;
+
+    expect(usage.minutesByPosition.LCB).toBe(20);
+    expect(usage.minutesByPosition.RCB).toBe(20);
+    expect(usage.minutesByPosition.CB).toBeUndefined();
+  });
+
+  it("discloses no actual-position history at all for a player queried under another organisation's filter", async () => {
+    const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+    const other = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+    const player = own.players[0];
+    const matchId = Object.values(own.matches)[0];
+
+    await db.actualPositionInterval.create({
+      data: {
+        organisationId: own.organisationId,
+        matchId,
+        playerId: player.id,
+        position: "CB",
+        startedAtMs: 0,
+        endedAtMs: 40 * 60 * 1000,
+        source: "STARTING_LINEUP",
+      },
+    });
+
+    const wrongOrgResult = await getPlayersActualPositionHistory([player.id], orgFilterFor(other.organisationId));
+    expect(wrongOrgResult.get(player.id) ?? []).toEqual([]);
+
+    const ownOrgResult = await getPlayersActualPositionHistory([player.id], orgFilterFor(own.organisationId));
+    expect(ownOrgResult.get(player.id)!.some((u) => u.matchKey === matchId)).toBe(true);
   });
 });

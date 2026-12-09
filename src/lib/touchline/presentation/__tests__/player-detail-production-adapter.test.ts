@@ -282,6 +282,58 @@ describe("buildOverviewInput", () => {
     expect(input.currentStory).toBeNull();
   });
 
+  /**
+   * Gate G AU-D1a (GATE-D-W1-D01-DIVERGING): recorded evidence can rank a different position
+   * above the declared primary (e.g. the effective profile's rank-1 is `RB` while the coach's
+   * real declared primary, as recorded elsewhere, is still `CB`) without any automatic promotion
+   * having actually happened. Absent a real `POSITION_PROFILE_EVOLUTION` `DecisionRecord`, the
+   * Current story selector must never fabricate a "position updated" claim — divergent evidence
+   * stays inspectable via the position map/support bands, never presented as a settled change.
+   */
+  it("never fabricates a position-change claim when evidence diverges from declared but no automatic promotion record exists", () => {
+    const divergingProfile = makeProfile({
+      primary: "RB",
+      secondary: "CB",
+      positions: [
+        {
+          positionId: "RB",
+          rank: 1,
+          supportBand: "STRONG",
+          confidence: "MEDIUM",
+          sources: { coachDeclared: false, appearances: 4, minutes: 160, recentAppearances: 4, lastPlayedAt: new Date(), observations: 0 },
+        },
+        {
+          positionId: "CB",
+          rank: 2,
+          supportBand: "ESTABLISHED",
+          confidence: "HIGH",
+          sources: { coachDeclared: true, appearances: 2, minutes: 70, recentAppearances: 2, lastPlayedAt: new Date(), observations: 0 },
+        },
+      ],
+    });
+    const input = buildOverviewInput({
+      playerId: "p1",
+      orgSlug: "test-club",
+      seasonStats: { actualAppearances: 0, goals: 0, assists: 0, plannedButAbsent: 0 },
+      recentOpportunity: null,
+      profile: divergingProfile,
+      activeFocus: null,
+      latestObservation: null,
+      matchHistory: [],
+      currentDeclaredPrimaryPosition: "CB",
+      positionEvolutionRecord: null,
+    });
+
+    // No fabricated "primary position updated" headline.
+    expect(input.currentStory).toBeNull();
+    // The divergence itself remains fully inspectable through the real effective-position map —
+    // both the declared position (CB, still ranked, still coachDeclared) and the stronger
+    // evidence-derived position (RB) are present, neither suppressed nor silently overridden.
+    const mapEntries = buildPositionMapEntries(divergingProfile);
+    expect(mapEntries.find((e) => e.positionCode === "RB")).toMatchObject({ rank: 1, supportBand: "STRONG" });
+    expect(mapEntries.find((e) => e.positionCode === "CB")).toMatchObject({ rank: 2, supportBand: "ESTABLISHED" });
+  });
+
   it("surfaces a development focus with a recent supporting observation as currentStory", () => {
     const now = new Date("2026-10-06T00:00:00Z");
     const input = buildOverviewInput({

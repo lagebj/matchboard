@@ -30,6 +30,23 @@ describe("computeEffectivePlayerPositionProfile — coach declaration (creation-
     expect(profile.positions[0].sources.coachDeclared).toBe(true);
   });
 
+  /**
+   * Gate G AU-D1a: a declaration-only position must still be honest about its own evidence
+   * sample — it must not borrow a fabricated `STRONGEST`/`HIGH` certainty from zero recorded
+   * appearances. (The Manage tab's own `PlayerPositionProfile` editor deliberately renders every
+   * declared position as `STRONGEST`/`HIGH` as an explicit, captioned "this is the coach's stated
+   * declaration" convention — a different widget, a different question. This effective-profile
+   * engine, which Overview's blended map consumes, must answer "how much evidence actually
+   * supports this" honestly instead.)
+   */
+  it("a declaration with zero match evidence gets an honest support band and LOW confidence, never a fabricated STRONGEST/HIGH", () => {
+    const declared: DeclaredPositions = { primary: "ST", secondary: null, tertiary: null };
+    const profile = computeEffectivePlayerPositionProfile(declared, []);
+    expect(profile.positions[0].supportBand).not.toBe("STRONGEST");
+    expect(profile.positions[0].confidence).toBe("LOW");
+    expect(profile.positions[0].sources.appearances).toBe(0);
+  });
+
   it("coach-declared secondary exists and ranks below primary with no contradicting evidence", () => {
     const declared: DeclaredPositions = { primary: "ST", secondary: "LW", tertiary: null };
     const profile = computeEffectivePlayerPositionProfile(declared, []);

@@ -10,6 +10,23 @@ import {
 let db: PrismaClient;
 let fixture: TestFixtureIds;
 let orgFilter: OrgFilterMode;
+let freshFixtureCounter = 0;
+
+/** `Team.name` is globally unique, not per-organisation — a second `seedTestFixture()` call in
+ * the same test file needs team names distinct from the default fixture's ("Bla"/"Hvit"/"Rod"). */
+function freshFixtureTeams() {
+  freshFixtureCounter += 1;
+  return [{ name: `AU-D1a Fixture Team ${freshFixtureCounter}` }];
+}
+
+function orgFilterFor(organisationId: string): OrgFilterMode {
+  return {
+    type: "org",
+    filter: { organisationId },
+    filterNullable: { organisationId },
+    organisationId,
+  };
+}
 
 vi.mock("@/lib/db", () => ({
   get db() {
@@ -103,5 +120,78 @@ describe("getEffectivePlayerPositionProfilesForPlayers", () => {
 
     expect(single.primary).toBe(batch.get(player.id)!.primary);
     expect(single.positions).toEqual(batch.get(player.id)!.positions);
+  });
+
+  /**
+   * AU-D1a (Gate G) verification: sided exact tactical positions (ADR-0154) must remain distinct
+   * identities through the full effective-profile pipeline, never collapsed onto their unsided
+   * sibling — e.g. `LCB` and `RCB` evidence for the same player must produce two separate profile
+   * entries, not one merged `CB` entry.
+   */
+  it("preserves LCB and RCB as two distinct profile entries, never merged into CB", async () => {
+    const player = fixture.players[11];
+    const [matchIdA, matchIdB] = Object.values(fixture.matches);
+
+    await db.player.update({ where: { id: player.id }, data: { primaryPosition: "CB" } });
+    await db.actualPositionInterval.create({
+      data: {
+        organisationId: fixture.organisationId,
+        matchId: matchIdA,
+        playerId: player.id,
+        position: "LCB",
+        startedAtMs: 0,
+        endedAtMs: 40 * 60 * 1000,
+        source: "STARTING_LINEUP",
+      },
+    });
+    await db.actualPositionInterval.create({
+      data: {
+        organisationId: fixture.organisationId,
+        matchId: matchIdB,
+        playerId: player.id,
+        position: "RCB",
+        startedAtMs: 0,
+        endedAtMs: 40 * 60 * 1000,
+        source: "STARTING_LINEUP",
+      },
+    });
+
+    const profile = (await getEffectivePlayerPositionProfilesForPlayers([player.id], orgFilter)).get(player.id)!;
+    const positionIds = profile.positions.map((p) => p.positionId);
+
+    expect(positionIds).toContain("LCB");
+    expect(positionIds).toContain("RCB");
+    expect(new Set(positionIds).size).toBe(positionIds.length); // no duplicate identity for the same position
+  });
+
+  it("discloses no evidence at all for a player queried under another organisation's filter", async () => {
+    const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+    const other = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+    const player = own.players[0];
+    const matchId = Object.values(own.matches)[0];
+
+    await db.player.update({ where: { id: player.id }, data: { primaryPosition: "CB" } });
+    await db.actualPositionInterval.create({
+      data: {
+        organisationId: own.organisationId,
+        matchId,
+        playerId: player.id,
+        position: "CB",
+        startedAtMs: 0,
+        endedAtMs: 40 * 60 * 1000,
+        source: "STARTING_LINEUP",
+      },
+    });
+
+    const wrongOrgProfile = (
+      await getEffectivePlayerPositionProfilesForPlayers([player.id], orgFilterFor(other.organisationId))
+    ).get(player.id)!;
+    expect(wrongOrgProfile.positions).toEqual([]);
+    expect(wrongOrgProfile.primary).toBeNull();
+
+    const ownOrgProfile = (
+      await getEffectivePlayerPositionProfilesForPlayers([player.id], orgFilterFor(own.organisationId))
+    ).get(player.id)!;
+    expect(ownOrgProfile.primary).toBe("CB");
   });
 });
