@@ -1271,8 +1271,10 @@ mocking the effective-profile service itself:**
 
 All pre-existing tests in every file this round touched — including `get-player-match-history.test.ts`'s
 full 34-test suite (AU-D2, confirmed unaffected, defense-in-depth) — pass unmodified. Full
-`npm test` (both vitest configs), remediation round: 879 test files, 8892 tests, zero failures.
-`npx tsc --noEmit` clean; targeted `eslint` on every touched file clean.
+`npm test` (both vitest configs) after merging PR #889's governance fix into this branch: 879 test
+files, 8898 tests, zero failures (includes #889's own 6 new `classify.test.ts` cases). `npx tsc
+--noEmit` clean; `npm run lint` clean (3 pre-existing, unrelated warnings in
+`compute-plan-integrity.ts`); `npm run docs:check`/`npm run terminology:check` clean.
 
 ### Classification
 
@@ -1321,8 +1323,9 @@ committed only on this PR's branch would have no effect on this PR's own evaluat
 applicability matching, with 6 new regression tests proving both the exclusion (a test file alone
 is not applicable) and that it never swallows a real change (a production file remains applicable
 alongside its own test file). Sequenced ahead of this PR per the repository's sequential-PR
-delivery discipline; this PR's own gate re-evaluates correctly once #889 merges and a new commit
-lands here.
+delivery discipline. **Merged** 2026-12-09 — `main` now carries the fix; this branch has merged
+`main` back in (so the `ARR-0058` link below resolves from this branch too), and this PR's own
+gate will report its real, corrected result on its next push.
 
 **A second, deeper finding was disclosed, not fixed, during the same investigation:** `run-gate.mjs`'s
 scenario fingerprint computation and `status-report.mjs`'s own, separate fingerprint computation
@@ -1337,7 +1340,7 @@ PR's actual diff before any fingerprint is ever computed — ARR-0058's defect w
 for a future PR whose diff genuinely causes `A01`/`A02` (or another pre-scoped-export scenario) to
 be evaluated.
 
-**Actual effective state for this PR, once #889 merges:** `NOT_APPLICABLE` — this PR touches no
+**Actual effective state for this PR:** `NOT_APPLICABLE` — this PR touches no
 `src/components/touchline/**`, `src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`,
 `src/app/touchline.css`, `candidate_manifest.json`, or `capture-attestation.json` *production*
 file; its one touchline-prefixed file is the test file the #889 fix excludes. The 14-role
