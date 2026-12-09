@@ -143,8 +143,11 @@ export function TodayMatchday({
         {/* Lineup review always points at the match/event detail page, where League and Event
             lineups are both canonically reviewed — no second lineup route is introduced. There
             is no canonical, distinctly-persisted tactics record or route in the domain model, so
-            no "Review tactics" action is offered here (D7 — never fabricate one). */}
-        {action.kind !== "MISSING_LINEUP" && (
+            no "Review tactics" action is offered here (D7 — never fabricate one). Never shown for
+            a cancelled match (AU-A1 remediation): there is no lineup to review for a match that
+            cannot happen, and the primary "Open match" action above already points at the same
+            destination. */}
+        {!isCancelled && action.kind !== "MISSING_LINEUP" && (
           <TouchlineButton as={Link} href={match.href} variant="ghost" size="sm">
             Review lineup
           </TouchlineButton>

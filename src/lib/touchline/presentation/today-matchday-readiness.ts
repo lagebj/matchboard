@@ -186,6 +186,12 @@ export type TodayMatchdayAction = {
  * Resolves the single Matchday primary action from readiness + phase, following the exact
  * priority order in D3.11. Never lets "Start live reporting" outrank a known unavailable
  * selected player or missing required lineup (D3.11 closing rule).
+ *
+ * `CANCELLED` short-circuits before any of that priority order (AU-A1 remediation): none of
+ * "prepare lineup," "review squad," "set up tactics," a planning decision, or "start live
+ * reporting" is ever a valid recommendation for a match that cannot happen, regardless of what
+ * readiness/blocking/decision signals happen to say. The only safe, honest action is opening the
+ * match's own page.
  */
 export function resolveTodayMatchdayAction(input: {
   phase: "PREPARE" | "VERIFY" | "IMMINENT" | "LIVE" | "POST_MATCH" | "CANCELLED";
@@ -196,6 +202,17 @@ export function resolveTodayMatchdayAction(input: {
   availabilityReviewHref: string;
   lineupReviewHref: string;
 }): TodayMatchdayAction {
+  if (input.phase === "CANCELLED") {
+    return {
+      kind: "REVIEW_MATCH",
+      title: "Match details",
+      detail: null,
+      actionLabel: "Open match",
+      actionHref: input.reviewHref,
+      consumedSignalId: null,
+    };
+  }
+
   const { readiness } = input;
 
   // 1. Hard match-scoped blocker.

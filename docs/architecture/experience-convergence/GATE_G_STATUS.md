@@ -902,3 +902,79 @@ throughout.
 
 **Recommended next G1 unit:** per `DEPENDENCY_GRAPH.md`, the remaining Gate F G1 units are
 unstarted; this record does not pick the next one.
+
+### PR #886 remediation (2026-12-09)
+
+An independent review of PR #886 (at HEAD `0ca8d871844c5ebf4501a107126a65d8c5b93b36`) found that
+the original commit's cancellation handling, while correct for the presentation it directly
+touched (readiness copy, countdown, score/outcome), was not enforced consistently across the
+primary-action resolver and the component's secondary control — the exact kind of partial fix
+AU-A1 exists to catch, not reproduce. All three findings were fixed in the same PR before owner
+review.
+
+1. **Incorrect cancelled-match action behavior (RESOLVED).** `resolveTodayMatchdayAction()`
+   evaluated `CANCELLED` through the same hard-blocker/unavailable-player/doubtful-player/
+   missing-lineup/missing-tactics/decision-signal priority order as every other phase, with no
+   short-circuit — so a cancelled match with, e.g., a missing lineup or an unavailable selected
+   player could still recommend `Prepare lineup` or `Review squad`, contradicting the
+   "Cancelled"/em-dash presentation the same commit introduced. Fixed by returning `REVIEW_MATCH`/
+   `"Open match"` (pointed at the existing `reviewHref`, no consumed signal) immediately when
+   `phase === "CANCELLED"`, before any readiness/blocking/decision signal is read. No new
+   `TodayMatchdayAction` kind was introduced; every non-cancelled phase's priority order is
+   unchanged (confirmed by the pre-existing priority-order tests, all passing unmodified).
+2. **Secondary `Review lineup` control still rendered (RESOLVED).** `TodayMatchday`'s secondary
+   action button rendered whenever `action.kind !== "MISSING_LINEUP"` — with finding 1 fixed,
+   a cancelled match's action is `REVIEW_MATCH`, which satisfies that condition, so the ghost
+   "Review lineup" button (pointing at the same `match.href` the primary "Open match" button
+   already uses) would still appear. Fixed by gating it with `!isCancelled && action.kind !==
+   "MISSING_LINEUP"` — a cancelled match now renders exactly one action.
+3. **Cancellation vs. active-live-session precedence (RESOLVED — CANCELLED given precedence).**
+   `resolveTodayMatchdayPhase()` checked `hasActiveLiveSession` before `lifecycleStatus ===
+   "cancelled"`, so a cancelled match with a still-active live session would resolve to `LIVE`,
+   not `CANCELLED`. Investigated rather than assumed: `deriveMatchLifecycleStatus()`
+   (`planning-boundary.ts`) — the canonical lifecycle derivation every other surface in this
+   codebase defers to — checks `matchStatus === "CANCELLED"` unconditionally, before any
+   live/report signal, making cancellation absolutely terminal regardless of live-session state.
+   `checkMatchCancellationGuard()`/`cancelMatchDomain()` (`match-domain.ts`) have no live-session
+   check at all and do not end an active session as a side effect of cancelling a match — so a
+   cancelled match with `hasActiveLiveSession: true` is a real, reachable combination (e.g. a
+   match cancelled mid-session for an emergency), not a hypothetical. Resolved by reordering the
+   checks so cancellation is evaluated first, mirroring `deriveMatchLifecycleStatus()`'s own
+   precedence exactly — this resolver must not re-derive a second, competing answer for the same
+   fact. No live-session persistence or cancellation mutation was changed.
+4. **Regression coverage added:** `today-matchday-readiness.test.ts` (+7: fully-satisfied
+   readiness, missing lineup, unavailable/doubtful players, blocking/decision signals, no
+   `START_LIVE` even when live-entry is available, correct `reviewHref`/no consumed signal — all
+   ignored/overridden by the `CANCELLED` short-circuit); `today-matchday.test.tsx` (+3: exactly one
+   `Open match` link navigating to the supplied destination, the League/Event destination is
+   preserved, and — using a deliberately conflicting `MISSING_LINEUP`-shaped readiness with a
+   `START_LIVE` action passed in — the secondary `Review lineup` control still never renders,
+   proving the component's own gate holds independently of the resolver); `today-matchday-
+   phase.test.ts` (+1: `lifecycleStatus: "cancelled"` with `hasActiveLiveSession: true` resolves to
+   `CANCELLED`, never `LIVE`). All pre-existing tests in every touched file pass unmodified.
+5. **Issue #885 kept separate, unresolved, as instructed** — the upstream League/Event "today
+   matches" queries that make this entire cancelled-match path currently unreachable were not
+   touched in this remediation.
+
+**Verification:** `npx tsc --noEmit` clean; targeted `eslint` on every touched file clean;
+`npm run validate -- --fast` all 13 steps pass (policy-verify `DRIFT` is the expected arm64-host
+advisory, ARR-0037); full `npm test` (both vitest configs) green — 877 test files, 8865 tests,
+zero failures, zero skipped. The real `ui-lab-gate-c` Playwright project (not the default
+`chromium` project — this spec runs under its own no-auth/no-database project against a local
+`next dev` server, confirmed from `playwright.config.ts`) was run locally against every C03
+scenario the Visual Authority Gate flagged (`league/prepare`, `league/verify`, `league/imminent`,
+`event/prepare`, `event/verify`, `event/imminent`) across every required responsive width
+(320/360/390/430/768/1440px): all 45 tests pass, confirming no regression in the PREPARE/VERIFY/
+IMMINENT phases this remediation did not change.
+
+**Visual Authority Gate:** still applicable (this PR touches `src/components/touchline/today/
+today-matchday.tsx`). The gate's check on the original commit reported `AWAITING_APPROVAL` for
+`GATE-C-W1-C03-LEAGUE-PREPARE`/`-VERIFY`/`-IMMINENT` and the matching `EVENT` scenarios — a
+whole-file-fingerprint re-approval requirement triggered by editing a file those scenarios'
+production path shares, not evidence of a visual regression (the Playwright run above confirms
+their actual rendered behavior is unchanged). This remediation does not post `/visual-approve`/
+`/visual-reject` on its own diff; that remains the owner's action against the new HEAD.
+
+**Remaining limitations (unchanged from the original PR #886 record):** `OperationalMatchCard`/
+`NextMatchHero` still has no real production caller; issue #885's reachability gap remains open
+and untouched, as instructed.

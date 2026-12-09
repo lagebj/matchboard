@@ -5,9 +5,16 @@
  * derives the single `TodayMatchdayPhase` that drives Matchday's display language and the
  * "Start live reporting" prominence rule.
  *
- * Canonical lifecycle state always outranks local phase arithmetic (D4) — an active live session
- * always wins, and a canonical post-match lifecycle is never overridden by minute-based guesses
- * about whether the match "must" have finished.
+ * Canonical lifecycle state always outranks local phase arithmetic (D4): a canonical post-match
+ * lifecycle is never overridden by minute-based guesses about whether the match "must" have
+ * finished, and an active live session wins over that arithmetic too — but canonical cancellation
+ * outranks the live-session flag itself (AU-A1 remediation), mirroring
+ * `deriveMatchLifecycleStatus()` (`planning-boundary.ts`), which checks `matchStatus ===
+ * "CANCELLED"` unconditionally before any live/report signal. Cancelling a match has no
+ * live-session guard and does not end an active session as a side effect
+ * (`checkMatchCancellationGuard()`/`cancelMatchDomain()`, `match-domain.ts`), so a cancelled match
+ * with `hasActiveLiveSession: true` is a real, reachable combination, not a defensive-only case —
+ * and this resolver must not re-derive a second, competing answer for it.
  */
 
 import type { MatchLifecycleStatus } from "@/lib/selection/planning-boundary";
@@ -52,22 +59,23 @@ export function resolveTodayMatchdayPhase(input: ResolveTodayMatchdayPhaseInput)
   const minutesToKickoff =
     input.startsAtIso != null ? computeMinutesToKickoff(input.nowIso, input.startsAtIso) : null;
 
-  // 1. Active live session always wins — canonical lifecycle outranks local arithmetic.
-  if (input.hasActiveLiveSession) {
-    return { phase: "LIVE", minutesToKickoff, kickoffPassed: false };
-  }
-
-  // 2. Canonical cancellation — like the post-match check below, never overridden by
-  // kickoff-proximity guesses (AU-A1). A cancelled match is neither "upcoming" (PREPARE/VERIFY/
-  // IMMINENT would invite live-reporting/prep actions) nor a completed result (POST_MATCH would
-  // imply a score/report exists). Checked before the post-match set below since the two are
-  // mutually exclusive in practice, but cancellation is the more specific canonical fact.
+  // 1. Canonical cancellation always wins — including over a stale/orphaned active live session
+  // (AU-A1 remediation; see the module doc comment above for why that combination is real, not
+  // hypothetical). A cancelled match is neither "upcoming" (PREPARE/VERIFY/IMMINENT would invite
+  // live-reporting/prep actions) nor a completed result (POST_MATCH would imply a score/report
+  // exists) nor "live" — checked first, before every other signal.
   if (input.lifecycleStatus === "cancelled") {
     return {
       phase: "CANCELLED",
       minutesToKickoff,
       kickoffPassed: minutesToKickoff != null ? minutesToKickoff < 0 : true,
     };
+  }
+
+  // 2. Active live session always wins over local kickoff arithmetic — canonical lifecycle (the
+  // cancellation check above) still outranks this.
+  if (input.hasActiveLiveSession) {
+    return { phase: "LIVE", minutesToKickoff, kickoffPassed: false };
   }
 
   // 3. Canonical post-match lifecycle — never overridden by kickoff-proximity guesses.

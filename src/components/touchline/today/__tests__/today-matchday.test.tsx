@@ -110,4 +110,67 @@ describe("TodayMatchday", () => {
     render(<TodayMatchday match={match} readiness={READINESS} action={ACTION} nowIso={NOW_ISO} />);
     expect(screen.queryByText(/Kickoff in/)).not.toBeInTheDocument();
   });
+
+  // AU-A1 remediation (PR #886 review): cancellation must suppress every preparation/review/
+  // live-entry control, not just the readiness copy — the component's own secondary-action gate,
+  // not only the upstream resolver, must never expose "Review lineup" for a cancelled match.
+  describe("cancelled match — action controls (AU-A1 remediation)", () => {
+    const CANCELLED_REVIEW_ACTION: TodayMatchdayAction = {
+      kind: "REVIEW_MATCH",
+      title: "Match details",
+      detail: null,
+      actionLabel: "Open match",
+      actionHref: "/matches/m1",
+      consumedSignalId: null,
+    };
+
+    it("shows exactly one action, Open match, navigating to the supplied match destination", () => {
+      const match = makeMatch({ id: "m1", lifecycleStatus: "cancelled", score: null, href: "/matches/m1" });
+      render(<TodayMatchday match={match} readiness={READINESS} action={CANCELLED_REVIEW_ACTION} nowIso={NOW_ISO} />);
+      const links = screen.getAllByRole("link");
+      expect(links).toHaveLength(1);
+      expect(links[0]).toHaveTextContent("Open match");
+      expect(links[0]).toHaveAttribute("href", "/matches/m1");
+      expect(screen.queryByText("Review lineup")).not.toBeInTheDocument();
+      expect(screen.queryByText("Prepare lineup")).not.toBeInTheDocument();
+      expect(screen.queryByText("Review squad")).not.toBeInTheDocument();
+      expect(screen.queryByText("Start live reporting")).not.toBeInTheDocument();
+    });
+
+    it("preserves the Event destination for a cancelled Event match", () => {
+      const match = makeMatch({
+        id: "em1",
+        source: "EVENT",
+        lifecycleStatus: "cancelled",
+        score: null,
+        href: "/events/e1",
+      });
+      const action: TodayMatchdayAction = { ...CANCELLED_REVIEW_ACTION, actionHref: "/events/e1" };
+      render(<TodayMatchday match={match} readiness={READINESS} action={action} nowIso={NOW_ISO} />);
+      expect(screen.getByRole("link", { name: "Open match" })).toHaveAttribute("href", "/events/e1");
+    });
+
+    it("never renders the secondary Review lineup control even if readiness/action signals conflict with cancellation", () => {
+      // Deliberately adversarial: a readiness/action combination that would normally trigger a
+      // preparation control, paired with a cancelled match — proves the component's own
+      // `isCancelled` gate on the secondary button, not just the resolver's short-circuit, holds.
+      const match = makeMatch({ id: "m1", lifecycleStatus: "cancelled", score: null });
+      const conflictingReadiness: TodayMatchdayReadiness = {
+        ...READINESS,
+        lineup: { state: "MISSING" },
+      };
+      const conflictingAction: TodayMatchdayAction = {
+        kind: "START_LIVE",
+        title: "Start live reporting",
+        detail: null,
+        actionLabel: "Start live reporting",
+        actionHref: "/matches/m1/live",
+        consumedSignalId: null,
+      };
+      render(
+        <TodayMatchday match={match} readiness={conflictingReadiness} action={conflictingAction} nowIso={NOW_ISO} />,
+      );
+      expect(screen.queryByText("Review lineup")).not.toBeInTheDocument();
+    });
+  });
 });

@@ -197,3 +197,79 @@ describe("resolveTodayMatchdayAction priority order", () => {
     expect(action.kind).toBe("REVIEW_MATCH");
   });
 });
+
+// AU-A1 remediation (PR #886 review): `CANCELLED` must short-circuit before the priority order
+// above — a cancelled match can never recommend preparation, review, or live-entry work, no
+// matter what the readiness/blocking/decision signals say.
+describe("resolveTodayMatchdayAction — CANCELLED short-circuit", () => {
+  it("1. returns REVIEW_MATCH/Open match when every readiness condition is otherwise fully satisfied", () => {
+    const readiness = baseReadiness();
+    const action = resolveTodayMatchdayAction({ ...baseActionInput, phase: "CANCELLED", readiness });
+    expect(action).toEqual({
+      kind: "REVIEW_MATCH",
+      title: "Match details",
+      detail: null,
+      actionLabel: "Open match",
+      actionHref: baseActionInput.reviewHref,
+      consumedSignalId: null,
+    });
+  });
+
+  it("2. still returns REVIEW_MATCH when the lineup is missing", () => {
+    const readiness = baseReadiness({ lineup: { state: "MISSING" }, tactics: { state: "MISSING" } });
+    const action = resolveTodayMatchdayAction({ ...baseActionInput, phase: "CANCELLED", readiness });
+    expect(action.kind).toBe("REVIEW_MATCH");
+  });
+
+  it("3. ignores unavailable and doubtful selected players", () => {
+    const readiness = baseReadiness({
+      selectedAvailability: {
+        selectedCount: 10,
+        availableCount: 8,
+        doubtfulCount: 1,
+        unavailableCount: 1,
+        unknownCount: 0,
+        affectedPlayers: [
+          { playerId: "p1", displayName: "Emil", state: "UNAVAILABLE" },
+          { playerId: "p2", displayName: "Noah", state: "DOUBTFUL" },
+        ],
+      },
+    });
+    const action = resolveTodayMatchdayAction({ ...baseActionInput, phase: "CANCELLED", readiness });
+    expect(action.kind).toBe("REVIEW_MATCH");
+  });
+
+  it("4. ignores hard blocking signals and planning decision signals", () => {
+    const readiness = baseReadiness({
+      blockingSignals: [makeSignal({ idempotencyKey: "sig-1" })],
+      decisionSignals: [makeSignal({ idempotencyKey: "sig-2", kind: "DECISION_REQUIRED" })],
+    });
+    const action = resolveTodayMatchdayAction({ ...baseActionInput, phase: "CANCELLED", readiness });
+    expect(action.kind).toBe("REVIEW_MATCH");
+    expect(action.consumedSignalId).toBeNull();
+  });
+
+  it("5. never returns START_LIVE, even when live reporting is otherwise available", () => {
+    const readiness = baseReadiness();
+    const action = resolveTodayMatchdayAction({
+      ...baseActionInput,
+      phase: "CANCELLED",
+      canEnterLiveReporting: true,
+      readiness,
+    });
+    expect(action.kind).not.toBe("START_LIVE");
+    expect(action.kind).toBe("REVIEW_MATCH");
+  });
+
+  it("6. uses the supplied reviewHref and consumes no signal", () => {
+    const readiness = baseReadiness({ decisionSignals: [makeSignal({ idempotencyKey: "sig-9" })] });
+    const action = resolveTodayMatchdayAction({
+      ...baseActionInput,
+      phase: "CANCELLED",
+      reviewHref: "/events/e1",
+      readiness,
+    });
+    expect(action.actionHref).toBe("/events/e1");
+    expect(action.consumedSignalId).toBeNull();
+  });
+});

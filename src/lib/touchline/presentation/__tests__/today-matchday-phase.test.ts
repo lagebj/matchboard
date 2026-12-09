@@ -154,6 +154,25 @@ describe("resolveTodayMatchdayPhase", () => {
     expect(result.kickoffPassed).toBe(true);
   });
 
+  // AU-A1 remediation (PR #886 review): cancellation is a real, reachable combination with a
+  // stale/orphaned active live session — `checkMatchCancellationGuard()` (match-domain.ts) has no
+  // live-session check, and cancelling a match does not end an active session as a side effect.
+  // `deriveMatchLifecycleStatus()` (planning-boundary.ts) already resolves `matchStatus ===
+  // "CANCELLED"` unconditionally before any live/report signal, so this resolver must mirror that
+  // precedence rather than letting the active-live-session flag win, which would be a second,
+  // competing lifecycle interpretation.
+  it("resolves CANCELLED, never LIVE, when a cancelled match still has an active live session", () => {
+    const result = resolveTodayMatchdayPhase({
+      nowIso: NOW_ISO,
+      startsAtIso: startsAtMinutesFromNow(-5),
+      lifecycleStatus: "cancelled",
+      hasActiveLiveSession: true,
+      canEnterLiveReporting: false,
+    });
+    expect(result.phase).toBe("CANCELLED");
+    expect(result.phase).not.toBe("LIVE");
+  });
+
   it("resolves CANCELLED for a cancelled match with no known kickoff time", () => {
     const result = resolveTodayMatchdayPhase({
       nowIso: NOW_ISO,
