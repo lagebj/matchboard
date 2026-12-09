@@ -102,6 +102,17 @@ export async function dismissAssistantCoachHypothesisAction(orgSlug: string, hyp
 
   await db.assistantCoachHypothesis.update({ where: { id: hypothesisId }, data: { state: "DISMISSED" } });
 
+  logSecurityEvent({
+    category: "mutation",
+    action: "dismiss_assistant_coach_hypothesis",
+    actor: ctx.userId,
+    tenant: ctx.organisationId,
+    resource: "assistant_coach_hypothesis",
+    resourceId: hypothesisId,
+    result: "success",
+    metadata: { playerId: hypothesis.run.playerId },
+  });
+
   revalidatePath(`/o/${orgSlug}/players/${hypothesis.run.playerId}`);
   return { success: true };
 }
