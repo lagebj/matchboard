@@ -74,6 +74,112 @@ describe("ai/presentation/player-assistant-coach-hypotheses (ADR-0155 B7 / ADR-0
     expect(result).toEqual([]);
   });
 
+  /**
+   * Gate G AU-A8 verification: the loader's own doc comment claims four independent gating
+   * conditions all collapse to the same empty output. Each is tested as its own distinct
+   * database state, not inferred from "no settings row exists at all" alone (the only disabled
+   * case the original test above covers).
+   */
+  it("returns [] when the organisation master AI switch is off (settings row exists, enabled: false)", async () => {
+    const playerId = fixtureIds.players[0]!.id;
+    const connectionId = generateAiProviderConnectionId();
+    await testDb.aiProviderConnection.create({
+      data: { id: connectionId, organisationId: fixtureIds.organisationId, provider: "OPENAI", status: "READY", model: "gpt-5" },
+    });
+    await testDb.organisationAiSettings.create({
+      data: { organisationId: fixtureIds.organisationId, enabled: false, activeConnectionId: connectionId, assistantCoachEnabled: true },
+    });
+    const run = await createRun(playerId);
+    await testDb.assistantCoachHypothesis.create({
+      data: {
+        organisationId: fixtureIds.organisationId,
+        runId: run.id,
+        statement: "Hidden while the master switch is off.",
+        uncertainty: "MEDIUM",
+        supportingRefs: [],
+        contradictingRefs: [],
+        missingEvidence: [],
+      },
+    });
+
+    const result = await getPlayerAssistantCoachHypotheses(fixtureIds.organisationId, playerId);
+    expect(result).toEqual([]);
+  });
+
+  it("returns [] when the master switch is on but no active connection is set", async () => {
+    const playerId = fixtureIds.players[0]!.id;
+    await testDb.organisationAiSettings.create({
+      data: { organisationId: fixtureIds.organisationId, enabled: true, activeConnectionId: null, assistantCoachEnabled: true },
+    });
+    const run = await createRun(playerId);
+    await testDb.assistantCoachHypothesis.create({
+      data: {
+        organisationId: fixtureIds.organisationId,
+        runId: run.id,
+        statement: "Hidden while no active connection exists.",
+        uncertainty: "MEDIUM",
+        supportingRefs: [],
+        contradictingRefs: [],
+        missingEvidence: [],
+      },
+    });
+
+    const result = await getPlayerAssistantCoachHypotheses(fixtureIds.organisationId, playerId);
+    expect(result).toEqual([]);
+  });
+
+  it("returns [] when the Assistant Coach capability itself is disabled, even with master switch on and a ready connection", async () => {
+    const playerId = fixtureIds.players[0]!.id;
+    const connectionId = generateAiProviderConnectionId();
+    await testDb.aiProviderConnection.create({
+      data: { id: connectionId, organisationId: fixtureIds.organisationId, provider: "OPENAI", status: "READY", model: "gpt-5" },
+    });
+    await testDb.organisationAiSettings.create({
+      data: { organisationId: fixtureIds.organisationId, enabled: true, activeConnectionId: connectionId, assistantCoachEnabled: false },
+    });
+    const run = await createRun(playerId);
+    await testDb.assistantCoachHypothesis.create({
+      data: {
+        organisationId: fixtureIds.organisationId,
+        runId: run.id,
+        statement: "Hidden while the capability toggle itself is off.",
+        uncertainty: "MEDIUM",
+        supportingRefs: [],
+        contradictingRefs: [],
+        missingEvidence: [],
+      },
+    });
+
+    const result = await getPlayerAssistantCoachHypotheses(fixtureIds.organisationId, playerId);
+    expect(result).toEqual([]);
+  });
+
+  it("returns [] when the active connection exists but is not READY", async () => {
+    const playerId = fixtureIds.players[0]!.id;
+    const connectionId = generateAiProviderConnectionId();
+    await testDb.aiProviderConnection.create({
+      data: { id: connectionId, organisationId: fixtureIds.organisationId, provider: "OPENAI", status: "PENDING", model: "gpt-5" },
+    });
+    await testDb.organisationAiSettings.create({
+      data: { organisationId: fixtureIds.organisationId, enabled: true, activeConnectionId: connectionId, assistantCoachEnabled: true },
+    });
+    const run = await createRun(playerId);
+    await testDb.assistantCoachHypothesis.create({
+      data: {
+        organisationId: fixtureIds.organisationId,
+        runId: run.id,
+        statement: "Hidden while the connection is not yet READY.",
+        uncertainty: "MEDIUM",
+        supportingRefs: [],
+        contradictingRefs: [],
+        missingEvidence: [],
+      },
+    });
+
+    const result = await getPlayerAssistantCoachHypotheses(fixtureIds.organisationId, playerId);
+    expect(result).toEqual([]);
+  });
+
   it("returns only ACTIVE hypotheses from the current SUCCEEDED run, in displayOrder", async () => {
     const playerId = fixtureIds.players[0]!.id;
     await enableAssistantCoach(fixtureIds.organisationId);
@@ -141,6 +247,81 @@ describe("ai/presentation/player-assistant-coach-hypotheses (ADR-0155 B7 / ADR-0
         contradictingRefs: [],
         missingEvidence: [],
         state: "ACTIVE",
+      },
+    });
+
+    const result = await getPlayerAssistantCoachHypotheses(fixtureIds.organisationId, playerId);
+    expect(result).toEqual([]);
+  });
+
+  it("never returns a PROMOTED hypothesis as a currently-actionable one", async () => {
+    const playerId = fixtureIds.players[0]!.id;
+    await enableAssistantCoach(fixtureIds.organisationId);
+    const run = await createRun(playerId);
+    await testDb.assistantCoachHypothesis.create({
+      data: {
+        organisationId: fixtureIds.organisationId,
+        runId: run.id,
+        statement: "Already promoted hypothesis.",
+        uncertainty: "LOW",
+        supportingRefs: [],
+        contradictingRefs: [],
+        missingEvidence: [],
+        state: "PROMOTED",
+        promotedAt: new Date(),
+        promotedBy: "coach@example.com",
+      },
+    });
+
+    const result = await getPlayerAssistantCoachHypotheses(fixtureIds.organisationId, playerId);
+    expect(result).toEqual([]);
+  });
+
+  it("never discloses a hypothesis belonging to a different organisation, even for the same player id", async () => {
+    const playerId = fixtureIds.players[0]!.id;
+    await enableAssistantCoach(fixtureIds.organisationId);
+
+    const otherOrg = await testDb.organisation.create({ data: { name: "Other Org", slug: `other-org-${Date.now()}` } });
+    const otherConnectionId = generateAiProviderConnectionId();
+    await testDb.aiProviderConnection.create({
+      data: { id: otherConnectionId, organisationId: otherOrg.id, provider: "OPENAI", status: "READY", model: "gpt-5" },
+    });
+    await testDb.organisationAiSettings.create({
+      data: { organisationId: otherOrg.id, enabled: true, activeConnectionId: otherConnectionId, assistantCoachEnabled: true },
+    });
+    const otherRun = await testDb.assistantCoachRun.create({
+      data: { organisationId: otherOrg.id, playerId, sourceFingerprint: "fp-other-org", status: "SUCCEEDED", completedAt: new Date() },
+    });
+    await testDb.assistantCoachHypothesis.create({
+      data: {
+        organisationId: otherOrg.id,
+        runId: otherRun.id,
+        statement: "A hypothesis recorded under a completely different organisation.",
+        uncertainty: "LOW",
+        supportingRefs: [],
+        contradictingRefs: [],
+        missingEvidence: [],
+      },
+    });
+
+    const result = await getPlayerAssistantCoachHypotheses(fixtureIds.organisationId, playerId);
+    expect(result).toEqual([]);
+  });
+
+  it("never returns another player's hypotheses for this player, within the same organisation", async () => {
+    const playerId = fixtureIds.players[0]!.id;
+    const otherPlayerId = fixtureIds.players[1]!.id;
+    await enableAssistantCoach(fixtureIds.organisationId);
+    const otherPlayerRun = await createRun(otherPlayerId);
+    await testDb.assistantCoachHypothesis.create({
+      data: {
+        organisationId: fixtureIds.organisationId,
+        runId: otherPlayerRun.id,
+        statement: "A hypothesis that belongs to a different player entirely.",
+        uncertainty: "LOW",
+        supportingRefs: [],
+        contradictingRefs: [],
+        missingEvidence: [],
       },
     });
 
