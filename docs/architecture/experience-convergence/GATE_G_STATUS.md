@@ -14,7 +14,7 @@ merges.
 | `AU-D5` | G1 | `MERGED` | [#884](https://github.com/lagebj/matchboard/pull/884) @ `66397249e231937873f28095e51a38e7ecc94b22` | Evidence lineage / supersession display (`GATE-D-W1-D09-LINEAGE`, `GATE-D-W1-D09-AMBIGUOUS`) in the Player Detail Evidence tab. See "AU-D5" below. |
 | `AU-A1` | G1 | `MERGED` | [#886](https://github.com/lagebj/matchboard/pull/886) @ `7ea70cc3008e4b28c7ed7b739ba3e0462dc7b596` | Match identity/lifecycle presentation conformance (A01, A02), the disclosed cancelled-state regression gap, and a PR-review remediation round for cancellation precedence in Today's Matchday action/phase. See "AU-A1" below. |
 | `AU-D1a` | G1 | `MERGED` | [#888](https://github.com/lagebj/matchboard/pull/888) @ `d0dbe32a751b5b01c6eebb396f07992581462809` | Player Detail exact-tactical position-evidence conformance (`GATE-D-W1-D01-AGREEING`/`-DIVERGING`). A remediation round found and fixed a real production defect: cancelled/not-yet-kicked-off matches could contribute position evidence to the effective profile and to automatic primary-position promotion. Also fixed a Visual Authority Gate governance defect via separate PR #889 (merged). See "AU-D1a" below. |
-| `AU-A8` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#891](https://github.com/lagebj/matchboard/pull/891) | Assistant Coach presentation/activation parity (A05, A08). F881-01's `ALREADY_CONFORMANT` correction re-confirmed end-to-end; found and fixed a small audit-logging gap (dismiss was unaudited) and disclosed a real, not-fixed concurrent-promote race (issue #890). See "AU-A8" below. |
+| `AU-A8` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#891](https://github.com/lagebj/matchboard/pull/891) | Assistant Coach presentation/activation parity (A05, A08). F881-01's `ALREADY_CONFORMANT` correction re-confirmed for activation/loader/presentation/injection-seam and the sequential Promote/Dismiss path; found and fixed a small audit-logging gap (dismiss was unaudited). Does **not** claim concurrent-mutation integrity — disclosed, not-fixed race (issue #890). See "AU-A8" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -1375,9 +1375,17 @@ unstarted; this record does not pick the next one.
 **Gate F classification:** `ALREADY_CONFORMANT`, per F881-01's independent-review correction
 (2026-12-07): the original "needs a props-injection seam" claim was factually wrong —
 `AssistantCoachHypothesisPanel` already took `hypotheses` as a prop (never self-fetched) plus an
-optional `actions` override, added during Gate C W3 remediation. **This unit's finding: F881-01's
-correction holds, re-verified end-to-end against the real database and real Server Actions, not
-only by re-reading the component's props.**
+optional `actions` override, added during Gate C W3 remediation. Gate F's classification and
+F881-01's correction are preserved unchanged by this record.
+
+**This unit's finding, stated precisely:** this review confirms the existing activation, loader,
+presentation, injection-seam, and normal sequential action paths — re-verified end-to-end against
+the real database and real Server Actions, not only by re-reading the component's props. It also
+identifies an unresolved concurrent-mutation defect ([issue #890](https://github.com/lagebj/matchboard/issues/890),
+§8.3 below), which means this unit cannot claim complete mutation integrity for Promote. Gate F's
+`ALREADY_CONFORMANT` classification is not rewritten retroactively — issue #890 is a limitation
+discovered during this review, recorded here and tracked separately, not a reopening of Gate F's
+own historical assessment.
 
 ### Real production path traced end-to-end
 
@@ -1451,18 +1459,38 @@ a fixture action's own reported failure surfaces honestly (error shown, card sta
 production mocks never invoked). Production itself passes no `actions` override at either call
 site — confirmed directly in `page.tsx`.
 
-### 8. Promote and Dismiss — confirmed correct, one real gap found and fixed, one real gap found and disclosed
+### 8. Promote and Dismiss — confirmed correct for the normal and sequential paths; concurrent mutation integrity is NOT established
 
-**8.1 Promote — fully confirmed**, all 14 checklist points: real session
-(`requirePageActorContext`), `requireMutationRole`, organisation-scoped lookup (`organisationId:
-ctx.organisationId` in the same `where`, so a cross-org id is indistinguishable from "not found" —
-confirmed by a new test, not just by reading the query), `state: "ACTIVE"` requirement, player
-re-verified under the same org, focus validated (1–200 chars, trimmed), explicit coach-initiated
-(no automatic call anywhere in the component), real `DevelopmentThread` + observation created,
-provenance preserved verbatim (`"Promoted from an Assistant Coach hypothesis."` in both the
-thread's `rationale` and the observation's `context`), transition to `PROMOTED`,
-`promotedDevelopmentThreadId` linked, audited (`logSecurityEvent`, already present), Player Detail
-revalidated (`revalidatePath`).
+**8.1 Promote — confirmed for every property that does not require concurrency, not "fully
+confirmed" without qualification:**
+
+**Verified:**
+- Authentication (`requirePageActorContext`) and authorization (`requireMutationRole`).
+- Organisation isolation (`organisationId: ctx.organisationId` in the same `where`, so a cross-org
+  id is indistinguishable from "not found" — confirmed by a new test, not just by reading the
+  query).
+- Input validation (focus 1–200 chars, trimmed).
+- Explicit coach confirmation (no automatic call anywhere in the component).
+- `DevelopmentThread` creation.
+- Development observation creation.
+- Provenance retention (`"Promoted from an Assistant Coach hypothesis."` verbatim in both the
+  thread's `rationale` and the observation's `context`).
+- Persisted `PROMOTED` state.
+- `DevelopmentThread` linkage (`promotedDevelopmentThreadId`).
+- Audit invocation (`logSecurityEvent`, already present — see §8.2's precision note on what the
+  resulting log line actually contains).
+- Page revalidation (`revalidatePath`).
+- Sequential duplicate-action rejection (an already-promoted or already-dismissed hypothesis
+  correctly refuses a second action — new tests, §8.3).
+
+**Not conformant — see §8.3:**
+- Atomicity across concurrent Promote requests.
+- Exactly-once creation of authoritative development records under concurrent requests.
+- Safe handling of competing Promote/Dismiss requests arriving concurrently.
+
+The sequential tests above establish correctness of the normal, one-request-at-a-time path. They
+do not, and cannot, establish concurrency safety — that is a different property, verified (and
+found wanting) separately in §8.3.
 
 **8.2 Dismiss — one real gap found and fixed.** Every other checklist point was already correct
 (auth, role, org isolation, `ACTIVE`-state requirement, transition to `DISMISSED`, no
@@ -1472,8 +1500,23 @@ sibling `dismissAiInsightAction()` (`ai-insight-actions.ts`), which does, for th
 decision (a coach dismissing AI-surfaced content). This PR adds the missing `logSecurityEvent`
 call, mirroring the sibling's exact shape (`category: "mutation"`, `action:
 "dismiss_assistant_coach_hypothesis"`, `resource: "assistant_coach_hypothesis"`), and a new
-`SecurityEventAction` union member for it. Verified by a real test asserting the exact call shape,
-not merely that dismissal still works.
+`SecurityEventAction` union member for it.
+
+**Precision on what is actually verified here:** the new test asserts the exact object passed to
+`logSecurityEvent()` (via a mocked import), proving dismissal now *invokes* the audit logger with
+the right actor, tenant, action, resource, resource id, and result. It does not prove, and does
+not claim, durable persistence or downstream delivery of that call. Separately, by direct reading
+of `formatSecurityEvent()` (`audit-log.ts`): the formatted log line it actually produces includes
+`category`, `action`, `result`, `actor`, `tenant`, `resource`, `resourceId`, and `reason` — it does
+**not** serialize `metadata` at all. The `metadata: { playerId }` this PR passes to both the
+Promote and Dismiss calls is therefore present in the function-call arguments (and in the test's
+assertion), but absent from the formatted `console.info`/`console.warn` output a real log
+aggregator would actually see. This is a pre-existing property of the shared formatter, not
+something this PR introduces or regresses — `confirmAssistantCoachHypothesisAction()`'s own
+pre-existing audit call has the identical gap for its `metadata: { playerId, developmentThreadId }`.
+Not fixed here (the brief for this unit does not authorize modifying the shared formatter); stated
+plainly so the audit-logging claim above is not overread as "every field passed to
+`logSecurityEvent()` reaches the produced log."
 
 **8.3 Repeated and conflicting actions — confirmed correct for sequential cases, one real
 concurrency defect found, confirmed empirically, and disclosed (not fixed).** Sequential
@@ -1503,11 +1546,14 @@ silently expand AU-A8 into an Assistant Coach domain rewrite"). Tracked, not sil
 | `A05-unavailable` | Identify current failure behavior and the missing directional status presentation | **PARTIAL** | Confirmed: no AI-failure branch exists in the real panel; confirmed structurally impossible for a provider failure to reach page render at all (§5.4) — the "unavailable" *presentation* gap is real and deferred to AU-D6b, the *safety* property (deterministic data never compromised) is fully conformant. |
 | `A08-off` | AI-disabled state does not affect deterministic facts | **PASS** | `Promise.all` siblings (`developmentThread.findMany`, `getPlayerDevelopmentCycleInsight`) have no dependency on the Assistant Coach loader's result; confirmed by reading `DevelopmentTab`'s composition directly. |
 | `A08-on-strong-pattern` | Real hypothesis appears and requires human action | **PASS** | Same evidence as `A05-enabled-with-pattern`; promote/dismiss require an explicit click, never automatic (existing + new tests). |
-| `A08-on-no-insight` | No fabricated insight; record whether a distinct no-insight state actually exists | **PASS** (for "no fabrication") / **gap disclosed** (for "distinct state") | Confirmed: zero hypotheses never fabricates one; confirmed: no distinct state exists today — same disclosed gap as `A05-enabled-without-pattern`, owned by AU-D6b. |
+| `A08-on-no-insight` | No fabricated insight; record whether a distinct no-insight state actually exists | **PARTIAL** | Confirmed: production never fabricates a hypothesis when none exists. Confirmed: production does not distinguish a successful-but-empty run from the disabled/unavailable state — both render nothing. Distinct presentation remains owned by AU-D6b, issue #846. |
 
-No scenario is marked `PASS` on the basis of a UI Lab fixture; every verdict above cites real
-production code, a real database-backed test, or a real component test against the unmodified
-production component.
+Verdict rule, applied consistently across every row above: **PASS** means the full relevant
+production behavior conforms to the approved scenario; **PARTIAL** means production satisfies
+some of the scenario's requirements but has a material, disclosed difference from the approved
+design; **FAIL** means the required existing behavior does not work. No scenario is marked `PASS`
+on the basis of a UI Lab fixture; every verdict above cites real production code, a real
+database-backed test, or a real component test against the unmodified production component.
 
 ### 10. Regression tests
 
@@ -1538,29 +1584,43 @@ ARR-0037 advisory).
 
 ### 11. Responsive and accessibility verification
 
-The production `AssistantCoachHypothesisPanel` renders real semantic HTML throughout: a real
-`<button>` element for Promote/Dismiss (via `TouchlineButton`'s default `as="button"`, confirmed
-by reading the component — no `as` override is ever passed here), a real `<label htmlFor>`/
-`<input id>` pairing for the focus field, and `disabled`/`aria-*` state driven by real component
-state (`isPending`, `focus.trim().length === 0`) — all independently exercised by this PR's new
-and existing tests via `getByRole("button", ...)`/`getByLabelText(...)` resolving successfully
-(which fails if the semantics are wrong), proving native keyboard operability (Enter/Space on a
-real `<button>`) and focus visibility without needing a separate Playwright keyboard-simulation
-pass. The panel's styling is entirely CSS-variable/token-driven (`var(--text-muted)`,
-`var(--tl-widget)`, etc.) — no hardcoded colors that could break under a theme switch.
+**Verified, by component tests and source inspection (jsdom, not a real browser):**
+- Native semantic controls: a real `<button>` element for Promote/Dismiss (via `TouchlineButton`'s
+  default `as="button"`, confirmed by reading the component — no `as` override is ever passed
+  here), a real `<label htmlFor>`/`<input id>` pairing for the focus field.
+- Accessible role and label queries resolve (`getByRole("button", ...)`, `getByLabelText(...)`
+  succeed in this PR's new and existing tests, which fails if the underlying semantics are wrong).
+- Focus-input association (the `<label>`/`<input>` pairing above).
+- Disabled-state logic (`disabled={isPending || focus.trim().length === 0}`, exercised directly).
+- Action feedback rendering (an error message appears and the card stays mounted after a failed
+  action — existing + new tests).
+- CSS-token usage for all styling (`var(--text-muted)`, `var(--tl-widget)`, etc.) — confirmed by
+  reading the component; no hardcoded color values exist to break under a theme switch.
 
-**Not independently re-verified in this PR, disclosed rather than fabricated:** real-browser
-desktop/mobile/tablet width and dark/light theme rendering of the live, authenticated Player
-Detail Development tab. No Playwright spec exercises this route at all today (confirmed: `e2e/
-mobile-critical.spec.ts` reaches Player Detail's Manage tab only; no spec references the
-Development tab or Assistant Coach) — the same pre-existing, whole-page Playwright gap AU-D1a's
-record already disclosed for the Overview tab. Building a new authenticated, AI-settings-seeded
-Playwright suite for this one component was judged disproportionate to this verification unit's
-own bound, given the component-level accessibility properties above are already proven by real
-semantic-HTML-resolving tests. If a future unit wants real-browser coverage here, it needs seeded
-`OrganisationAiSettings`/`AiProviderConnection`/`AssistantCoachRun` fixtures plus authenticated
-Test-slot access — not a new finding, the same gap class as every other Gate G unit's own
-Playwright disclosure so far.
+**Not independently verified — disclosed, not inferred from the above:**
+- Real-browser keyboard navigation (Tab order, Enter/Space activation) — jsdom's accessible-role
+  resolution shows the markup *is* a real `<button>`/`<label>` pair, which is a necessary
+  precondition for correct keyboard behavior, but is not itself a browser-level keyboard-interaction
+  test.
+- Visible focus indication in either theme.
+- Screen-reader announcement behavior.
+- Responsive layout at 320px, mobile, tablet, and desktop widths.
+- Dark/light visual rendering of the live, authenticated Player Detail Development tab.
+- Full-page navigation to/through the real, authenticated route.
+
+CSS-token usage is evidence the component does not hardcode colors that would visibly break under
+a theme switch; it is not evidence that the resulting rendered layout is itself correct at every
+width or in every theme — those are two different claims, and only the first is established here.
+
+No Playwright spec exercises this route at all today (confirmed: `e2e/mobile-critical.spec.ts`
+reaches Player Detail's Manage tab only; no spec references the Development tab or Assistant
+Coach) — the same pre-existing, whole-page Playwright gap AU-D1a's record already disclosed for
+the Overview tab. This PR does not add a new browser-level Playwright suite for this component —
+judged disproportionate to this verification unit's own bound. No screenshot or other visual
+evidence is attached for this unit, because none was actually captured. If a future unit wants
+real-browser coverage here, it needs seeded `OrganisationAiSettings`/`AiProviderConnection`/
+`AssistantCoachRun` fixtures plus authenticated Test-slot access — not a new finding, the same gap
+class as every other Gate G unit's own Playwright disclosure so far.
 
 ### 12. Separation from AU-D6a and AU-D6b — preserved
 
@@ -1575,13 +1635,35 @@ substitute for it.
 
 ### Classification
 
-`ALREADY_CONFORMANT` re-confirmed end-to-end for activation, loader correctness, injection-seam
-exclusivity, and the Promote workflow. **Two small, directly-related production fixes added**
-(Dismiss audit logging; a new `SecurityEventAction` union member) — neither a schema change, a new
-capability, nor a new authorization rule. **One real defect found, confirmed, and disclosed, not
-fixed** (issue #890, concurrent-promote race) — correctly out of this unit's bound per its own
-brief. A05-enabled-without-pattern/A05-unavailable/A08-on-no-insight's "distinct state" half
-remains correctly unimplemented, owned by AU-D6b.
+`ALREADY_CONFORMANT` (Gate F's original classification, preserved unchanged) for the real
+production implementation this unit targets. This review's own, more precise summary:
+
+**Confirmed:**
+- Existing production activation wiring (all four AI-disabled conditions, independently tested).
+- The real hypothesis loader, including superseded-run exclusion.
+- The existing presentation and action-injection seam (fully exclusive both ways).
+- The sequential Promote/Dismiss workflow (not the concurrent case — see below).
+- Authorization and tenant isolation on both Server Actions.
+- Correct, non-colliding evidence-source labels.
+- The newly added Dismiss audit invocation (with the precision on its formatted output stated in
+  §8.2).
+
+**Incomplete or independently tracked — not claimed as conformant:**
+- Concurrent mutation safety for Promote/Dismiss: [issue #890](https://github.com/lagebj/matchboard/issues/890),
+  disclosed and reproduced in §8.3, not fixed here.
+- Navigable evidence-source inspection: issue #845, owned by AU-D6b.
+- Distinct AI availability/insufficiency presentation states (A05-enabled-without-pattern,
+  A05-unavailable, A08-on-no-insight's "distinct state" half): issue #846, owned by AU-D6b.
+- Production browser-level responsive and accessibility verification (§11) — not independently
+  established by this PR, disclosed rather than inferred from component-level evidence.
+- Serialized audit metadata beyond what `formatSecurityEvent()`'s current output actually
+  contains (§8.2).
+
+**Two small, directly-related production fixes added** (Dismiss audit logging; a new
+`SecurityEventAction` union member) — neither a schema change, a new capability, nor a new
+authorization rule. No further production-code change was made or is required within this unit's
+own bound; the remaining items above are either independently tracked defects or presentation gaps
+correctly owned by a different adoption unit.
 
 ### Visual Authority
 
@@ -1598,6 +1680,8 @@ fix — confirmed directly against `APPLICABLE_PREFIXES`.
 - Issue #890 (concurrent-promote race, disclosed above) remains open, not fixed.
 - No production Playwright coverage exists for Player Detail's Development tab / Assistant Coach
   region at all today — a pre-existing, whole-page gap, not introduced or closed by this PR.
+- `formatSecurityEvent()`'s output does not include `metadata` (§8.2) — a pre-existing property
+  of the shared formatter, not introduced by this PR, not fixed here.
 
 **Recommended next G1 unit:** per `DEPENDENCY_GRAPH.md`, the remaining Gate F G1 units are
 unstarted; this record does not pick the next one.
