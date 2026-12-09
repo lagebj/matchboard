@@ -7,6 +7,23 @@ import { getObservationSignals, getObservationSignalsForPlayers } from "../posit
 let db: PrismaClient;
 let fixture: TestFixtureIds;
 let orgFilter: OrgFilterMode;
+let freshFixtureCounter = 0;
+
+/** `Team.name` is globally unique, not per-organisation — a second `seedTestFixture()` call in
+ * the same test file needs team names distinct from the default fixture's ("Bla"/"Hvit"/"Rod"). */
+function freshFixtureTeams() {
+  freshFixtureCounter += 1;
+  return [{ name: `AU-D1a Signals Fixture Team ${freshFixtureCounter}` }];
+}
+
+function orgFilterFor(organisationId: string): OrgFilterMode {
+  return {
+    type: "org",
+    filter: { organisationId },
+    filterNullable: { organisationId },
+    organisationId,
+  };
+}
 
 vi.mock("@/lib/db", () => ({
   get db() {
@@ -131,5 +148,31 @@ describe("getObservationSignalsForPlayers", () => {
 
     expect(single).toEqual(batch.get(player.id));
     expect(single.map((s) => s.positionCode)).toEqual(["CDM"]);
+  });
+
+  it("discloses no observation signal at all for a player queried under another organisation's filter", async () => {
+    const own = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+    const other = await seedTestFixture(db, { createOrganisation: true, teams: freshFixtureTeams(), rotationPaths: [] });
+    const player = own.players[0];
+    const matchId = Object.values(own.matches)[0];
+
+    await db.playerDevelopmentObservation.create({
+      data: {
+        organisationId: own.organisationId,
+        playerId: player.id,
+        matchId,
+        kind: "POSITION",
+        positionId: "CB",
+        direction: "POSITIVE",
+        observedAt: new Date(2026, 3, 1),
+        recordedBy: "test-harness",
+      },
+    });
+
+    const wrongOrgResult = await getObservationSignalsForPlayers([player.id], orgFilterFor(other.organisationId));
+    expect(wrongOrgResult.get(player.id) ?? []).toEqual([]);
+
+    const ownOrgResult = await getObservationSignalsForPlayers([player.id], orgFilterFor(own.organisationId));
+    expect(ownOrgResult.get(player.id)!.map((s) => s.positionCode)).toEqual(["CB"]);
   });
 });
