@@ -988,8 +988,17 @@ and untouched, as instructed.
 
 **Gate F classification:** `ALREADY_CONFORMANT` (`PRODUCTION_ADOPTION_MATRIX.md`,
 `PRODUCTION_CONTRACTS.md`) for `GATE-D-W1-D01-AGREEING`/`GATE-D-W1-D01-DIVERGING`: "Exact-tactical
-mount already shipped, unmodified." **This PR's finding: that classification holds, re-verified
-end-to-end, not just at the component-mount level.**
+mount already shipped, unmodified." **This PR's original finding: that classification holds,
+re-verified end-to-end, not just at the component-mount level.**
+
+> **Remediation correction (2026-12-09, independent review of HEAD `417fc05d4`):** the original
+> commit's "re-verified end-to-end" claim above was itself incomplete — it verified the
+> declaration/evidence-blending model, the tenant boundary, and the rendering chain, but did not
+> verify that every `ActualPositionInterval` the pipeline reads actually represents a real,
+> completed-or-live football match. It did not. See "Lifecycle-eligibility defect found and fixed"
+> below for the full account, added in the same PR before owner review. The original verification
+> above is preserved unedited as the record of what that commit actually checked; this correction
+> states plainly what it missed.
 
 **Adoption-scope boundary (resolved before any code was inspected, per this unit's own brief):**
 the D01 UI Lab scenarios (`SCENARIO_REGISTER.md`'s 2026-11-24 remediation) additionally mount
@@ -1072,6 +1081,75 @@ sibling at any stage of this pipeline — re-verified directly in this PR with n
 coverage (below) proving `LCB`/`RCB` coexist as two distinct profile entries and two distinct
 minutes buckets, never merged into `CB`.
 
+### Lifecycle-eligibility defect found and fixed (remediation round, 2026-12-09)
+
+An independent review of this PR's original HEAD (`417fc05d4`) found a real, BLOCKING production
+defect the original verification pass missed.
+
+**Root cause.** `getPlayersActualPositionHistory()`/`getPlayerActualPositionHistory()`
+(`position-usage-history.ts`) resolved each `ActualPositionInterval`'s match date via a
+`db.match.findMany()`/`db.eventMatch.findMany()` select that fetched only `{ id, startsAt }` — it
+never read `status` at all. An interval attached to a `CANCELLED` match, or to a match whose
+`startsAt` had not yet passed, was therefore admitted into the player's actual-position history
+exactly as if it were a genuine completed-or-live appearance. This evidence then fed:
+
+- the effective position profile's support band, confidence, and rank (`effective-position-profile.ts`);
+- `determineAutomaticPositionUpdate()`'s automatic primary-position promotion, via
+  `evolvePlayerPositionProfile()` (`sync-effective-position.ts`) — meaning sufficiently strong but
+  entirely ineligible evidence could, in principle, drive a real, persisted
+  `Player.primaryPosition` mutation and `DecisionRecord` the coach never actually earned.
+
+**Why the original verification missed it.** The original pass (5.1 above) correctly confirmed
+that *planned* lineup/rotation/suitability data structurally cannot reach this pipeline (no such
+query exists in the file) and treated that as the complete answer to "is every source of evidence
+here legitimate." It did not separately ask whether an admitted interval's own *match* was itself
+a legitimate completed-or-live football event — a different, narrower question that AU-D2's
+sibling loader (`get-player-match-history.ts`) had already needed to answer for its own surface
+(PR #883's F883-05/07 remediation), but which this unit's own production path had never been
+checked against.
+
+**Canonical eligibility policy applied — reused, not invented.** A cancelled match
+(`status === "CANCELLED"`), or one whose `startsAt` has not yet passed `now`
+(`hasMatchKickedOff()`, `planning-boundary.ts`, unchanged), never contributes actual-position
+evidence. This is the exact predicate `get-player-match-history.ts`'s own F883-05 fix already
+applies to the Player Detail Matches tab — one lifecycle interpretation, now two consumers, never
+a second one invented for this unit.
+
+**Behavior by lifecycle state, explicit:**
+
+| State | Contributes evidence? |
+|---|---|
+| `SCHEDULED`, `startsAt` in the future | No — excluded (`!hasMatchKickedOff`). |
+| `SCHEDULED`, kicked off, live/in-progress, no report yet | **Yes** — a live-reporting interval is a real recorded fact the instant it is created; ADR-0164 makes canonical actual-position evidence independent of report completion. Not "completed," not "reported" — "kicked off" is the eligibility question. |
+| `SCHEDULED`, kicked off, report incomplete/done | Yes — unchanged from before this fix (report status was never, and still is not, a precondition). |
+| `CANCELLED`, any `startsAt` (including one already in the past) | No — excluded unconditionally; cancellation outranks "has kicked off." |
+
+**Where the fix lives.** `position-usage-history.ts` only — the shared boundary both League and
+Event, both the batch and single-player entry points, and every other consumer (the Lineup
+editor's traceable-evidence display at `matches/[matchId]/page.tsx`, Match Insights' preparation
+summaries at `player-context.ts`) read through. No new database query: `status` was added to the
+two existing `Match`/`EventMatch` `select()` calls that already fetch `startsAt` for these exact
+ids. Filtering is applied over the complete, already-unconditionally-fetched candidate set before
+the final per-player limit — the loader already satisfied the "eligibility before limiting"
+invariant PR #883's F883-07 remediation had to retrofit for its sibling loader, since this one
+never introduced an oversampling buffer in the first place. A `now: Date` parameter (defaulting
+to the real clock) threads through both entry points for deterministic testing;
+`getEffectivePlayerPositionProfilesForPlayers()` passes its own existing `now` through rather than
+reading a second, independent clock.
+
+**`get-player-match-history.ts` (AU-D2) — unaffected, defense-in-depth confirmed, not removed.**
+That loader's own, independent lifecycle filter (F883-05/07) is untouched; it now sits on top of
+an already-filtered candidate set from the shared loader, which is idempotent (filtering an
+already-eligible set changes nothing) and does not change any of its 34 existing tests' outcomes
+— confirmed, not assumed, by re-running them.
+
+**`sync-effective-position.ts` — previously completely untested, now covered.** A new
+`sync-effective-position.test.ts` proves `evolvePlayerPositionProfile()` does not promote a
+player's primary position from six matches of textbook-strength CB evidence when every one of
+those matches is cancelled, with a positive control proving the identical evidence volume *does*
+promote when the matches are eligible — proving the negative result comes from the lifecycle
+exclusion, not from some unrelated reason the fixture never promotes.
+
 ### D01-AGREEING — PASS
 
 Declaration and evidence-derived support agree at the exact-tactical level; the existing UI Lab
@@ -1099,8 +1177,15 @@ remain two separate, honestly-computed signals per 5.3 above.
 automatic primary-position write (ADR-0139) remains live in production today — ADR-0160 is a
 recorded policy decision requiring coach approval for primary-position changes, but explicitly
 "does not itself change any schema, write path, or service behavior" until its own separate
-implementation unit (`AU-A10`/`AU-D3`) lands. This PR did not touch, and is not the right unit to
-touch, `sync-effective-position.ts`.
+implementation unit (`AU-A10`/`AU-D3`) lands.
+
+> **Remediation correction (2026-12-09):** the claim "this PR did not touch, and is not the right
+> unit to touch, `sync-effective-position.ts`" is no longer accurate — see "Lifecycle-eligibility
+> defect found and fixed" above. `sync-effective-position.ts` itself was not edited, but its only
+> evidence input (`getPlayerActualPositionHistory()`) was corrected, and the orchestrator is now
+> covered by `sync-effective-position.test.ts` for the first time. This remains squarely inside
+> AU-D1a's own bound (correcting the evidence a unit already reads, not implementing ADR-0160's
+> approval workflow, which `AU-A10`/`AU-D3` still owns untouched).
 
 ### 7. Production adapter — confirmed
 
@@ -1149,8 +1234,8 @@ New/extended, all passing, all against real production code (not fixture-only):
 - `src/lib/touchline/presentation/__tests__/player-detail-production-adapter.test.ts` (+1) —
   D01-DIVERGING: no fabricated position-change claim absent a real `DecisionRecord`.
 
-All pre-existing tests in every touched file pass unmodified. Full `npm test` (both vitest
-configs): 878 test files, 8879 tests, zero failures.
+All pre-existing tests in every touched file pass unmodified (original round). Full `npm test`
+(both vitest configs), original round: 878 test files, 8879 tests, zero failures.
 
 **Verified as structurally out of reach for this pipeline (not additionally DB-tested):** a
 planned-lineup-only assignment (`MatchLineupAssignment`, no corresponding `ActualPositionInterval`)
@@ -1160,23 +1245,105 @@ file. Building a full `MatchLineup`/`FormationSlot`/`MatchLineupAssignment` fixt
 exercise a query path that does not exist would not strengthen this guarantee beyond what the
 existing type-level regression (`effective-position-profile.test.ts`: "MatchPositionEvidence
 carries only actual position/minutes — no planned or suitability concept exists in the type") and
-this file-level inspection already establish.
+this file-level inspection already establish. (Unaffected by the remediation round below — this
+finding was, and remains, correct.)
+
+**Remediation round tests (2026-12-09), additional to the above, all real-DB/real-component, none
+mocking the effective-profile service itself:**
+
+- `src/lib/player-development/__tests__/position-usage-history.test.ts` (+10) — a new nested
+  `describe("lifecycle eligibility (Gate G AU-D1a)")`: cancelled League match excluded; future
+  League match excluded; past League match retained; an in-progress (kicked off, unreported)
+  League match retained; a cancelled match whose kickoff has already passed stays excluded
+  (cancellation outranks "has kicked off"); cancelled Event match excluded; future Event match
+  excluded; past Event match retained; the single-player loader applies the same rule as the
+  batch loader; and the F883-07-style "eligible match still fills a tight limit despite several
+  newer ineligible ones" case (4 fresh matches, `limit: 1`).
+- `src/lib/player-development/__tests__/get-effective-position-profile.test.ts` (+1) — passes the
+  real, unmocked corrected loader's output through the real `buildPositionMapEntries()`: a
+  cancelled match's strong CB evidence produces neither a `CB` profile entry nor a `CB` position
+  dot; the player's actual declared primary is unaffected either way.
+- `src/lib/player-development/__tests__/sync-effective-position.test.ts` (new file, 2 tests) —
+  `evolvePlayerPositionProfile()` does not promote from six cancelled matches of textbook-strength
+  CB evidence (no `Player.primaryPosition` mutation, zero `DecisionRecord` rows created); a
+  positive control proves the identical evidence volume does promote when the matches are
+  eligible, confirming the negative result is caused by the lifecycle exclusion.
+
+All pre-existing tests in every file this round touched — including `get-player-match-history.test.ts`'s
+full 34-test suite (AU-D2, confirmed unaffected, defense-in-depth) — pass unmodified. Full
+`npm test` (both vitest configs), remediation round: 879 test files, 8892 tests, zero failures.
+`npx tsc --noEmit` clean; targeted `eslint` on every touched file clean.
 
 ### Classification
 
-Verification-only, re-confirming `ALREADY_CONFORMANT` end-to-end for the exact-tactical mount.
-**No production defect found; no production code changed.** No new ADR required; no schema change;
-no new Server Action.
+> **Remediation correction (2026-12-09):** the claim below ("verification-only... no production
+> code changed") was accurate for the original commit and is preserved as the record of that
+> commit's own scope. **It is no longer accurate as of this PR's current HEAD** — see
+> "Lifecycle-eligibility defect found and fixed" above for the real production fix this
+> remediation round added.
+
+Original record (now superseded by the remediation round above): verification-only, re-confirming
+`ALREADY_CONFORMANT` end-to-end for the exact-tactical mount. No production defect found; no
+production code changed. No new ADR required; no schema change; no new Server Action.
+
+**Current, accurate classification:** this unit is **partially corrective**, not purely
+verification-only. The exact-tactical presentation/blending model itself was, and remains,
+`ALREADY_CONFORMANT` (5.1–5.4 above). A real, blocking production defect was found and fixed in
+the evidence this model consumes (`position-usage-history.ts`), with a defense-in-depth
+consequence in `sync-effective-position.ts`'s automatic-evolution path that received test
+coverage for the first time. No new ADR required (the fix implements ADR-0164/ADR-0139's own
+already-decided eligibility boundary, never invents a new lifecycle interpretation); no schema
+change; no new Server Action; no change to `determineAutomaticPositionUpdate()`'s hysteresis logic
+itself.
 
 ### Visual Authority
 
-`NOT_APPLICABLE` — this PR touches no `src/components/touchline/**`, `src/components/matches/
-match-detail/**`, `src/app/dev/ui-lab/**`, `src/app/touchline.css`, `candidate_manifest.json`, or
-`capture-attestation.json` file (new test files only; the `.test.tsx` added is under
-`__tests__/`, exercising the existing, unmodified `player-position-map-widget.tsx`). The 14-role
+**Governance finding during this PR's independent review, 2026-12-09:** the live `Visual
+Authority Gate` check reported `failure`/`INVALID` on this PR's original HEAD (`417fc05d4`) —
+`"A01: Historical manifest approval ... no longer matches the current visual-content fingerprint
+... A02: ..."` — even though every other required check passed and this PR's diff touched no file
+either scenario names as a production owner. Root-caused, not assumed: `classify()`
+(`scripts/visual-authority/classify.mjs`) matched the new
+`src/components/touchline/player/__tests__/player-position-map-widget.test.tsx` test file against
+the broad `src/components/touchline/` prefix, with no exclusion for test files (a sibling helper,
+`isTestFile()`, already existed for exactly this question but was never wired into `classify()`
+itself). That false `applicable: true` made `resolve-approval.mjs`'s `unscopedScenarioIds()` fall
+back to evaluating the entire scenario registry (a test file is never any scenario's own
+`componentOwners` entry, so nothing matched, triggering the deliberate "fall back to everything"
+branch meant for genuinely unscoped infrastructure changes) — surfacing `A01`/`A02`'s unrelated,
+pre-existing staleness on a PR that never touched either scenario's own files.
+
+**Disposition — fixed via a separate, narrowly-scoped governance PR, per this unit's own
+instruction not to bypass the gate or fix it only inside this PR's own branch** (the gate's workflow
+always checks out `scripts/visual-authority` from a literal `ref: main`, by design, so a fix
+committed only on this PR's branch would have no effect on this PR's own evaluation):
+[PR #889](https://github.com/lagebj/matchboard/pull/889) excludes test files from `classify()`'s
+applicability matching, with 6 new regression tests proving both the exclusion (a test file alone
+is not applicable) and that it never swallows a real change (a production file remains applicable
+alongside its own test file). Sequenced ahead of this PR per the repository's sequential-PR
+delivery discipline; this PR's own gate re-evaluates correctly once #889 merges and a new commit
+lands here.
+
+**A second, deeper finding was disclosed, not fixed, during the same investigation:** `run-gate.mjs`'s
+scenario fingerprint computation and `status-report.mjs`'s own, separate fingerprint computation
+can disagree for the identical scenario at the identical commit (confirmed: the live gate reported
+`A01`/`A02` `STALE` while `npm run visual-authority:status -- --gate A` against the same commit
+reported both `APPROVED`). Recorded as
+[ARR-0058](../../arr/0058-visual-authority-fingerprint-has-two-divergent-implementations.md) —
+architectural residue (two competing implementations of the same fact), not fixed here, per the
+explicit "minimum safe classification correction" scope PR #889 was bounded to. Fixing #889 alone
+is sufficient to unblock this PR, because `classify()` now reports `applicable: false` for this
+PR's actual diff before any fingerprint is ever computed — ARR-0058's defect would only resurface
+for a future PR whose diff genuinely causes `A01`/`A02` (or another pre-scoped-export scenario) to
+be evaluated.
+
+**Actual effective state for this PR, once #889 merges:** `NOT_APPLICABLE` — this PR touches no
+`src/components/touchline/**`, `src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`,
+`src/app/touchline.css`, `candidate_manifest.json`, or `capture-attestation.json` *production*
+file; its one touchline-prefixed file is the test file the #889 fix excludes. The 14-role
 `ProfileRoleSummary`/`collapseTacticalToProfile` directional design (`OWNER_APPROVED*`,
-`GATE-D-W1-D01-AGREEING`/`-DIVERGING`) remains entirely out of this PR's scope, per the adoption-
-scope boundary above — its design authority is unaffected by this PR either way.
+`GATE-D-W1-D01-AGREEING`/`-DIVERGING`) remains entirely out of this PR's scope either way — its
+design authority is unaffected by this PR.
 
 ### Remaining limitations
 
@@ -1185,9 +1352,14 @@ scope boundary above — its design authority is unaffected by this PR either wa
   primary-position proposals) are all confirmed still unimplemented in production — this PR does
   not start any of them.
 - `determineAutomaticPositionUpdate()`'s automatic primary-position write remains live pending
-  `AU-A10`/`AU-D3`'s implementation of ADR-0160 — disclosed above, not a defect of this unit.
+  `AU-A10`/`AU-D3`'s implementation of ADR-0160 — disclosed above, not a defect of this unit; this
+  remediation round corrected the *evidence* that write reads, not the authorization policy around
+  the write itself.
 - No production Playwright coverage exists for Player Detail's Overview tab at all (pre-existing,
   whole-page gap).
+- [ARR-0058](../../arr/0058-visual-authority-fingerprint-has-two-divergent-implementations.md) —
+  the Visual Authority fingerprint-algorithm divergence, disclosed above — remains open, tracked
+  separately, not fixed by this PR or by #889.
 
 **Recommended next G1 unit:** per `DEPENDENCY_GRAPH.md`, the remaining Gate F G1 units are
 unstarted; this record does not pick the next one.
