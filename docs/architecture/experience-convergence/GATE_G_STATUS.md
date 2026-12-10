@@ -15,7 +15,7 @@ merges.
 | `AU-A1` | G1 | `MERGED` | [#886](https://github.com/lagebj/matchboard/pull/886) @ `7ea70cc3008e4b28c7ed7b739ba3e0462dc7b596` | Match identity/lifecycle presentation conformance (A01, A02), the disclosed cancelled-state regression gap, and a PR-review remediation round for cancellation precedence in Today's Matchday action/phase. See "AU-A1" below. |
 | `AU-D1a` | G1 | `MERGED` | [#888](https://github.com/lagebj/matchboard/pull/888) @ `d0dbe32a751b5b01c6eebb396f07992581462809` | Player Detail exact-tactical position-evidence conformance (`GATE-D-W1-D01-AGREEING`/`-DIVERGING`). A remediation round found and fixed a real production defect: cancelled/not-yet-kicked-off matches could contribute position evidence to the effective profile and to automatic primary-position promotion. Also fixed a Visual Authority Gate governance defect via separate PR #889 (merged). See "AU-D1a" below. |
 | `AU-A8` | G1 | `MERGED` | [#891](https://github.com/lagebj/matchboard/pull/891) @ `0305bbdd5cd5e814bcbce286732d6a21b8737443` | Assistant Coach presentation/activation parity (A05, A08). F881-01's `ALREADY_CONFORMANT` correction re-confirmed for activation/loader/presentation/injection-seam and the sequential Promote/Dismiss path; found and fixed a small audit-logging gap (dismiss was unaudited). Does **not** claim concurrent-mutation integrity — disclosed, not-fixed race (issue #890). See "AU-A8" below. |
-| `AU-D6a` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | PR_NUMBER_PLACEHOLDER | Assistant Coach development-hypothesis and cross-source synthesis panel (D03-*, D06-*). `ALREADY_CONFORMANT` for the real panel/loader; verified the full evidence-context pipeline end to end, not just the already-verified component. See "AU-D6a" below. |
+| `AU-D6a` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#892](https://github.com/lagebj/matchboard/pull/892) | Assistant Coach development-hypothesis and cross-source synthesis panel (D03-*, D06-*). `ALREADY_CONFORMANT` for the real panel/loader; verified the full evidence-context pipeline end to end, not just the already-verified component. See "AU-D6a" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -1689,7 +1689,7 @@ unstarted; this record does not pick the next one.
 
 ## `AU-D6a` — Assistant Coach development-hypothesis & cross-source synthesis panel (D03-*, D06-*)
 
-**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR PR_NUMBER_PLACEHOLDER, not yet merged.
+**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#892](https://github.com/lagebj/matchboard/pull/892), not yet merged.
 
 **Gate F classification:** `ALREADY_CONFORMANT` (`PRODUCTION_ADOPTION_MATRIX.md`,
 `PRODUCTION_CONTRACTS.md`): "Core panel (`assistant-coach-hypothesis-panel.tsx`) real, unmodified,
