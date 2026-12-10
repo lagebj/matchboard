@@ -1711,6 +1711,18 @@ and the scenario matrix (§9/§10) reconciled to distinguish AU-D6a's own narrow
 from complete approved-scenario parity. **This PR no longer claims "no production defect was
 found"** — see the Classification section's corrected account.
 
+**Second remediation round (2026-12-10, same day, a further independent review):** the first
+round's fingerprint fix (§4a) removed the volatile `generatedAt` field but did not address a
+*deeper* source of fingerprint instability: `persistMatchContextPack()`/`recomputePlayerTrends()`
+unconditionally deleted and recreated every `DerivedMeasurement`/`DerivedTrend` row on every call,
+generating brand-new row ids even when the underlying football evidence — and therefore the
+correct computed output — had not changed at all. Since `buildAssistantCoachContext()` embeds each
+row's own id in the fingerprinted context, a genuinely idempotent recomputation (e.g. the "Rebuild
+Evidence" replay path) could still invalidate an unchanged Assistant Coach review, and could leave
+an already-persisted hypothesis citation dangling, purely from row-identity churn. Fixed in this
+same PR — see §4c. A related, independently confirmed defect in the same area (stale trends for a
+player who loses all evidence for a match) is also fixed as part of §4c.
+
 ### 1. AU-D6a scope boundary, applied
 
 Per Gate F's own correction history (`PRODUCTION_ADOPTION_MATRIX.md`'s `AU-D6b` row,
@@ -1980,6 +1992,106 @@ MEASUREMENT sourceRefs identify real measurement rows (AU-D6a remediation)" bloc
 - League and Event matches resolve identically (parity).
 - A rerun with unchanged measurements produces no dangling or duplicate references.
 
+### 4c. Real defect found and fixed (second remediation round): unstable evidence-record identity across idempotent recomputation
+
+**Root cause.** `persistMatchContextPack()` (`src/lib/development-context/persist-match-context.ts`)
+and `recomputePlayerTrends()` (`recompute-player-trends.ts`) both unconditionally deleted every
+existing row for their scope and recreated the full set from scratch on every call —
+`tx.derivedMeasurement.deleteMany({...}); tx.derivedMeasurement.createMany({...})`, and the
+identical pattern for `DerivedTrend`. A brand-new cuid was generated for every row on every call,
+**even when the freshly computed materialization was byte-for-byte identical to what was already
+persisted.** Because `buildAssistantCoachContext()` embeds each measurement's and trend's own `id`
+directly in the context it fingerprints, a genuinely idempotent recomputation — most importantly
+the real "Rebuild Evidence" replay path (`replayPostMatchLearningHistory()`, which calls
+`runPostMatchLearning(ref, ..., "REPLAY")`, which calls `persistMatchContextPack()`) — could still
+silently invalidate an unchanged Assistant Coach review purely from row-identity churn, after the
+first remediation round's `generatedAt` fix had already addressed the *other* source of
+fingerprint instability. It would also leave any already-persisted
+`AssistantCoachHypothesis.supportingRefs`/`contradictingRefs` that cited the old, now-deleted row
+id dangling, even though nothing about the cited evidence had actually changed.
+
+**A related, independently confirmed defect in the same function:** `persistMatchContextPack()`
+derived which players need their trends recomputed (`affectedPlayerIds`) **only from the newly
+computed drafts' own players** — never from players who had an *existing* measurement for this
+match before the call. A player who loses every measurement for a match (e.g. a correction
+establishes they never actually took the field) would have their stale measurement deleted by the
+unconditional `deleteMany`, but — because they appear in neither the old nor the new
+`affectedPlayerIds` set under the original logic — `recomputePlayerTrends()` would never run for
+them, leaving any of their existing trends uncorrected and potentially citing a now-deleted
+measurement.
+
+**Fix — the smallest correction satisfying the brief's own invariants, no new identifier
+convention, no upsert-everywhere rewrite, no semantic/value-based fingerprint scheme:**
+
+- `persistMatchContextPack()` now reconciles against each measurement's own natural identity
+  (`playerId` + `metricKey` + `scopeKey` + `dimensions` — never the computed *value*, which is
+  content, not identity). An identity-matched existing row whose full content (every
+  non-identity, non-storage-metadata field, including `sourceRefs`) is byte-identical to the new
+  draft is left completely untouched — no write, no new `computedAt`. An identity-matched row
+  whose content differs is updated in place (same `id`, new content, `computedAt` bumped). A new
+  identity with no existing row is inserted fresh. An existing row whose identity no longer
+  appears in the new drafts is deleted. The content-equality check uses a small, local,
+  independent canonical-JSON comparison (`materialization-equality.ts`'s `canonicalJsonEqual`) —
+  deliberately not imported from `src/lib/ai/fingerprints.ts`'s own equivalent helper, since that
+  would invert the real dependency direction (the AI layer already depends on
+  `development-context`, not the other way around).
+- `affectedPlayerIds` is now the **union** of players who had an existing measurement for this
+  match and players with a new draft — not only the latter — so a player who loses all evidence
+  for a match still gets their trends correctly recomputed (and, if now ineligible, removed) in
+  the same call that removes their stale measurement.
+- `recomputePlayerTrends()` applies the identical reconciliation pattern for `DerivedTrend`, keyed
+  by `metricKey` + `dimensions` (playerId is fixed per call). Critically, the content-equality
+  check **includes `sourceRefs`**, not just the numeric fields — the brief's own instruction ("a
+  trend with correct numbers but invalid source references is not equivalent to a correct trend").
+  This means a legacy row still carrying the first remediation round's own fixed defect (a
+  match-scope-key `id` instead of a real measurement id) is correctly detected as "changed"
+  (its `sourceRefs` differ from a freshly computed, correct draft) and is **repaired via the same
+  update-in-place path**, preserving its own `id` — recomputation self-heals a pre-fix row, it is
+  never left malformed merely because its numbers still matched.
+
+**Numerical authority unchanged.** No measurement formula, exposure normalization, eligibility
+rule, trend-direction/materiality computation, six-eligible-match rule, previous/latest window
+definition, or League/Event handling was touched — every pre-existing test in both files (2 in
+`recompute-player-trends.test.ts`, 2 in `persist-match-context.test.ts`) passes unmodified, with no
+numeric assertion altered.
+
+**Concurrency, investigated per the brief's own §8, not newly solved.** The read-diff-write
+sequence is now performed entirely inside the existing `db.$transaction()` boundary for both
+functions (previously, the delete was inside the transaction but there was no read at all to
+race). No new locking or serialization infrastructure was added — the brief's own instruction was
+explicit not to add one "unless required by a demonstrated race," and concurrent recomputation of
+the identical match/player was already an unaddressed, pre-existing property of the unconditional
+delete+recreate approach, not a new gap this fix introduces.
+
+**Backward compatibility.** No schema change. Every currently-persisted `DerivedMeasurement`/
+`DerivedTrend` row keeps its existing `id` indefinitely unless and until its own content genuinely
+changes or it is recomputed away — the new code path only ever *preserves* an id more often than
+the old one did; it never invalidates one that would have survived under the old code.
+
+**Regression tests**, all real-database, all exercising the real production pipeline (real
+lineup → real `rebuildActualTimeline`/`rebuildEventActualTimeline` → real
+`persistMatchContextPack`/`recomputePlayerTrends`, never a hand-crafted draft), all independently
+verified to **fail** against the pre-fix code with the exact predicted symptom before being
+restored and confirmed passing:
+
+- `src/lib/development-context/__tests__/persist-match-context.test.ts`'s new describe block:
+  a real League match's measurements keep their own ids (and `computedAt`) across a real
+  idempotent replay, and the real Assistant Coach fingerprint built from that player's context is
+  identical before and after the replay (League); the identical guarantee for a real Event match
+  (parity); a player who loses every measurement for a match has their stale row deleted *and* a
+  deliberately-unreachable pre-seeded stale trend row for them is cleaned up only because the
+  affected-player union now actually includes them.
+- `src/lib/development-context/__tests__/recompute-player-trends.test.ts`: the existing rerun test
+  extended to assert the trend row's own `id`/`computedAt` are preserved, not merely that the count
+  stays at one; a new test seeding a legacy malformed `sourceRefs` row and confirming recomputation
+  repairs it in place under the same `id`.
+- `src/lib/ai/jobs/__tests__/assistant-coach-runner.test.ts`'s new "Test H" block: the real AI job
+  runner, registered with the real (not fake) capability handler, against a real League match
+  driven through the real lineup/timeline/persistence pipeline — a real idempotent replay produces
+  no redundant provider call and no second run, while a second, genuinely new match's worth of
+  evidence for the same player correctly produces a new provider call and a properly superseding
+  run.
+
 ### 5. Tenant and player isolation — verified with real database tests, not assumed
 
 New tests in `src/lib/ai/context/__tests__/assistant-coach.test.ts` (none existed for this before
@@ -2154,6 +2266,21 @@ unmet *named* requirement does.**
   `recomputePlayerTrends()` now resolves to a real `DerivedMeasurement` row, correctly scoped to
   player/organisation/metric/dimensions and correctly split across previous/latest windows, with no
   dangling or duplicate references across a rerun (§4b).
+- **New, second remediation round:** `DerivedMeasurement`/`DerivedTrend` row identity is now
+  preserved across a genuinely idempotent recomputation (real lineup/timeline unchanged → same
+  row `id`s, same `computedAt`), proven through the real `persistMatchContextPack`/
+  `recomputePlayerTrends` pipeline, not a hand-crafted draft — and, end to end, the real Assistant
+  Coach runner correctly reuses a completed run (no redundant provider call) across a real replay
+  of that same recomputation, while a genuinely new match's worth of evidence still produces a
+  real new, properly superseding run (§4c).
+- **New, second remediation round:** a legacy `DerivedTrend` row still carrying the first
+  remediation round's own fixed `sourceRefs` defect is repaired in place (same `id`, corrected
+  content) the next time it is recomputed — recomputation is self-healing for this exact defect
+  class, not merely non-regressive (§4c).
+- **New, second remediation round:** a player who loses every measurement for a match (not merely
+  one whose new draft set happens to be non-empty) has their trends correctly recomputed as part
+  of the same call that removes their stale measurement — the affected-player set is the union of
+  previously-existing and newly-computed players, never only the latter (§4c).
 
 ### 12. Production presentation and AU-A8 overlap, precisely bounded
 
@@ -2162,24 +2289,26 @@ wiring, and its responsive/accessibility properties were all independently verif
 (PR #891, merged) and are not re-verified here — re-running that exact matrix against the identical,
 unmodified component would be duplicate work this brief explicitly asks to avoid. What this unit
 adds on top: the `DevelopmentTab`'s own composition (§3), the context-builder's evidence-class
-handling (§4-§8, including the two real production fixes in §4a/§4b), and the D03/D06-specific
+handling (§4-§8, including the three real production fixes in §4a/§4b/§4c), and the D03/D06-specific
 generation/persistence properties (§9-§11) that AU-A8's own A05/A08 scenarios never exercised (AU-A8
 used a single generic hypothesis per test; it never needed to prove multi-hypothesis independence,
 zero-hypothesis persistence, the interval-citation boundary, fingerprint stability, trend
-source-reference identity, or cross-source evidence-class mixing — all specific to
-D03-DECISION-FLOW/D06-COHERENT/D06-SPARSE or to this unit's own remediation findings).
+source-reference identity, evidence-record identity across recomputation, or cross-source
+evidence-class mixing — all specific to D03-DECISION-FLOW/D06-COHERENT/D06-SPARSE or to this
+unit's own remediation findings).
 
 ### 13. Responsive, accessibility, and interaction verification
 
-**Not independently re-captured by this PR.** The two production fixes in §4a/§4b
-(`src/lib/ai/context/assistant-coach.ts`, `src/lib/development-context/recompute-player-trends.ts`)
-are both server-side, non-visual, data-correctness corrections — neither touches any rendered
-markup, component, or style. Every other file this PR changes is a `.test.ts` file or this
-documentation file. AU-A8's own §11 disclosure (component-level jsdom verification only; no
-real-browser Playwright coverage of Player Detail's Development tab exists anywhere in this
-repository) remains accurate and unchanged by this PR — there is nothing new to verify at the
-responsive/accessibility/browser level because nothing in the rendered UI changed. This is stated
-plainly rather than claimed `NOT_APPLICABLE` by omission.
+**Not independently re-captured by this PR.** The three production fixes in §4a/§4b/§4c
+(`src/lib/ai/context/assistant-coach.ts`, `src/lib/development-context/recompute-player-trends.ts`,
+`src/lib/development-context/persist-match-context.ts`, and the new
+`src/lib/development-context/materialization-equality.ts`) are all server-side, non-visual,
+data-correctness corrections — none touches any rendered markup, component, or style. Every other
+file this PR changes is a `.test.ts` file or this documentation file. AU-A8's own §11 disclosure
+(component-level jsdom verification only; no real-browser Playwright coverage of Player Detail's
+Development tab exists anywhere in this repository) remains accurate and unchanged by this PR —
+there is nothing new to verify at the responsive/accessibility/browser level because nothing in
+the rendered UI changed. This is stated plainly rather than claimed `NOT_APPLICABLE` by omission.
 
 ### 14. Tests and validation
 
@@ -2192,22 +2321,39 @@ New/changed, all against real production code/database, none fixture-only:
   active-thread exclusion; the `ACTUAL_POSITION_INTERVAL` context-projection test, renamed per §4;
   the "never recalculate" instructions-content assertion) plus 3 new source-fingerprint-stability
   tests (§4a).
-- `src/lib/ai/jobs/__tests__/assistant-coach-runner.test.ts` (5 → 11 total): zero-hypothesis
+- `src/lib/ai/jobs/__tests__/assistant-coach-runner.test.ts` (5 → 12 total): zero-hypothesis
   successful persistence; multi-hypothesis independent-identity/order persistence; a
   contradicting-only citation *shape* test, renamed per §8 to state precisely what it proves;
   provider-call-failure creates no run row; a real-context fingerprint-reuse/invalidation test
-  (§4a); a genuinely source-grounded D06-CONTRADICTION test (§8).
-- `src/lib/development-context/__tests__/recompute-player-trends.test.ts` (2 → 6 total): 4 new
+  (§4a); a genuinely source-grounded D06-CONTRADICTION test (§8); "Test H" — the real runner
+  against a real recomputation lifecycle, proving reuse survives an actual replay and a genuinely
+  new match still invalidates correctly (§4c).
+- `src/lib/development-context/__tests__/recompute-player-trends.test.ts` (2 → 7 total): the
+  existing rerun test extended to assert row-`id`/`computedAt` stability, not just count (§4c); 4
   tests proving `DerivedTrend.sourceRefs` resolve to real measurement rows, correctly scoped and
   windowed, not confused across sibling metric+dimension groups, consistent across League/Event,
-  and free of dangling/duplicate references on rerun (§4b).
+  and free of dangling/duplicate references on rerun (§4b); "Test G" — a legacy malformed
+  `sourceRefs` row is repaired in place by recomputation, under the same `id` (§4c).
+- `src/lib/development-context/__tests__/persist-match-context.test.ts` (2 → 5 total): 3 new
+  tests, all driving the real lineup → `rebuildActualTimeline`/`rebuildEventActualTimeline` →
+  `persistMatchContextPack` pipeline — "Test A" (League) and "Test B" (Event) prove measurement-id/
+  `computedAt` stability across a real idempotent replay, with Test A additionally proving the
+  real Assistant Coach fingerprint is identical before/after; "Test E/§8" proves a player who
+  loses every measurement for a match has it removed and their trends genuinely recomputed, via a
+  deliberately-unreachable pre-seeded stale trend that can only be cleaned up if the
+  affected-player fix actually took effect (§4c).
 - `src/lib/development-context/__tests__/metric-derivation.test.ts` (+1 test): proves
   `actualPositionTimelineRef()`'s match-scoped identifier is intentional given genuinely
   multi-interval measurements, using the real derivation function (§4).
+- New file `src/lib/development-context/materialization-equality.ts` (no dedicated test file —
+  its one function, `canonicalJsonEqual`, is exercised indirectly by every test above that
+  depends on correct content-equality detection; a dedicated unit test was judged redundant given
+  that coverage).
 
-Every new test in the four files above was independently verified to **fail** against the
-pre-fix/pre-correction code (the original source reverted via `git stash`, the test re-run, the
-predicted failure observed, then the fix restored) — not merely written and left to pass once.
+Every new test across all five files/blocks above was independently verified to **fail** against
+the pre-fix/pre-correction code (the original source reverted via `git stash`, the test re-run,
+the predicted failure observed exactly as predicted, then the fix restored) — not merely written
+and left to pass once.
 
 All pre-existing tests in every touched file, and in every other file under `src/lib/ai/`,
 `src/components/ai/`, `src/lib/development-context/`, `src/lib/evidence/`, and
@@ -2216,18 +2362,20 @@ clean. `npx eslint`/`npm run lint` clean on every touched file (3 pre-existing, 
 in `compute-plan-integrity.ts`, unaffected by this PR). `npm run docs:check` / `npm run
 terminology:check` clean. `npm run policy:verify` passes (arm64 `DRIFT` is the expected ARR-0037
 advisory). Full `npm test` (both vitest configs) re-run end to end after all remediation changes:
-653 test files / 7444 tests / 1 pre-existing skip (default config, +10 from this round); 226 test
-files / 1496 tests (components config, unaffected by this round's changes). Zero failures.
+653 test files / 7449 tests / 1 pre-existing skip (default config, +5 from this second remediation
+round); 226 test files / 1496 tests (components config, unaffected). Zero failures.
 
 ### 15. Visual Authority
 
-`NOT_APPLICABLE` — this PR's two production files
-(`src/lib/ai/context/assistant-coach.ts`, `src/lib/development-context/recompute-player-trends.ts`)
-are both outside every watched prefix in `scripts/visual-authority/classify.mjs`
-(`src/components/touchline/**`, `src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`,
-`src/app/touchline.css`) — confirmed directly against `APPLICABLE_PREFIXES`, not inferred from a
-green CI run alone. Every other file this PR changes is a `.test.ts` file or this documentation
-file. No `/visual-approve`/`/visual-reject` comment is posted by this PR.
+`NOT_APPLICABLE` — this PR's four production files
+(`src/lib/ai/context/assistant-coach.ts`, `src/lib/development-context/recompute-player-trends.ts`,
+`src/lib/development-context/persist-match-context.ts`,
+`src/lib/development-context/materialization-equality.ts`) are all outside every watched prefix in
+`scripts/visual-authority/classify.mjs` (`src/components/touchline/**`,
+`src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`, `src/app/touchline.css`) —
+confirmed directly against `APPLICABLE_PREFIXES`, not inferred from a green CI run alone. Every
+other file this PR changes is a `.test.ts` file or this documentation file. No
+`/visual-approve`/`/visual-reject` comment is posted by this PR.
 
 ### Classification
 
@@ -2235,8 +2383,8 @@ file. No `/visual-approve`/`/visual-reject` comment is posted by this PR.
 AU-A8 already confirmed this independently). **This PR's corrected, accurate summary — it no
 longer claims "no production defect was found":**
 
-**Two real production defects found and fixed, both in the context/evidence-derivation layer
-beneath the already-conformant panel:**
+**Four real production defects found and fixed across two remediation rounds, all in the
+context/evidence-derivation layer beneath the already-conformant panel:**
 - §4a — `buildAssistantCoachContext()`'s `normalizedContext` carried a volatile
   `generatedAt: new Date().toISOString()` field, hashed directly by `computeSourceFingerprint()`,
   which made every build of even byte-identical evidence produce a different source fingerprint —
@@ -2249,6 +2397,17 @@ beneath the already-conformant panel:**
   real `DerivedMeasurement.id` — a reference that could never resolve to the record it claimed to
   point at. Fixed by carrying each measurement's own real id through the trend's grouping and
   windowing.
+- §4c (second remediation round) — `persistMatchContextPack()`/`recomputePlayerTrends()` both
+  unconditionally deleted and recreated every row on every call, generating a new `id` even for
+  genuinely unchanged evidence, which could still invalidate an Assistant Coach review (and
+  dangle a hypothesis citation) through row-identity churn alone, after §4a had already fixed the
+  *other* source of fingerprint instability. Fixed with an identity-preserving reconciliation
+  (update in place when content differs, leave untouched when it doesn't, delete only what's
+  genuinely obsolete) for both models.
+- §4c (same round) — `persistMatchContextPack()`'s `affectedPlayerIds` was derived only from the
+  newly computed drafts' own players, so a player who lost every measurement for a match (deleted
+  by the same call) never had their trends recomputed to reflect that loss. Fixed by using the
+  union of previously-existing and newly-computed players.
 
 **Investigated and confirmed NOT a defect (same class of question, opposite answer, reasoning
 shown rather than assumed):** `metric-derivation.ts`'s `actualPositionTimelineRef(scopeKey)` also
@@ -2271,8 +2430,9 @@ correct contract here, confirmed directly from the real derivation logic (§4).
 **Confirmed, this PR (after the above fixes/corrections):**
 - The real end-to-end evidence pipeline (facts/measurements/trends → context → provider →
   validation → persistence → loader → panel), traced and tested at the context-builder and
-  runner-persistence layers for the first time, now including fingerprint stability and trend
-  source-reference integrity.
+  runner-persistence layers for the first time, now including fingerprint stability, trend
+  source-reference integrity, and evidence-record identity stability across real, idempotent
+  recomputation.
 - Tenant and player isolation of the context builder.
 - Superseded/failed qualitative evidence exclusion.
 - The precise `ACTUAL_POSITION_INTERVAL` citation boundary, including its own identifier semantics.
@@ -2301,6 +2461,10 @@ correct contract here, confirmed directly from the real derivation logic (§4).
 - A player whose trends are never recomputed again after this PR ships would keep any
   previously-malformed `sourceRefs` (§4b) until their next real recompute — self-healing on next
   write, not retroactively corrected by this PR, no backfill shipped.
+- Concurrent recomputation of the identical match or player (two overlapping calls racing each
+  other) was investigated and found to be a pre-existing, unaddressed property of this pipeline,
+  not a new gap introduced by §4c's fix — no new locking/serialization was added, per the brief's
+  own instruction not to add one without a demonstrated race.
 
 **Remaining limitations**
 
@@ -2314,7 +2478,9 @@ correct contract here, confirmed directly from the real derivation logic (§4).
   `ACTIVE_RUN_FILTER` is not currently exported, and exporting it solely for this one additional
   call site was judged outside this unit's bound.
 - No backfill for pre-fix `DerivedTrend.sourceRefs` rows exists; they self-heal on next recompute
-  (§4b).
+  (§4b/§4c).
+- Concurrent recomputation of the identical match/player remains an unaddressed, pre-existing
+  property of this pipeline (§4c) — disclosed, not fixed, not a new gap this PR introduces.
 
 **Recommended next G1 unit:** per `DEPENDENCY_GRAPH.md`, the remaining Gate F G1 units are
 unstarted; this record does not pick the next one.

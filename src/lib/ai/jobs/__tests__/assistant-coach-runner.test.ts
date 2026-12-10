@@ -30,6 +30,9 @@ import { processAiJobsBatch } from "@/lib/ai/jobs/runner";
 import { generateAiProviderConnectionId } from "@/lib/ai/connection-id";
 import { ASSISTANT_COACH_CONTRACT_VERSION } from "@/lib/ai/contracts";
 import { assistantCoachCapabilityHandler } from "@/lib/ai/context/assistant-coach";
+import { persistMatchContextPack } from "@/lib/development-context/persist-match-context";
+import { rebuildActualTimeline } from "@/lib/evidence/actual-timeline";
+import { buildLeagueMatchRef } from "@/lib/evidence/adapters/league-evidence-adapter";
 
 /**
  * ADR-0155 step B7: the Assistant Coach runner branch, using the same fake-adapter/fake-transport
@@ -563,6 +566,160 @@ describe("ai/jobs/runner: Assistant Coach branch", () => {
       // a real provider's own interpretation would be: an untrusted claim the runner only checks
       // for reference validity, never for semantic correctness (see assistant-coach.ts/runner.ts
       // and GATE_G_STATUS.md's AU-D6a §7/§8).
+    });
+  });
+
+  // Gate G AU-D6a second remediation round (2026-12-10): the "real-context fingerprint reuse"
+  // test above directly seeds `DerivedMeasurement` rows -- it never exercises the real
+  // recomputation lifecycle (`persistMatchContextPack`) that can itself churn row identity. This
+  // test closes that gap: it drives a real League match through the real lineup ->
+  // `rebuildActualTimeline` -> `persistMatchContextPack` pipeline, then through the real runner,
+  // confirming reuse survives an actual idempotent replay (not just a second read of untouched
+  // rows) and that a genuinely new match's worth of evidence still correctly invalidates it.
+  describe("[Test H, AU-D6a second remediation] Assistant Coach run reuse survives a real recomputation replay", () => {
+    async function buildLeagueLineup(db: PrismaClient, orgId: string, matchId: string, teamId: string, playerIds: string[]) {
+      const formation = await db.formation.create({
+        data: { name: "AU-D6a Runner Lifecycle Formation", gameFormat: "ELEVEN_A_SIDE", organisationId: orgId },
+      });
+      const slots = [];
+      for (let i = 0; i < playerIds.length; i++) {
+        const slot = await db.formationSlot.create({
+          data: {
+            formationId: formation.id,
+            gridX: i,
+            gridY: 0,
+            label: `Slot ${i}`,
+            shortLabel: `S${i}`,
+            roleType: i === 0 ? "GOALKEEPER" : "DEFENDER",
+            organisationId: orgId,
+          },
+        });
+        slots.push(slot);
+      }
+      const lineup = await db.matchLineup.create({
+        data: { matchId, teamId, formationId: formation.id, status: "CONFIRMED", organisationId: orgId },
+      });
+      for (let i = 0; i < playerIds.length; i++) {
+        await db.matchLineupAssignment.create({
+          data: { matchLineupId: lineup.id, slotId: slots[i]!.id, playerId: playerIds[i]!, organisationId: orgId },
+        });
+      }
+    }
+
+    it("makes no redundant provider call across a real idempotent replay, and a genuinely new match's evidence still triggers a real new review", async () => {
+      const fixture = await seedTestFixture(testDb, {
+        createOrganisation: true,
+        teams: [{ name: "AU-D6a Runner Lifecycle Team" }],
+        playersPerTeam: 3,
+        rotationPaths: [],
+      });
+      const realOrganisationId = fixture.organisationId;
+      const teamId = Object.values(fixture.teams)[0]!;
+      const subjectPlayerId = fixture.players[0]!.id;
+
+      const realConnectionId = generateAiProviderConnectionId();
+      await testDb.aiProviderConnection.create({
+        data: { id: realConnectionId, organisationId: realOrganisationId, provider: "OPENAI", status: "READY", model: "gpt-5" },
+      });
+      await testDb.organisationAiSettings.create({
+        data: { organisationId: realOrganisationId, enabled: true, activeConnectionId: realConnectionId, assistantCoachEnabled: true },
+      });
+      fakeTransport.seedCredential(realConnectionId, "sk-test-credential-lifecycle");
+
+      const firstMatch = await testDb.match.create({
+        data: {
+          matchRoundId: fixture.matchRoundId,
+          teamId,
+          opponent: "AU-D6a Runner Lifecycle Opponent 1",
+          startsAt: new Date("2026-04-01T10:00:00Z"),
+          homeAway: "HOME",
+          matchType: "LEAGUE",
+          gameFormat: "ELEVEN_A_SIDE",
+          matchDurationMinutes: 50,
+          organisationId: realOrganisationId,
+        },
+      });
+      await buildLeagueLineup(
+        testDb,
+        realOrganisationId,
+        firstMatch.id,
+        teamId,
+        fixture.players.map((p) => p.id),
+      );
+      await rebuildActualTimeline(firstMatch.id);
+      const firstRef = await buildLeagueMatchRef(firstMatch.id);
+      await persistMatchContextPack(firstRef);
+
+      resetAiCapabilityHandlers();
+      registerAiCapabilityHandler(assistantCoachCapabilityHandler);
+      fakeAdapter.setNextExecuteResponse({ schemaVersion: ASSISTANT_COACH_CONTRACT_VERSION, hypotheses: [] });
+
+      await enqueueAiJob({
+        organisationId: realOrganisationId,
+        capability: "ASSISTANT_COACH",
+        scopeType: "PLAYER",
+        scopeId: subjectPlayerId,
+        sourceFingerprint: "irrelevant-enqueue-time-fingerprint-1",
+      });
+      await processAiJobsBatch();
+      expect(fakeAdapter.executeReviewCalls).toHaveLength(1);
+      expect(await testDb.assistantCoachRun.count({ where: { organisationId: realOrganisationId, status: "SUCCEEDED" } })).toBe(1);
+
+      // The real idempotent replay -- exactly what "Rebuild Evidence"/REPLAY does against
+      // completely unchanged underlying lineup/interval data for this same match.
+      await persistMatchContextPack(firstRef);
+
+      await enqueueAiJob({
+        organisationId: realOrganisationId,
+        capability: "ASSISTANT_COACH",
+        scopeType: "PLAYER",
+        scopeId: subjectPlayerId,
+        sourceFingerprint: "irrelevant-enqueue-time-fingerprint-2",
+      });
+      await processAiJobsBatch();
+      expect(fakeAdapter.executeReviewCalls).toHaveLength(1); // still 1 -- the replay changed nothing real.
+      expect(await testDb.assistantCoachRun.count({ where: { organisationId: realOrganisationId } })).toBe(1); // still 1 run total.
+
+      // A genuinely new match for the same player -- real new evidence, not a replay.
+      const secondMatch = await testDb.match.create({
+        data: {
+          matchRoundId: fixture.matchRoundId,
+          teamId,
+          opponent: "AU-D6a Runner Lifecycle Opponent 2",
+          startsAt: new Date("2026-04-08T10:00:00Z"),
+          homeAway: "HOME",
+          matchType: "LEAGUE",
+          gameFormat: "ELEVEN_A_SIDE",
+          matchDurationMinutes: 50,
+          organisationId: realOrganisationId,
+        },
+      });
+      await buildLeagueLineup(
+        testDb,
+        realOrganisationId,
+        secondMatch.id,
+        teamId,
+        fixture.players.map((p) => p.id),
+      );
+      await rebuildActualTimeline(secondMatch.id);
+      const secondRef = await buildLeagueMatchRef(secondMatch.id);
+      await persistMatchContextPack(secondRef);
+
+      fakeAdapter.setNextExecuteResponse({ schemaVersion: ASSISTANT_COACH_CONTRACT_VERSION, hypotheses: [] });
+      await enqueueAiJob({
+        organisationId: realOrganisationId,
+        capability: "ASSISTANT_COACH",
+        scopeType: "PLAYER",
+        scopeId: subjectPlayerId,
+        sourceFingerprint: "irrelevant-enqueue-time-fingerprint-3",
+      });
+      await processAiJobsBatch();
+
+      expect(fakeAdapter.executeReviewCalls).toHaveLength(2); // a genuine new call for genuinely new evidence.
+      const runs = await testDb.assistantCoachRun.findMany({ where: { organisationId: realOrganisationId }, orderBy: { createdAt: "asc" } });
+      expect(runs).toHaveLength(2);
+      expect(runs[0]!.status).toBe("SUPERSEDED");
+      expect(runs[1]!.status).toBe("SUCCEEDED");
     });
   });
 });

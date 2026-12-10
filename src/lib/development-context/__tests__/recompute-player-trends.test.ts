@@ -73,7 +73,7 @@ describe("recomputePlayerTrends (ADR-0155 step B6)", () => {
     expect(trends).toHaveLength(0);
   });
 
-  it("produces one trend row per dimension once 6 eligible matches exist, and replaces rather than duplicates on rerun", async () => {
+  it("produces one trend row per dimension once 6 eligible matches exist, and reconciles rather than duplicates on rerun, preserving the row's own id when nothing changed (AU-D6a remediation)", async () => {
     const playerId = fixtureIds.players[1]!.id;
     const teamId = fixtureIds.teams["Hvit"];
     const values = [100, 100, 100, 200, 200, 200]; // previous window 300, latest window 600
@@ -112,9 +112,16 @@ describe("recomputePlayerTrends (ADR-0155 step B6)", () => {
     expect(trends[0]!.direction).toBe("UP");
     expect(trends[0]!.dimensions).toEqual({ position: "CM" });
 
+    const firstRunTrendId = trends[0]!.id;
+    const firstRunComputedAt = trends[0]!.computedAt;
+
     await recomputePlayerTrends(playerId, fixtureIds.organisationId);
     const trendsAfterRerun = await testDb.derivedTrend.findMany({ where: { playerId, metricKey: "role_seconds" } });
     expect(trendsAfterRerun).toHaveLength(1);
+    // Unchanged content -- a rerun with the identical measurements must not delete-and-recreate
+    // this row; its id and computedAt must both be exactly what they were before.
+    expect(trendsAfterRerun[0]!.id).toBe(firstRunTrendId);
+    expect(trendsAfterRerun[0]!.computedAt.getTime()).toBe(firstRunComputedAt.getTime());
   });
 
   // Gate G AU-D6a remediation: the two tests above never inspected `sourceRefs` at all. A real
@@ -361,6 +368,68 @@ describe("recomputePlayerTrends (ADR-0155 step B6)", () => {
       expect(new Set(secondRefIds)).toEqual(new Set(measurementIds));
       const resolved = await testDb.derivedMeasurement.findMany({ where: { id: { in: secondRefIds } } });
       expect(resolved).toHaveLength(6); // no dangling id: every ref still resolves after the rerun.
+    });
+
+    it("[Test G, AU-D6a second remediation] repairs a legacy row's malformed sourceRefs on recomputation, while preserving its own trend id since its identity (metric+dimensions) is unchanged", async () => {
+      const playerId = fixtureIds.players[0]!.id;
+      const teamId = fixtureIds.teams["Bla"];
+      const measurementIds: string[] = [];
+
+      for (let i = 0; i < 6; i++) {
+        const match = await createMatch(teamId, new Date(2025, 7, i + 1), `Legacy Repair Opponent ${i}`);
+        const measurement = await testDb.derivedMeasurement.create({
+          data: {
+            organisationId: fixtureIds.organisationId,
+            matchId: match.id,
+            playerId,
+            metricKey: "role_seconds",
+            metricVersion: 1,
+            scopeType: "MATCH",
+            scopeKey: match.id,
+            value: 500,
+            unit: "seconds",
+            coverage: "COMPLETE",
+            eligible: true,
+            missingInputs: [],
+            warnings: [],
+            dimensions: { position: "LCB" },
+            sourceRefs: [],
+            inputRevision: `fixture-legacy-repair-${i}`,
+          },
+        });
+        measurementIds.push(measurement.id);
+      }
+
+      await recomputePlayerTrends(playerId, fixtureIds.organisationId);
+      const correctTrend = await testDb.derivedTrend.findFirst({ where: { playerId, dimensions: { equals: { position: "LCB" } } } });
+      expect(correctTrend).not.toBeNull();
+      const trendId = correctTrend!.id;
+
+      // Simulate a legacy row from before the first AU-D6a remediation round: corrupt this exact
+      // row's own sourceRefs back to the original defect's shape (kind DERIVED_MEASUREMENT, id =
+      // the match scopeKey, never the real measurement id) -- same identity (metricKey +
+      // dimensions), same numeric content, only the references are wrong, exactly as a row
+      // persisted by the pre-fix writer would look today.
+      const malformedSourceRefs = [...new Set([...(correctTrend!.previousWindowMatchIds as string[]), ...(correctTrend!.latestWindowMatchIds as string[])])].map(
+        (scopeKey) => ({ kind: "DERIVED_MEASUREMENT", id: scopeKey }),
+      );
+      await testDb.derivedTrend.update({ where: { id: trendId }, data: { sourceRefs: malformedSourceRefs } });
+
+      // Recompute again with completely unchanged measurements -- numerically this trend's
+      // content would look "the same," but its sourceRefs differ from what a correct
+      // recomputation produces, so this must be detected as a genuine content difference and
+      // repaired, not silently left malformed because the numbers alone matched.
+      await recomputePlayerTrends(playerId, fixtureIds.organisationId);
+      const repaired = await testDb.derivedTrend.findUnique({ where: { id: trendId } });
+      expect(repaired).not.toBeNull();
+      // Same identity -> same row, never deleted-and-recreated under a new id.
+      expect(repaired!.id).toBe(trendId);
+      const repairedRefIds = (repaired!.sourceRefs as { id: string; kind: string }[]).map((r) => r.id).sort();
+      expect(new Set(repairedRefIds)).toEqual(new Set(measurementIds));
+      // The malformed scopeKey-based ids are gone -- never left alongside the corrected ones.
+      for (const ref of repaired!.sourceRefs as { id: string }[]) {
+        expect(measurementIds).toContain(ref.id);
+      }
     });
   });
 });
