@@ -116,4 +116,251 @@ describe("recomputePlayerTrends (ADR-0155 step B6)", () => {
     const trendsAfterRerun = await testDb.derivedTrend.findMany({ where: { playerId, metricKey: "role_seconds" } });
     expect(trendsAfterRerun).toHaveLength(1);
   });
+
+  // Gate G AU-D6a remediation: the two tests above never inspected `sourceRefs` at all. A real
+  // defect was found and fixed here -- `sourceRefs` previously carried the match/event-match
+  // `scopeKey` as the `id` of a `{kind: "DERIVED_MEASUREMENT", ...}` reference, never the
+  // measurement's own persisted `id`, so the reference could never actually resolve to the
+  // `DerivedMeasurement` row it claimed to point at.
+  describe("DERIVED_MEASUREMENT sourceRefs identify real measurement rows (AU-D6a remediation)", () => {
+    it("every sourceRef resolves to the real DerivedMeasurement row for the correct previous/latest window match, player, organisation, metric, and dimensions", async () => {
+      const playerId = fixtureIds.players[0]!.id;
+      const teamId = fixtureIds.teams["Bla"];
+      const values = [50, 60, 70, 150, 160, 170]; // previous window 180, latest window 480
+      const measurementIdByMatchIndex: string[] = [];
+
+      for (let i = 0; i < 6; i++) {
+        const match = await createMatch(teamId, new Date(2025, 3, i + 1), `SourceRef Opponent ${i}`);
+        const measurement = await testDb.derivedMeasurement.create({
+          data: {
+            organisationId: fixtureIds.organisationId,
+            matchId: match.id,
+            playerId,
+            metricKey: "role_seconds",
+            metricVersion: 1,
+            scopeType: "MATCH",
+            scopeKey: match.id,
+            value: values[i]!,
+            unit: "seconds",
+            coverage: "COMPLETE",
+            eligible: true,
+            missingInputs: [],
+            warnings: [],
+            dimensions: { position: "LW" },
+            sourceRefs: [],
+            inputRevision: `fixture-sourceref-${i}`,
+          },
+        });
+        measurementIdByMatchIndex.push(measurement.id);
+      }
+
+      await recomputePlayerTrends(playerId, fixtureIds.organisationId);
+      const trend = await testDb.derivedTrend.findFirst({ where: { playerId, metricKey: "role_seconds", dimensions: { equals: { position: "LW" } } } });
+      expect(trend).not.toBeNull();
+
+      const sourceRefs = trend!.sourceRefs as { kind: string; id: string }[];
+      expect(sourceRefs).toHaveLength(6);
+      expect(sourceRefs.every((ref) => ref.kind === "DERIVED_MEASUREMENT")).toBe(true);
+
+      // Every ref resolves to a real row -- not merely schema-valid, but database-backed.
+      const resolved = await testDb.derivedMeasurement.findMany({ where: { id: { in: sourceRefs.map((r) => r.id) } } });
+      expect(resolved).toHaveLength(6);
+      for (const row of resolved) {
+        expect(row.playerId).toBe(playerId);
+        expect(row.organisationId).toBe(fixtureIds.organisationId);
+        expect(row.metricKey).toBe("role_seconds");
+        expect(row.dimensions).toEqual({ position: "LW" });
+      }
+
+      // The reference is never the match/event-match scopeKey -- that was the actual defect.
+      const matchIds = resolved.map((r) => r.matchId);
+      for (const ref of sourceRefs) expect(matchIds).not.toContain(ref.id);
+
+      // Previous/latest window correspondence: the first 3 chronological matches' own
+      // measurement ids are exactly `previousWindowMatchIds`' scope keys resolved to measurement
+      // ids, and likewise for the latest 3 -- never mixed or reordered.
+      const expectedPreviousIds = measurementIdByMatchIndex.slice(0, 3);
+      const expectedLatestIds = measurementIdByMatchIndex.slice(3, 6);
+      const sourceRefIds = new Set(sourceRefs.map((r) => r.id));
+      for (const id of [...expectedPreviousIds, ...expectedLatestIds]) expect(sourceRefIds.has(id)).toBe(true);
+    });
+
+    it("does not confuse measurements sharing the same matches across different metric+dimension groups", async () => {
+      const playerId = fixtureIds.players[1]!.id;
+      const teamId = fixtureIds.teams["Rod"];
+      const lwValues = [10, 10, 10, 20, 20, 20];
+      const cmValues = [1000, 1000, 1000, 2000, 2000, 2000];
+      const lwMeasurementIds: string[] = [];
+      const cmMeasurementIds: string[] = [];
+
+      for (let i = 0; i < 6; i++) {
+        const match = await createMatch(teamId, new Date(2025, 4, i + 1), `MultiMetric Opponent ${i}`);
+        const lw = await testDb.derivedMeasurement.create({
+          data: {
+            organisationId: fixtureIds.organisationId,
+            matchId: match.id,
+            playerId,
+            metricKey: "role_seconds",
+            metricVersion: 1,
+            scopeType: "MATCH",
+            scopeKey: match.id,
+            value: lwValues[i]!,
+            unit: "seconds",
+            coverage: "COMPLETE",
+            eligible: true,
+            missingInputs: [],
+            warnings: [],
+            dimensions: { position: "LW" },
+            sourceRefs: [],
+            inputRevision: `fixture-multimetric-lw-${i}`,
+          },
+        });
+        lwMeasurementIds.push(lw.id);
+        const cm = await testDb.derivedMeasurement.create({
+          data: {
+            organisationId: fixtureIds.organisationId,
+            matchId: match.id,
+            playerId,
+            metricKey: "role_seconds",
+            metricVersion: 1,
+            scopeType: "MATCH",
+            scopeKey: match.id,
+            value: cmValues[i]!,
+            unit: "seconds",
+            coverage: "COMPLETE",
+            eligible: true,
+            missingInputs: [],
+            warnings: [],
+            dimensions: { position: "CM" },
+            sourceRefs: [],
+            inputRevision: `fixture-multimetric-cm-${i}`,
+          },
+        });
+        cmMeasurementIds.push(cm.id);
+      }
+
+      await recomputePlayerTrends(playerId, fixtureIds.organisationId);
+
+      const lwTrend = await testDb.derivedTrend.findFirst({ where: { playerId, dimensions: { equals: { position: "LW" } } } });
+      const cmTrend = await testDb.derivedTrend.findFirst({ where: { playerId, dimensions: { equals: { position: "CM" } } } });
+      expect(lwTrend).not.toBeNull();
+      expect(cmTrend).not.toBeNull();
+
+      const lwRefIds = new Set((lwTrend!.sourceRefs as { id: string }[]).map((r) => r.id));
+      const cmRefIds = new Set((cmTrend!.sourceRefs as { id: string }[]).map((r) => r.id));
+
+      // Each trend cites exactly its own group's 6 measurements, from the exact same 6 matches --
+      // never the sibling dimension's measurement from the identical match.
+      for (const id of lwMeasurementIds) expect(lwRefIds.has(id)).toBe(true);
+      for (const id of cmMeasurementIds) expect(cmRefIds.has(id)).toBe(true);
+      for (const id of cmMeasurementIds) expect(lwRefIds.has(id)).toBe(false);
+      for (const id of lwMeasurementIds) expect(cmRefIds.has(id)).toBe(false);
+    });
+
+    it("resolves correctly for Event-match-scoped measurements, the same as League matches", async () => {
+      const playerId = fixtureIds.players[0]!.id;
+      const event = await testDb.event.create({
+        data: {
+          name: "AU-D6a Trend SourceRef Event",
+          eventType: "CUP",
+          startsAt: new Date(2025, 5, 1, 9, 0, 0),
+          endsAt: new Date(2025, 5, 1, 17, 0, 0),
+          gameFormat: "SEVEN_A_SIDE",
+          organisationId: fixtureIds.organisationId,
+          footballGroupId: fixtureIds.footballGroupId,
+        },
+      });
+      const squad = await testDb.eventSquad.create({
+        data: { eventId: event.id, name: "AU-D6a Squad", intent: "COMPETITIVE", targetSize: 7, organisationId: fixtureIds.organisationId },
+      });
+
+      const measurementIds: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        const eventMatch = await testDb.eventMatch.create({
+          data: {
+            eventId: event.id,
+            eventSquadId: squad.id,
+            category: "CUP",
+            opponentName: `AU-D6a Event Opponent ${i}`,
+            startsAt: new Date(2025, 5, i + 1, 10, 0, 0),
+            organisationId: fixtureIds.organisationId,
+          },
+        });
+        const measurement = await testDb.derivedMeasurement.create({
+          data: {
+            organisationId: fixtureIds.organisationId,
+            eventMatchId: eventMatch.id,
+            playerId,
+            metricKey: "role_seconds",
+            metricVersion: 1,
+            scopeType: "MATCH",
+            scopeKey: eventMatch.id,
+            value: 300 + i * 10,
+            unit: "seconds",
+            coverage: "COMPLETE",
+            eligible: true,
+            missingInputs: [],
+            warnings: [],
+            dimensions: { position: "RW" },
+            sourceRefs: [],
+            inputRevision: `fixture-event-sourceref-${i}`,
+          },
+        });
+        measurementIds.push(measurement.id);
+      }
+
+      await recomputePlayerTrends(playerId, fixtureIds.organisationId);
+      const trend = await testDb.derivedTrend.findFirst({ where: { playerId, dimensions: { equals: { position: "RW" } } } });
+      expect(trend).not.toBeNull();
+
+      const sourceRefIds = (trend!.sourceRefs as { id: string }[]).map((r) => r.id);
+      expect(new Set(sourceRefIds)).toEqual(new Set(measurementIds));
+      const resolved = await testDb.derivedMeasurement.findMany({ where: { id: { in: sourceRefIds } } });
+      expect(resolved.every((row) => row.eventMatchId !== null && row.matchId === null)).toBe(true);
+    });
+
+    it("produces no dangling or duplicate references across a rerun with unchanged measurements", async () => {
+      const playerId = fixtureIds.players[1]!.id;
+      const teamId = fixtureIds.teams["Hvit"];
+      const measurementIds: string[] = [];
+
+      for (let i = 0; i < 6; i++) {
+        const match = await createMatch(teamId, new Date(2025, 6, i + 1), `Rerun SourceRef Opponent ${i}`);
+        const measurement = await testDb.derivedMeasurement.create({
+          data: {
+            organisationId: fixtureIds.organisationId,
+            matchId: match.id,
+            playerId,
+            metricKey: "role_seconds",
+            metricVersion: 1,
+            scopeType: "MATCH",
+            scopeKey: match.id,
+            value: 400,
+            unit: "seconds",
+            coverage: "COMPLETE",
+            eligible: true,
+            missingInputs: [],
+            warnings: [],
+            dimensions: { position: "RB" },
+            sourceRefs: [],
+            inputRevision: `fixture-rerun-sourceref-${i}`,
+          },
+        });
+        measurementIds.push(measurement.id);
+      }
+
+      await recomputePlayerTrends(playerId, fixtureIds.organisationId);
+      const firstRun = await testDb.derivedTrend.findFirst({ where: { playerId, dimensions: { equals: { position: "RB" } } } });
+      const firstRefIds = (firstRun!.sourceRefs as { id: string }[]).map((r) => r.id).sort();
+
+      await recomputePlayerTrends(playerId, fixtureIds.organisationId);
+      const secondRun = await testDb.derivedTrend.findFirst({ where: { playerId, dimensions: { equals: { position: "RB" } } } });
+      const secondRefIds = (secondRun!.sourceRefs as { id: string }[]).map((r) => r.id).sort();
+
+      expect(secondRefIds).toEqual(firstRefIds);
+      expect(new Set(secondRefIds)).toEqual(new Set(measurementIds));
+      const resolved = await testDb.derivedMeasurement.findMany({ where: { id: { in: secondRefIds } } });
+      expect(resolved).toHaveLength(6); // no dangling id: every ref still resolves after the rerun.
+    });
+  });
 });

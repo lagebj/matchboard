@@ -1702,6 +1702,15 @@ pipeline underneath the panel (`buildAssistantCoachContext()` → the job runner
 branch → persistence → the loader), and the specific D03/D06 cross-source-synthesis and
 development-hypothesis scenario requirements AU-A8's own A05/A08 scenarios do not cover.
 
+**Remediation round (2026-12-10, independent review of this PR's original HEAD):** that review
+found two real, previously undisclosed production defects this unit's own first-pass verification
+missed, plus three test-fidelity gaps in the new regression coverage and one scenario-matrix
+overclaim. All six are accounted for below, with the two production defects fixed in this same PR
+(see §4a/§4b), the three test-fidelity gaps corrected (§5/§8/§6, each marked "remediation round"),
+and the scenario matrix (§9/§10) reconciled to distinguish AU-D6a's own narrow verification result
+from complete approved-scenario parity. **This PR no longer claims "no production defect was
+found"** — see the Classification section's corrected account.
+
 ### 1. AU-D6a scope boundary, applied
 
 Per Gate F's own correction history (`PRODUCTION_ADOPTION_MATRIX.md`'s `AU-D6b` row,
@@ -1772,7 +1781,7 @@ defensively.** Unlike measurements, the trend query carries no `eligible: true` 
 column passed through in `quality.eligible` for the model to see. This looked, before
 investigation, like exactly the "ineligible trend presented as a reliable finding" risk this
 brief's §6.3 asks to check for. **Investigated directly, not assumed:** `recompute-player-
-trends.ts` (`src/lib/development-context/recompute-player-trends.ts:109`) is the *only* write path
+trends.ts` (`src/lib/development-context/recompute-player-trends.ts`) is the *only* write path
 that ever creates a `DerivedTrend` row, and it unconditionally writes `eligible: true` on every row
 it creates — confirmed by reading the full file, not inferred from the column's existence.
 `computeTrendDraft()` (`trend-derivation.ts`) itself only ever returns a draft when at least 6
@@ -1788,22 +1797,38 @@ ignored.
 rows carry `numerator`/`denominator`/`denominatorUnit` fields verbatim into the context (unchanged
 from the persisted row); the AI is never asked to compute a rate, only told the unit explicitly.
 
-**The actual-position-interval citation boundary — confirmed, the central D06-COHERENT question.**
-`metric-derivation.ts`'s `role_seconds` measurement sets `sourceRefs: [{kind:
-"ACTUAL_POSITION_INTERVAL", id: scopeKey, label: "Actual-position timeline"}]` — a real,
-already-production reference to the canonical interval data a measurement was computed from. But
-`buildAssistantCoachContext()`'s `evidenceRefs` Set (the allowed-citation set the runner's semantic
-check enforces) is built only from `DERIVED_MEASUREMENT`, `DERIVED_TREND`, `QUALITATIVE_OBSERVATION`,
-and `HUMAN_ASSESSMENT` keys — **never** an `ACTUAL_POSITION_INTERVAL` key, confirmed directly by
-reading the full function (no `evidenceRefKey("ACTUAL_POSITION_INTERVAL", ...)` call exists
-anywhere in it). A hypothesis that cited `{kind: "ACTUAL_POSITION_INTERVAL", id: ...}` directly as
-its own `supportingRefs` entry would be rejected by `runner.ts`'s `allRefsKnown` check. **This is
-the real, precise answer to the distinction this unit was asked to draw:** production exposes
-actual-position evidence to the model only as embedded provenance metadata *inside* a
-`DERIVED_MEASUREMENT`'s own `sourceRefs` field — a citable hypothesis can only point at the
-measurement itself, never directly at the underlying interval. New regression test:
-`assistant-coach.test.ts`'s "embeds an ACTUAL_POSITION_INTERVAL source reference..." case, which
-fails if this boundary is ever accidentally widened.
+**The actual-position-interval citation boundary — confirmed, with its own identifier semantics
+independently investigated (central to D06-COHERENT).** `metric-derivation.ts`'s `role_seconds`
+measurement sets `sourceRefs: [actualPositionTimelineRef(scopeKey)]`, i.e.
+`{kind: "ACTUAL_POSITION_INTERVAL", id: scopeKey, label: "Actual-position timeline"}` — a real,
+already-production reference. `buildAssistantCoachContext()`'s `evidenceRefs` Set (the
+allowed-citation set the runner's semantic check enforces) is built only from `DERIVED_MEASUREMENT`,
+`DERIVED_TREND`, `QUALITATIVE_OBSERVATION`, and `HUMAN_ASSESSMENT` keys — **never** an
+`ACTUAL_POSITION_INTERVAL` key (confirmed directly by reading the full function). A hypothesis that
+cited `{kind: "ACTUAL_POSITION_INTERVAL", id: ...}` directly would be rejected by `runner.ts`'s
+`allRefsKnown` check. Production therefore exposes actual-position evidence to the model only as
+embedded provenance metadata *inside* a `DERIVED_MEASUREMENT`'s own `sourceRefs` field — a citable
+hypothesis can only point at the measurement itself, never directly at the underlying interval.
+
+**Investigated, not assumed: `id: scopeKey` is the correct, intentional identifier for this
+reference kind, not a broken attempt at an individual row id.** The remediation review correctly
+asked whether `scopeKey` here should instead be a specific `ActualPositionInterval.id` (as it
+should be, and was fixed to be, for `DerivedTrend`'s own `DERIVED_MEASUREMENT` references — see
+§4b). Reading `buildRoleSecondsDrafts()` directly settles the question: its own
+`contributingIntervals` map collects a **list** of interval encodings per player+position, because
+a single `role_seconds` measurement can genuinely be computed from *multiple* `ActualPositionInterval`
+rows (e.g. two separate stints at the same position within one match) — confirmed with a new test,
+`metric-derivation.test.ts`'s "produces an ACTUAL_POSITION_INTERVAL sourceRef keyed by the match
+scopeKey...", which constructs exactly this two-stint case and shows both stints are summed into
+one measurement while `sourceRefs` stays the match-scoped reference and `inputRevision` (fed from
+`contributingIntervals`) is what actually changes per the fine-grained interval set. A single
+interval row id could not honestly represent that one-to-many relationship. `scopeKey` here
+identifies a match-scoped aggregate timeline — a different, legitimate semantic for this one
+reference kind, not the same "one row, one id" contract `DERIVED_MEASUREMENT`/`DERIVED_TREND`
+references carry. New regression tests: `metric-derivation.test.ts`'s test above (the real
+derivation path) and `assistant-coach.test.ts`'s context-projection test, **renamed** to
+"CONTEXT PROJECTION ONLY: ..." specifically so it is not read as proving row-level provenance it
+never established (see §5's "remediation round" note).
 
 **Instructions reinforce, but do not structurally enforce, numerical authority.** The context
 builder's own instructions string explicitly tells the model "Never recalculate role seconds, zone
@@ -1815,6 +1840,145 @@ verify — the runner can and does verify that a cited ref *exists* in `context.
 mentally recalculating a number before writing its `statement` prose. No test can prove a negative
 about model behavior; this is disclosed as a limitation of the validation layer, not silently
 assumed solved.
+
+### 4a. Real defect found and fixed: unstable Assistant Coach source fingerprint
+
+**Root cause.** `buildAssistantCoachContext()`'s `normalizedContext` previously included
+`generatedAt: new Date().toISOString()`. This exact object is both (1) the real `input` sent to the
+AI provider and (2) the exact value `computeSourceFingerprint()` hashes
+(`runner.ts`'s `currentFingerprint`, used for the "already succeeded, reuse it" short-circuit and
+for `persistSuccessfulAssistantCoachRun()`'s own stored `sourceFingerprint`). `fingerprints.ts`'s
+own doc comment states the contract plainly: "a review is reused — never re-run — as long as its
+source fingerprint is unchanged." A wall-clock field defeats that contract by construction: two
+builds of byte-identical underlying evidence, built even a millisecond apart, produced two
+different fingerprints, so the runner's `db.assistantCoachRun.findFirst({ sourceFingerprint:
+currentFingerprint, status: "SUCCEEDED" })` short-circuit check could never match on anything but
+luck. In practice this meant Assistant Coach would **re-call the provider and create a new,
+superseding run on every single trigger**, for every player, regardless of whether anything about
+their evidence had actually changed — a real, significant, silent correctness-and-cost defect this
+unit's own original verification pass did not catch (because its tests used a hand-built, static
+fake `AiCapabilityContext` for the runner tests, never the real context builder end to end).
+
+**Confirmed isolated to this one capability.** `grep`-checked: no other capability's `context/*.ts`
+builder (`match-prep.ts`, `post-match-review.ts`, `round-review.ts`, `lineup-review.ts`,
+`weekly-team-review.ts`, `development-cycle-review.ts`, `pre-match-expectations.ts`) includes a
+`generatedAt`/wall-clock field in its own `normalizedContext`. `grep`-confirmed: nothing downstream
+ever read `normalizedContext.generatedAt` — it existed purely as dead weight with a real cost, not
+a field anything relied on.
+
+**Fix.** Removed the field entirely (the smallest correction consistent with the existing
+architecture, per the remediation brief's own preferred option) — not moved elsewhere, not
+hard-coded, not a change to the shared `computeSourceFingerprint()`/`stableSerialize()` utility
+itself (which remains correctly generic: "the caller must already have normalized the context
+before it reaches this module," per that file's own doc comment — this was a caller-side bug, not
+a fingerprint-utility bug).
+
+**Deterministic ordering, checked and corrected alongside it.** The remediation review also asked
+whether array ordering elsewhere in the same object could flip between two builds of identical
+evidence without any content actually changing (which would also change the hash even though
+nothing material changed). Investigated directly: `persistMatchContextPack()` creates every
+measurement for one match inside a single `$transaction()`, and Postgres's `now()` is constant
+within one transaction — so sibling measurements for the same match (different metrics/dimensions)
+commonly share an **identical** `computedAt`, and the measurement query's prior `orderBy: {
+computedAt: "desc" }` had no tiebreaker, meaning Postgres gave no ordering guarantee among those
+ties. The trend query had **no explicit ordering at all**. The qualitative-observation and
+active-thread queries had the same single-field-timestamp-only pattern. Fixed by adding a stable
+secondary `{ id: "asc" }` tiebreaker to all four queries (trends: `{ id: "asc" }` as the only order,
+since none existed before) — additive, no semantic reordering of anything that previously had a
+real, meaningful order, since none of these arrays carry order-dependent meaning to the model (the
+instructions never ask it to weight earlier items over later ones).
+
+**Backward compatibility, investigated per the brief's own §3.5.** No schema change was made or is
+needed — `sourceFingerprint` remains a plain string column. There is no real persisted production
+data for this not-yet-widely-used capability to migrate, but the general behavior is stated
+plainly regardless: the very first `buildAssistantCoachContext()` call for a given player after
+this fix ships will almost certainly compute a fingerprint that differs from whatever
+`generatedAt`-tainted value an older `SUCCEEDED` run (if one exists) stored, causing exactly **one**
+bounded replacement review (the existing, unmodified supersession mechanism — never a repeated
+regeneration loop, since every subsequent call with unchanged evidence now reuses correctly). This
+is the same "one bounded transition, not a migration" outcome the brief itself names as acceptable.
+No backfill script was written or is needed.
+
+**Regression tests**, all real-database, all independently verified to fail against the original
+code (reverted the fix, re-ran, watched each fail with the predicted symptom, then restored it) —
+see `src/lib/ai/context/__tests__/assistant-coach.test.ts`'s new "AU-D6a source-fingerprint
+stability" block and `src/lib/ai/jobs/__tests__/assistant-coach-runner.test.ts`'s new "AU-D6a:
+real-context fingerprint reuse through the runner" block:
+
+- Two builds of the same unchanged evidence, with real wall-clock time elapsing between them,
+  produce an identical fingerprint.
+- A genuine evidence change (a new eligible measurement) produces a different fingerprint.
+- Two measurements sharing an identical, explicitly-tied `computedAt` still produce a stable
+  fingerprint across repeated builds.
+- End to end, through the real runner, registering the real (not fake) capability handler against
+  a real seeded player: a second job for unchanged evidence makes **no** redundant provider call
+  and creates **no** second run row; a third job after a genuine evidence change *does* make a new
+  provider call and creates a second, properly superseding run.
+
+### 4b. Real defect found and fixed: `DerivedTrend.sourceRefs` cited the wrong identifier
+
+**Root cause.** `recompute-player-trends.ts` built each `DerivedTrend`'s `sourceRefs` as:
+
+```typescript
+const sourceRefs: EvidenceRef[] = [...scopeKeys].map((scopeKey) => ({
+  kind: "DERIVED_MEASUREMENT",
+  id: scopeKey,
+}));
+```
+
+`scopeKey` is a match/event-match id, **not** a `DerivedMeasurement.id`. Unlike
+`ACTUAL_POSITION_INTERVAL`'s `actualPositionTimelineRef()` (§4 above, investigated and confirmed
+intentional), `DERIVED_MEASUREMENT` is unambiguously a "one row, one id" reference kind elsewhere in
+this same codebase (`metric-derivation.ts`'s own measurement-producing functions, and the context
+builder's own `evidenceRefKey("DERIVED_MEASUREMENT", m.id)`, always use the real persisted row id).
+A trend's own `sourceRefs` claiming `kind: "DERIVED_MEASUREMENT"` with a match-scope-key `id`
+therefore never resolved to any real `DerivedMeasurement` row — a genuinely broken, dishonest
+provenance reference, violating ADR-0155 §6's own stated contract ("referencing, never copying, the
+source — the full record stays queryable from its own owning table"). This reference is never
+itself a directly-citable top-level evidence ref in the Assistant Coach context (the context
+builder only ever registers a trend's own `DERIVED_TREND\u0000<trend.id>` key, never anything from
+inside its `sourceRefs`), so the defect was functionally inert for citation-acceptance purposes —
+but it is a real, user-visible-to-any-future-provenance-tooling data-integrity defect in what gets
+persisted, not merely a cosmetic one, and the brief's own instruction was correctly not to leave it
+undocumented regardless of blast radius.
+
+**Fix.** `recomputePlayerTrends()` now carries each measurement's own real `id` through its grouping
+(a group is a specific metric+dimension combination; `persistMatchContextPack()` replaces every
+measurement for a match wholesale on each recompute, so within one group there is at most one
+measurement per `scopeKey` — a per-group `scopeKey -> measurementId` map is therefore exact, not an
+arbitrary "a measurement sharing the same match id" guess the brief explicitly warned against), and
+builds each trend's `sourceRefs` from the real measurement ids that actually fed its previous/latest
+windows — never the scope keys. `previousWindowMatchIds`/`latestWindowMatchIds` (the schema's own,
+separately-documented "string[] of match/event-match ids" columns) are correctly left unchanged,
+since those fields are supposed to hold match ids, not measurement ids — only `sourceRefs`'s
+`DERIVED_MEASUREMENT` entries were wrong. No trend-math change: materiality thresholds, direction,
+previous/latest aggregation, the six-eligible-match rule, player/organisation scoping, and League/
+Event parity are all byte-for-byte unchanged (confirmed by the pre-existing 2 tests passing
+unmodified, with no numeric assertion altered).
+
+**Historical materialization.** No migration or backfill script was written. `recomputePlayerTrends()`
+already wholesale-deletes and recreates every `DerivedTrend` row for a player on each call (the same
+"replace current derived materialization" pattern `persistMatchContextPack` uses for
+`DerivedMeasurement`), and this function is already called from the existing post-match-learning
+recompute chokepoint (ADR-0155's own established, no-new-trigger-system convention) — so any
+previously-malformed trend row self-heals the next time that player's trends are recomputed, with
+no new operational mechanism needed. A player whose trends are never recomputed again would keep a
+stale, malformed reference indefinitely, but inventing a backfill script for that case was judged
+disproportionate (no real production data exists yet for this not-yet-widely-used feature, and the
+brief itself cautions against "a broad automatic production backfill without established
+operational safeguards").
+
+**Regression tests**, all real-database, all independently verified to fail against the original
+code — see `src/lib/development-context/__tests__/recompute-player-trends.test.ts`'s new "DERIVED_
+MEASUREMENT sourceRefs identify real measurement rows (AU-D6a remediation)" block:
+
+- Every `sourceRef` resolves to a real `DerivedMeasurement` row, scoped to the correct player,
+  organisation, metric, and dimensions, with the previous/latest window correspondence intact.
+- The match/event-match scopeKey itself is never used as the `id` (the exact original defect).
+- Two different metric+dimension groups sharing the identical six matches never cite each other's
+  measurement ids (the "simple scopeKey map might be insufficient" risk the brief named explicitly).
+- League and Event matches resolve identically (parity).
+- A rerun with unchanged measurements produces no dangling or duplicate references.
 
 ### 5. Tenant and player isolation — verified with real database tests, not assumed
 
@@ -1835,6 +1999,17 @@ change was needed; the existing `organisationId + playerId` compound `where` cla
 of the four underlying queries already provide this isolation. These tests exist because the
 pre-existing coverage (4 tests, none DB-isolation-focused) never actually exercised it.
 
+**Remediation round — a genuine test-fidelity gap found and fixed.** The original "includes a
+derived trend even when the player has zero measurements..." test reused the shared `fixtureIds`
+fixture's `players[0]`, a player other tests earlier in the same file had already given real
+measurements to (this file's shared database is never truncated between individual tests, only in
+`afterAll`). The test's own name asserted "zero measurements" without that ever being true by the
+time it ran — it happened to still pass only because its assertions never checked measurement
+*absence*, only trend *presence*. Fixed by using a dedicated, fresh, isolated player fixture and
+adding an explicit `expect(await testDb.derivedMeasurement.count(...)).toBe(0)` precondition plus a
+direct `expect(normalized.measurements).toEqual([])` assertion on the built context itself, so the
+test's name and its actual guarantee now agree.
+
 ### 6. Superseded and failed evidence — verified excluded
 
 Two new tests prove a `QualitativeEvidenceObservation` attached to a `SUPERSEDED` or `FAILED`
@@ -1843,8 +2018,8 @@ extraction run never reaches the context (the builder's inline `extractionRun: {
 `qualitative-evidence-service.ts`'s own private `ACTIVE_RUN_FILTER` constant — a minor, non-
 behavioral duplication noted here, not fixed, since `ACTIVE_RUN_FILTER` is not currently exported
 and exporting it solely to deduplicate one literal is a judgment call outside this unit's bound).
-A trend row is included even with zero measurements present (trends are not gated on measurements
-existing), confirmed by a dedicated test.
+A trend row is included even with genuinely zero measurements present for that player (trends are
+not gated on measurements existing), confirmed by the corrected test described in §5.
 
 ### 7. Schema validity vs. reference validity vs. substantive support — the central distinction this unit was asked to draw
 
@@ -1862,7 +2037,7 @@ first two:
    being made — a legitimately-existing measurement can be cited to support an unrelated
    statement, and nothing in this layer catches that. **Verified by existing + this PR's tests**
    (e.g. "fails the job... when the response cites an evidence ref the context never produced";
-   the new contradicting-only-citation test).
+   the new contradicting-only-citation-shape test, §8).
 3. **Substantively evidence-supported** — whether the hypothesis's actual claim follows from the
    cited evidence's real content (a count is not presented as a rate; a player-specific
    observation is not generalized to the squad; a trend does not imply a causal mechanism the
@@ -1899,34 +2074,58 @@ preserves whatever the model supplies without judging its semantic correctness (
   an earlier coach judgment is never silently resolved by a later, unrelated one at the persistence
   layer.
 
-**Conclusion, stated precisely per this brief's own instruction:** production can *carry and
-display* a model-asserted contradiction (both refs preserved, independently inspectable at the
-panel level per AU-A8's own §6 finding on evidence-ref labelling) but has **no automatic
-contradiction-detection capability** — that capability does not exist anywhere in this pipeline,
-and this PR does not build one.
+**Remediation round — the original D06-CONTRADICTION test's own fidelity gap, found and fixed.**
+The first version of this unit's own new test here (now renamed "validates and persists a
+contradicting-only citation shape...") cited one single, generic, fixture-fake `DERIVED_MEASUREMENT`
+ref while its statement text claimed "the two most recent coach observations disagree" — the test
+proved only that the runner's reference validation accepts a contradicting-only citation shape, not
+that any genuine, real, two-source contradiction was ever exercised. A separate, new,
+source-grounded test was added:
+`src/lib/ai/jobs/__tests__/assistant-coach-runner.test.ts`'s "D06-CONTRADICTION: genuinely
+disagreeing real sources" seeds two real, independently verifiable records for the same player, an
+earlier `DevelopmentThread` ("Reads defensive transitions consistently") and a later
+`QualitativeEvidenceObservation` ("Repeated difficulty recognizing defensive-transition situations
+...") concerning the identical substantive claim — confirms both are present and individually
+referenceable in the real context *before* involving the runner at all, then runs a fake-provider
+response citing one as `supportingRefs` and the other as `contradictingRefs` through the real
+runner, and confirms both are persisted correctly, independently, with their real identity/kind/
+chronology intact and neither overwriting the other.
+
+**Conclusion, stated precisely per this brief's own instruction, now backed by a genuinely
+source-grounded test, not only a schema-shape one:** production can *carry and display* a
+model-asserted contradiction (both refs preserved, independently inspectable at the panel level per
+AU-A8's own §6 finding on evidence-ref labelling) but has **no automatic contradiction-detection
+capability** — that capability does not exist anywhere in this pipeline, and this PR does not build
+one. The real sources' own disagreement in the new test is a fact this test's own fixture
+establishes and hands to the (fake) provider as a given, exactly as a real provider's own
+interpretation would be received: an untrusted claim the runner only checks for reference validity.
 
 ### 9. D03 scenario conformance matrix
 
 | Scenario | Required verification | Verdict | Evidence |
 |---|---|---|---|
-| `D03-GROUNDED` | Existing coach-confirmed focus stays independent of a grounded AI hypothesis citing a trend + observations + one contradicting observation | **PASS** | §3 above (structural independence, confirmed by direct composition reading); supporting/contradicting refs both persist verbatim (§8); uncertainty and missing evidence render honestly (AU-A8's existing panel tests, unmodified). |
-| `D03-SPARSE` | Zero hypotheses is a valid, non-fabricated outcome; no development focus auto-created | **PASS** (generation/persistence) / **absent presentation deferred to AU-D6b** | New test: a schema-valid zero-hypothesis response is accepted and persisted (`AssistantCoachRun` SUCCEEDED, zero `AssistantCoachHypothesis` rows). `AssistantCoachHypothesisPanel` already returns `null` for an empty array (AU-A8, unchanged). The approved `NoDefensibleHypothesis` honest-insufficiency explanation does not exist in production — correctly out of this unit's bound (AU-D6b, issue #846) — so complete scenario-level presentation parity is **not** claimed, only the generation/persistence half. |
-| `D03-DECISION-FLOW` | Multiple hypotheses preserve independent identity/order; acting on one never resolves another; a failed Promote leaves the card usable | **PASS** | New test: 3 hypotheses persist with `displayOrder` 0/1/2, distinct statements/uncertainties, and independently-mutable `state` (changing hypothesis 2's state to `DISMISSED` leaves 1 and 3 `ACTIVE`). Sequential duplicate-action rejection and failed-Promote card-usability are AU-A8's own, unmodified, already-passing coverage (not re-duplicated here, per this brief's own instruction) — reused, not re-verified from scratch. Concurrent action integrity remains issue #890, open, not claimed fixed. |
+| `D03-GROUNDED` | Existing coach-confirmed focus stays independent of a grounded AI hypothesis citing a trend + observations + one contradicting observation | **PASS** | §3 above (structural independence, confirmed by direct composition reading); supporting/contradicting refs both persist verbatim (§8); uncertainty and missing evidence render honestly (AU-A8's existing panel tests, unmodified). The approved design also mounts a directional `EvidenceSourceInspector` alongside this scenario's core requirement — that capability does not exist in production (issue #845, AU-D6b) and is correctly not claimed here; this verdict covers only the focus/hypothesis-independence requirement this scenario's own register row actually names as "required state." |
+| `D03-SPARSE` | Zero hypotheses is a valid, non-fabricated outcome; no development focus auto-created | **PARTIAL** | Generation/persistence half: **verified real** — a schema-valid zero-hypothesis response is accepted and persisted (`AssistantCoachRun` SUCCEEDED, zero `AssistantCoachHypothesis` rows; §4a/§11). `AssistantCoachHypothesisPanel` already returns `null` for an empty array (AU-A8, unchanged). Overall verdict is `PARTIAL`, not `PASS`, because the approved `NoDefensibleHypothesis` honest-insufficiency presentation this scenario's own register row requires does not exist in production — correctly out of this unit's bound (AU-D6b, issue #846). |
+| `D03-DECISION-FLOW` | Multiple hypotheses preserve independent identity/order; acting on one never resolves another; a failed Promote leaves the card usable | **PASS** | New test: 3 hypotheses persist with `displayOrder` 0/1/2, distinct statements/uncertainties, and independently-mutable `state` (changing hypothesis 2's state to `DISMISSED` leaves 1 and 3 `ACTIVE`). Sequential duplicate-action rejection and failed-Promote card-usability are AU-A8's own, unmodified, already-passing coverage (not re-duplicated here, per this brief's own instruction) — reused, not re-verified from scratch. **Concurrent action integrity is explicitly excluded from this PASS** — issue #890 remains open, disclosed by AU-A8, not touched here; this verdict covers only the verified sequential behavior. |
 
 ### 10. D06 scenario conformance matrix
 
 | Scenario | Required verification | Verdict | Evidence |
 |---|---|---|---|
-| `D06-COHERENT` | A real context can combine derived measurements/trends, a qualitative observation, and actual-position-interval-backed evidence in one hypothesis, without conflating their classes | **PASS**, with the precise citation boundary stated | §4's `ACTUAL_POSITION_INTERVAL`-via-`sourceRefs` finding is the exact answer: production can supply multiple real evidence classes to the model (measurement, trend, qualitative observation, human-assessment/active-thread), and a `DERIVED_MEASUREMENT`'s own embedded `sourceRefs` can legitimately carry interval provenance — but a hypothesis can only *cite* the measurement/trend/observation/thread itself, never the interval directly. No UI Lab fixture-only claim is relied on; this is proven against the real context builder with a real-DB test. |
-| `D06-CONTRADICTION` | Production can preserve two sources disagreeing about the same substantive claim, without fabricating resolution | **PASS** (carry/preserve) / **no automatic detection** (§8) | `supportingRefs`/`contradictingRefs` persist independently (schema + new test); `dedupeQualitativeObservationsByStatement()` never merges non-identical statements (confirmed by reading it); AU-A8's existing panel tests already confirm both lists render distinctly with correct per-kind labels. Automatic contradiction *detection* is explicitly **not** claimed — see §8's precise conclusion. |
-| `D06-SPARSE` | Zero hypotheses is a valid outcome; the production loader's internal distinctions (missing data vs. insufficient exposure vs. no contradiction vs. explicit uncertainty) are identified, and which reach the UI are stated honestly | **PASS** (generation) / **PARTIAL** (UI distinctions) | Same zero-hypothesis persistence test as D03-SPARSE covers the generation half. Internally, production *can* distinguish an ineligible measurement (excluded from context entirely), a trend that hasn't reached 6 eligible matches (never persisted as a trend row at all — `computeTrendDraft()` returns `null`), and explicit model-reported `uncertainty`/`missingEvidence` — but none of these three distinctions reach the coach-facing UI as named states; they all collapse into either "no hypothesis shown" or a rendered hypothesis's own prose. Honest insufficiency presentation is AU-D6b's bound, not this one's. |
-| `D06-SOURCE-INSPECTION` | A hypothesis can retain multiple cited evidence identifiers and kinds; Promote gating works; no navigable source inspector is implemented here | **PASS** | Multiple-evidence-kind citation is the same mechanism §9's `D03-DECISION-FLOW` and §10's `D06-COHERENT` already verify (one shared schema/persistence path, not a separate one per scenario). Promote's existing focus-input gating (disabled until non-empty) is AU-A8's own unmodified, already-tested behavior. No `EvidenceSourceInspector`-equivalent was built; issue #845 remains AU-D6b's, untouched. |
+| `D06-COHERENT` | A real context can combine derived measurements/trends, a qualitative observation, and actual-position-interval-backed evidence in one hypothesis, without conflating their classes | **PASS**, with real source integrity independently verified (not assumed) before assigning it | §4's `ACTUAL_POSITION_INTERVAL`-via-`sourceRefs` finding, now backed by two layers of real verification: a real-DB context-builder test (measurement/trend/observation/thread inclusion, isolation, the citation boundary) and a real-derivation-path test (`metric-derivation.test.ts`, confirming `actualPositionTimelineRef()`'s match-scoped-aggregate identifier is intentional, not broken — §4). Production can supply multiple real evidence classes to the model, and a `DERIVED_MEASUREMENT`'s own embedded `sourceRefs` can legitimately carry interval provenance — but a hypothesis can only *cite* the measurement/trend/observation/thread itself, never the interval directly. No UI Lab fixture-only claim is relied on anywhere in this verdict. |
+| `D06-CONTRADICTION` | Production can preserve two sources disagreeing about the same substantive claim, without fabricating resolution | **PASS** (carry/preserve), now proven with genuinely disagreeing real source records, not only a citation-shape fixture — **no automatic detection** (§8, explicitly disclosed, not a reason to downgrade this verdict per the remediation brief's own framing) | §8's new "D06-CONTRADICTION: genuinely disagreeing real sources" test — two real, independently-verified-present records (an earlier `DevelopmentThread`, a later `QualitativeEvidenceObservation`) concerning the identical substantive claim, both correctly persisted and never overwriting each other. The earlier, schema-shape-only test is retained, renamed, and re-scoped to what it actually proves (§8). |
+| `D06-SPARSE` | Zero hypotheses is a valid outcome; the production loader's internal distinctions (missing data vs. insufficient exposure vs. no contradiction vs. explicit uncertainty) are identified, and which reach the UI are stated honestly | **PARTIAL** | Generation half verified real (same zero-hypothesis persistence mechanism as D03-SPARSE, §4a/§11). Internally, production *can* distinguish an ineligible measurement (excluded from context entirely), a trend that hasn't reached 6 eligible matches (never persisted as a trend row at all — `computeTrendDraft()` returns `null`), and explicit model-reported `uncertainty`/`missingEvidence` — but none of these three internal distinctions reach the coach-facing UI as named states; they all collapse into either "no hypothesis shown" or a rendered hypothesis's own prose. Overall verdict is `PARTIAL` because honest, distinct insufficiency presentation (this scenario's own named requirement) is AU-D6b's bound, not built here. |
+| `D06-SOURCE-INSPECTION` | A hypothesis can retain multiple cited evidence identifiers and kinds; Promote gating works; navigable per-source inspection is this scenario's own named requirement | **PARTIAL** | Multiple-evidence-kind citation and persistence are real and verified (the same mechanism §9's `D03-DECISION-FLOW` and §10's `D06-COHERENT` exercise). Promote's existing focus-input gating (disabled until non-empty) is AU-A8's own unmodified, already-tested behavior. **Overall verdict corrected from an earlier `PASS` to `PARTIAL`**: this scenario's own register row names "each independently expandable" source inspection as part of its required state, not merely as directional decoration alongside it (unlike `D03-GROUNDED`/`D06-COHERENT`, where source inspection is additive UI, not the named requirement) — no `EvidenceSourceInspector`-equivalent exists in production (issue #845, AU-D6b), so complete scenario parity is not claimed. AU-D6a's own narrower citation/persistence/gating responsibility is conformant; the scenario as a whole is not. |
 
-**Verdict rule, applied consistently:** `PASS` = the full relevant behavior this unit is
-responsible for is verified against real production code/database, not a fixture. `PARTIAL` = some
-required behavior conforms but a material, already-identified piece is absent and correctly
-deferred to a different adoption unit (never silently claimed complete). No row is marked `PASS`
-or `PARTIAL` on the strength of a UI Lab candidate alone.
+**Verdict rule, applied consistently:** `PASS` = the full relevant behavior **this scenario's own
+named required state** describes is verified against real production code/database, not a
+fixture, with no material named requirement left unmet. `PARTIAL` = some required behavior
+conforms but a material, already-identified, named requirement is absent and correctly deferred to
+a different adoption unit (never silently claimed complete). No row is marked `PASS` or `PARTIAL`
+on the strength of a UI Lab candidate alone. **A scenario's directional, non-required "components
+mounted" extras (e.g. a source inspector mounted alongside a scenario whose own register row does
+not name source inspection as required) do not by themselves downgrade a `PASS` — only an
+unmet *named* requirement does.**
 
 ### 11. Persistence and supersession — verified
 
@@ -1947,6 +2146,14 @@ or `PARTIAL` on the strength of a UI Lab candidate alone.
   successful one.
 - History is never deleted: superseded runs/hypotheses remain queryable rows with their own
   `status`/`state`, confirmed by the existing supersession test's own assertions (unchanged).
+- **New, this remediation round:** a completed run is correctly *reused* (no redundant provider
+  call, no duplicate run) for genuinely unchanged real evidence, and correctly *superseded* once
+  evidence genuinely changes — proven end to end through the real runner against the real,
+  now-fixed context builder (§4a).
+- **New, this remediation round:** every `DerivedTrend.sourceRefs` entry persisted by
+  `recomputePlayerTrends()` now resolves to a real `DerivedMeasurement` row, correctly scoped to
+  player/organisation/metric/dimensions and correctly split across previous/latest windows, with no
+  dangling or duplicate references across a rerun (§4b).
 
 ### 12. Production presentation and AU-A8 overlap, precisely bounded
 
@@ -1955,17 +2162,20 @@ wiring, and its responsive/accessibility properties were all independently verif
 (PR #891, merged) and are not re-verified here — re-running that exact matrix against the identical,
 unmodified component would be duplicate work this brief explicitly asks to avoid. What this unit
 adds on top: the `DevelopmentTab`'s own composition (§3), the context-builder's evidence-class
-handling (§4-§8), and the D03/D06-specific generation/persistence properties (§9-§11) that AU-A8's
-own A05/A08 scenarios never exercised (AU-A8 used a single generic hypothesis per test; it never
-needed to prove multi-hypothesis independence, zero-hypothesis persistence, the interval-citation
-boundary, or cross-source evidence-class mixing — all specific to D03-DECISION-FLOW/D06-COHERENT/
-D06-SPARSE).
+handling (§4-§8, including the two real production fixes in §4a/§4b), and the D03/D06-specific
+generation/persistence properties (§9-§11) that AU-A8's own A05/A08 scenarios never exercised (AU-A8
+used a single generic hypothesis per test; it never needed to prove multi-hypothesis independence,
+zero-hypothesis persistence, the interval-citation boundary, fingerprint stability, trend
+source-reference identity, or cross-source evidence-class mixing — all specific to
+D03-DECISION-FLOW/D06-COHERENT/D06-SPARSE or to this unit's own remediation findings).
 
 ### 13. Responsive, accessibility, and interaction verification
 
-**Not independently re-captured by this PR.** No production code or markup changed — every file
-touched by this PR is a test file (`assistant-coach.test.ts`, `assistant-coach-runner.test.ts`) and
-this documentation file. AU-A8's own §11 disclosure (component-level jsdom verification only; no
+**Not independently re-captured by this PR.** The two production fixes in §4a/§4b
+(`src/lib/ai/context/assistant-coach.ts`, `src/lib/development-context/recompute-player-trends.ts`)
+are both server-side, non-visual, data-correctness corrections — neither touches any rendered
+markup, component, or style. Every other file this PR changes is a `.test.ts` file or this
+documentation file. AU-A8's own §11 disclosure (component-level jsdom verification only; no
 real-browser Playwright coverage of Player Detail's Development tab exists anywhere in this
 repository) remains accurate and unchanged by this PR — there is nothing new to verify at the
 responsive/accessibility/browser level because nothing in the rendered UI changed. This is stated
@@ -1973,46 +2183,101 @@ plainly rather than claimed `NOT_APPLICABLE` by omission.
 
 ### 14. Tests and validation
 
-New, all against real production code/database, none fixture-only:
+New/changed, all against real production code/database, none fixture-only:
 
-- `src/lib/ai/context/__tests__/assistant-coach.test.ts` (+9, 4 → 13 total): cross-organisation
-  scope rejection; cross-organisation measurement exclusion; cross-player measurement exclusion;
-  trend-only (no measurement) context inclusion; superseded-observation exclusion; failed-run
-  observation exclusion; cross-player active-thread exclusion; the `ACTUAL_POSITION_INTERVAL`
-  citation-boundary test; the "never recalculate" instructions-content assertion.
-- `src/lib/ai/jobs/__tests__/assistant-coach-runner.test.ts` (+4, 5 → 9 total): zero-hypothesis
-  successful persistence; multi-hypothesis independent-identity/order persistence; contradicting-
-  only-citation persistence; provider-call-failure creates no run row.
+- `src/lib/ai/context/__tests__/assistant-coach.test.ts` (4 → 16 total): 9 evidence-correctness
+  tests (cross-organisation scope rejection; cross-organisation measurement exclusion; cross-player
+  measurement exclusion; trend-only-with-genuinely-zero-measurements context inclusion, corrected
+  per §5; superseded-observation exclusion; failed-run observation exclusion; cross-player
+  active-thread exclusion; the `ACTUAL_POSITION_INTERVAL` context-projection test, renamed per §4;
+  the "never recalculate" instructions-content assertion) plus 3 new source-fingerprint-stability
+  tests (§4a).
+- `src/lib/ai/jobs/__tests__/assistant-coach-runner.test.ts` (5 → 11 total): zero-hypothesis
+  successful persistence; multi-hypothesis independent-identity/order persistence; a
+  contradicting-only citation *shape* test, renamed per §8 to state precisely what it proves;
+  provider-call-failure creates no run row; a real-context fingerprint-reuse/invalidation test
+  (§4a); a genuinely source-grounded D06-CONTRADICTION test (§8).
+- `src/lib/development-context/__tests__/recompute-player-trends.test.ts` (2 → 6 total): 4 new
+  tests proving `DerivedTrend.sourceRefs` resolve to real measurement rows, correctly scoped and
+  windowed, not confused across sibling metric+dimension groups, consistent across League/Event,
+  and free of dangling/duplicate references on rerun (§4b).
+- `src/lib/development-context/__tests__/metric-derivation.test.ts` (+1 test): proves
+  `actualPositionTimelineRef()`'s match-scoped identifier is intentional given genuinely
+  multi-interval measurements, using the real derivation function (§4).
 
-All pre-existing tests in both files, and in every other file under `src/lib/ai/`,
+Every new test in the four files above was independently verified to **fail** against the
+pre-fix/pre-correction code (the original source reverted via `git stash`, the test re-run, the
+predicted failure observed, then the fix restored) — not merely written and left to pass once.
+
+All pre-existing tests in every touched file, and in every other file under `src/lib/ai/`,
 `src/components/ai/`, `src/lib/development-context/`, `src/lib/evidence/`, and
-`src/app/(app)/o/[orgSlug]/players/[playerId]/__tests__/`, pass unmodified (91 test files / 864
-tests / 1 pre-existing skip, re-run in full for this PR). `npx tsc --noEmit` clean. `npx eslint` on
-both touched files clean.
+`src/app/(app)/o/[orgSlug]/players/[playerId]/__tests__/`, pass unmodified. `npx tsc --noEmit`
+clean. `npx eslint`/`npm run lint` clean on every touched file (3 pre-existing, unrelated warnings
+in `compute-plan-integrity.ts`, unaffected by this PR). `npm run docs:check` / `npm run
+terminology:check` clean. `npm run policy:verify` passes (arm64 `DRIFT` is the expected ARR-0037
+advisory). Full `npm test` (both vitest configs) re-run end to end after all remediation changes:
+653 test files / 7444 tests / 1 pre-existing skip (default config, +10 from this round); 226 test
+files / 1496 tests (components config, unaffected by this round's changes). Zero failures.
 
 ### 15. Visual Authority
 
-`NOT_APPLICABLE` — this PR touches no `src/components/touchline/**`,
-`src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`, `src/app/touchline.css`,
-`candidate_manifest.json`, or `capture-attestation.json`. Confirmed directly: every file this PR
-changes is a `.test.ts` file under `src/lib/ai/` or this one documentation file. No `/visual-
-approve`/`/visual-reject` comment is posted by this PR.
+`NOT_APPLICABLE` — this PR's two production files
+(`src/lib/ai/context/assistant-coach.ts`, `src/lib/development-context/recompute-player-trends.ts`)
+are both outside every watched prefix in `scripts/visual-authority/classify.mjs`
+(`src/components/touchline/**`, `src/components/matches/match-detail/**`, `src/app/dev/ui-lab/**`,
+`src/app/touchline.css`) — confirmed directly against `APPLICABLE_PREFIXES`, not inferred from a
+green CI run alone. Every other file this PR changes is a `.test.ts` file or this documentation
+file. No `/visual-approve`/`/visual-reject` comment is posted by this PR.
 
 ### Classification
 
 `ALREADY_CONFORMANT` (Gate F's original classification for the panel itself, preserved unchanged —
-AU-A8 already confirmed this independently). This unit's own, more precise summary:
+AU-A8 already confirmed this independently). **This PR's corrected, accurate summary — it no
+longer claims "no production defect was found":**
 
-**Confirmed, this PR:**
+**Two real production defects found and fixed, both in the context/evidence-derivation layer
+beneath the already-conformant panel:**
+- §4a — `buildAssistantCoachContext()`'s `normalizedContext` carried a volatile
+  `generatedAt: new Date().toISOString()` field, hashed directly by `computeSourceFingerprint()`,
+  which made every build of even byte-identical evidence produce a different source fingerprint —
+  defeating the "reuse a review until relevant source state changes" contract and causing a
+  redundant provider call (and a new superseding run) on every single trigger. Fixed by removing
+  the field; also hardened four queries in the same function with stable secondary tiebreakers
+  against a related, previously-unguarded tie-ordering risk.
+- §4b — `recomputePlayerTrends()` persisted `DerivedTrend.sourceRefs` entries labelled
+  `kind: "DERIVED_MEASUREMENT"` whose `id` was actually the match/event-match scope key, never the
+  real `DerivedMeasurement.id` — a reference that could never resolve to the record it claimed to
+  point at. Fixed by carrying each measurement's own real id through the trend's grouping and
+  windowing.
+
+**Investigated and confirmed NOT a defect (same class of question, opposite answer, reasoning
+shown rather than assumed):** `metric-derivation.ts`'s `actualPositionTimelineRef(scopeKey)` also
+uses a match-scope key rather than an individual row id — but `ACTUAL_POSITION_INTERVAL` is, unlike
+`DERIVED_MEASUREMENT`, a genuinely one-to-many reference kind in this domain (one measurement can
+be computed from multiple intervals), so a match-scoped aggregate identifier is the intentional,
+correct contract here, confirmed directly from the real derivation logic (§4).
+
+**Three test-fidelity gaps found in this unit's own first-pass regression coverage and corrected:**
+- §5 — the "trend even with zero measurements" test used a player already given measurements by an
+  earlier test in the same file; its name's own claim was not actually true when it ran. Fixed with
+  a dedicated, fresh fixture and an explicit precondition assertion.
+- §4 — the actual-position-interval context test was renamed to state precisely that it proves
+  context-projection pass-through, not independently-verified row-level provenance.
+- §8 — the original D06-CONTRADICTION test cited one generic, fixture-fake ref while claiming "two
+  observations disagree" in its statement text; it was renamed to state what it actually proves
+  (a contradicting-only citation *shape* validates correctly), and a genuinely source-grounded
+  two-real-record contradiction test was added separately.
+
+**Confirmed, this PR (after the above fixes/corrections):**
 - The real end-to-end evidence pipeline (facts/measurements/trends → context → provider →
   validation → persistence → loader → panel), traced and tested at the context-builder and
-  runner-persistence layers for the first time.
-- Tenant and player isolation of the context builder (new DB-backed tests; no defect found).
-- Superseded/failed qualitative evidence exclusion (new DB-backed tests; no defect found).
-- The precise `ACTUAL_POSITION_INTERVAL` citation boundary (new DB-backed test; matches the design
-  intent exactly — a measurement's own provenance, never a directly citable top-level ref).
-- Zero-hypothesis and multi-hypothesis persistence correctness (new tests; no defect found).
-- A provider failure can never create a successful run (new test; no defect found).
+  runner-persistence layers for the first time, now including fingerprint stability and trend
+  source-reference integrity.
+- Tenant and player isolation of the context builder.
+- Superseded/failed qualitative evidence exclusion.
+- The precise `ACTUAL_POSITION_INTERVAL` citation boundary, including its own identifier semantics.
+- Zero-hypothesis and multi-hypothesis persistence correctness.
+- A provider failure can never create a successful run.
 - The `DerivedTrend.eligible`-filter gap is investigated and found structurally inert (the sole
   writer always sets `eligible: true`) — not hardened defensively, since there is no reachable
   condition to test a hardening fix against.
@@ -2020,10 +2285,8 @@ AU-A8 already confirmed this independently). This unit's own, more precise summa
   precisely: production guarantees the first two, not the third, and this PR does not claim
   otherwise or attempt to close that gap with new validation machinery.
 - Automatic contradiction *detection* does not exist in this pipeline; contradiction *carrying and
-  display* does (§8) — stated as two different capabilities, not conflated.
-
-**No production defect found or fixed.** This is a verification-and-test-coverage-only unit; no
-`src/lib/`, `src/components/`, or `src/app/(app)/` file changed.
+  display* does (§8), now proven with genuinely disagreeing real sources, not only a citation-shape
+  fixture — stated as two different capabilities, not conflated.
 
 **Incomplete or independently tracked — not claimed as conformant:**
 - Navigable evidence-source inspection: issue #845, owned by AU-D6b.
@@ -2035,6 +2298,9 @@ AU-A8 already confirmed this independently). This unit's own, more precise summa
 - Automatic contradiction detection: does not exist; not built here.
 - Production browser-level responsive/accessibility verification of the Development tab: still
   absent (AU-A8's own disclosed, pre-existing, whole-page gap), unchanged by this PR.
+- A player whose trends are never recomputed again after this PR ships would keep any
+  previously-malformed `sourceRefs` (§4b) until their next real recompute — self-healing on next
+  write, not retroactively corrected by this PR, no backfill shipped.
 
 **Remaining limitations**
 
@@ -2047,6 +2313,8 @@ AU-A8 already confirmed this independently). This unit's own, more precise summa
   `assistant-coach.ts` (§6) is a minor, non-behavioral DRY observation, not fixed in this PR —
   `ACTIVE_RUN_FILTER` is not currently exported, and exporting it solely for this one additional
   call site was judged outside this unit's bound.
+- No backfill for pre-fix `DerivedTrend.sourceRefs` rows exists; they self-heal on next recompute
+  (§4b).
 
 **Recommended next G1 unit:** per `DEPENDENCY_GRAPH.md`, the remaining Gate F G1 units are
 unstarted; this record does not pick the next one.

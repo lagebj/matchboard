@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { setupTestDb, teardownTestDb, seedTestFixture, getTestDb, type TestFixtureIds } from "@/test/test-db";
 import { buildAssistantCoachContext, evidenceRefKey } from "../assistant-coach";
+import { computeSourceFingerprint } from "@/lib/ai/fingerprints";
 
 vi.mock("@/lib/db", () => ({
   get db() {
@@ -216,11 +217,28 @@ describe("buildAssistantCoachContext (ADR-0155 step B7)", () => {
       expect(normalized.measurements.every((m) => m.value !== 900)).toBe(true);
     });
 
+    // Gate G AU-D6a remediation: this test previously used `fixtureIds.players[0]`, a player
+    // other tests earlier in this same file already gave real measurements to (this file's
+    // shared database is never truncated between tests, only in `afterAll` -- see the shared
+    // "AU-D6a evidence correctness" lesson recorded for this file). The test's own name claimed
+    // "zero measurements," which was never actually true for that player by the time this test
+    // ran -- it happened to still pass only because it asserted trend inclusion, not measurement
+    // absence. Fixed by using a dedicated, fresh, isolated player fixture and asserting the
+    // zero-measurement precondition explicitly, rather than asserting it only by name.
     it("includes a derived trend even when the player has zero measurements, and registers its evidenceRef", async () => {
-      const playerId = fixtureIds.players[0]!.id;
+      const fixture = await seedTestFixture(testDb, {
+        createOrganisation: true,
+        teams: [{ name: "AU-D6a Trend Only, No Measurements" }],
+        playersPerTeam: 1,
+        rotationPaths: [],
+      });
+      const playerId = fixture.players[0]!.id;
+
+      expect(await testDb.derivedMeasurement.count({ where: { organisationId: fixture.organisationId, playerId } })).toBe(0);
+
       const trend = await testDb.derivedTrend.create({
         data: {
-          organisationId: fixtureIds.organisationId,
+          organisationId: fixture.organisationId,
           playerId,
           metricKey: "role_seconds",
           metricVersion: 1,
@@ -241,10 +259,11 @@ describe("buildAssistantCoachContext (ADR-0155 step B7)", () => {
         },
       });
 
-      const context = await buildAssistantCoachContext({ organisationId: fixtureIds.organisationId, scopeId: playerId });
+      const context = await buildAssistantCoachContext({ organisationId: fixture.organisationId, scopeId: playerId });
       expect(context).not.toBeNull();
       expect(context!.evidenceRefs.has(evidenceRefKey("DERIVED_TREND", trend.id))).toBe(true);
-      const normalized = context!.normalizedContext as { trends: { evidenceRef: { id: string }; direction: string }[] };
+      const normalized = context!.normalizedContext as { measurements: unknown[]; trends: { evidenceRef: { id: string }; direction: string }[] };
+      expect(normalized.measurements).toEqual([]); // genuinely zero measurements in the actual AI context, not merely in the test's name.
       expect(normalized.trends.find((t) => t.evidenceRef.id === trend.id)?.direction).toBe("UP");
     });
 
@@ -336,7 +355,18 @@ describe("buildAssistantCoachContext (ADR-0155 step B7)", () => {
       expect(context!.evidenceRefs.has(evidenceRefKey("HUMAN_ASSESSMENT", otherThread.id))).toBe(false);
     });
 
-    it("embeds an ACTUAL_POSITION_INTERVAL source reference inside a role_seconds measurement, but never exposes it as a directly citable top-level evidenceRef", async () => {
+    // Gate G AU-D6a remediation: renamed to be explicit about which of the two guarantees this
+    // test establishes. This test only proves the context-projection half: a measurement's own
+    // `sourceRefs` (whatever shape they carry) pass through to the AI context unmodified and
+    // never become a directly citable top-level evidenceRef. It does NOT prove, and never
+    // claimed, that this `id` identifies one specific persisted `ActualPositionInterval` row --
+    // the `sourceRefs` value below is a realistic fixture matching production's real shape, not a
+    // database-verified one. The separate, real-provenance half (that `actualPositionTimelineRef`
+    // is an intentional match-scoped aggregate reference, confirmed from the actual derivation
+    // logic -- not an individual interval row id) is established by
+    // `metric-derivation.test.ts`'s own new test, "produces an ACTUAL_POSITION_INTERVAL sourceRef
+    // keyed by the match scopeKey...".
+    it("CONTEXT PROJECTION ONLY: passes a measurement's ACTUAL_POSITION_INTERVAL source reference through to the AI context verbatim, but never exposes it as a directly citable top-level evidenceRef", async () => {
       const playerId = fixtureIds.players[0]!.id;
       const measurement = await testDb.derivedMeasurement.create({
         data: {
@@ -354,7 +384,9 @@ describe("buildAssistantCoachContext (ADR-0155 step B7)", () => {
           missingInputs: [],
           warnings: [],
           dimensions: { position: "RB" },
-          // The real shape metric-derivation.ts's actualPositionTimelineRef() produces.
+          // The real shape metric-derivation.ts's actualPositionTimelineRef() produces -- a
+          // realistic fixture, not independently re-derived from a real ActualPositionInterval
+          // row in this particular test (see metric-derivation.test.ts for that half).
           sourceRefs: [{ kind: "ACTUAL_POSITION_INTERVAL", id: fixtureIds.matches["Bla"], label: "Actual-position timeline" }],
           inputRevision: "fixture-rev-interval-source",
         },
@@ -403,6 +435,178 @@ describe("buildAssistantCoachContext (ADR-0155 step B7)", () => {
       const context = await buildAssistantCoachContext({ organisationId: fixtureIds.organisationId, scopeId: playerId });
       expect(context!.instructions).toMatch(/never recalculate/i);
       expect(context!.instructions).toMatch(/never construct or guess a ref/i);
+    });
+  });
+
+  // Gate G AU-D6a remediation: an independent review found `normalizedContext` previously
+  // included `generatedAt: new Date().toISOString()` -- a volatile wall-clock field hashed
+  // directly by `computeSourceFingerprint()` (runner.ts's `currentFingerprint`), so two builds of
+  // byte-identical evidence produced different fingerprints every time, defeating the "reuse a
+  // review until relevant source state changes" contract. Each test below uses its own fresh,
+  // isolated organisation/player fixture (not the shared `fixtureIds` above) specifically so
+  // nothing from file-order evidence accumulation can interfere with an exact-equality fingerprint
+  // comparison.
+  describe("AU-D6a source-fingerprint stability", () => {
+    async function freshPlayerFixture(teamName: string) {
+      return seedTestFixture(testDb, { createOrganisation: true, teams: [{ name: teamName }], playersPerTeam: 1, rotationPaths: [] });
+    }
+
+    it("produces an identical fingerprint for two builds of the same unchanged evidence, even though real wall-clock time elapses between them", async () => {
+      const fixture = await freshPlayerFixture("AU-D6a Fingerprint Stable A");
+      const playerId = fixture.players[0]!.id;
+      await testDb.derivedMeasurement.create({
+        data: {
+          organisationId: fixture.organisationId,
+          matchId: Object.values(fixture.matches)[0],
+          playerId,
+          metricKey: "role_seconds",
+          metricVersion: 1,
+          scopeType: "MATCH",
+          scopeKey: Object.values(fixture.matches)[0]!,
+          value: 500,
+          unit: "seconds",
+          coverage: "COMPLETE",
+          eligible: true,
+          missingInputs: [],
+          warnings: [],
+          dimensions: { position: "CM" },
+          sourceRefs: [],
+          inputRevision: "fixture-fp-stable-a",
+        },
+      });
+
+      const first = await buildAssistantCoachContext({ organisationId: fixture.organisationId, scopeId: playerId });
+      // Real elapsed time between builds -- this must not be the reason two fingerprints differ.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const second = await buildAssistantCoachContext({ organisationId: fixture.organisationId, scopeId: playerId });
+
+      expect(first).not.toBeNull();
+      expect(second).not.toBeNull();
+      expect(computeSourceFingerprint(second!.normalizedContext)).toBe(computeSourceFingerprint(first!.normalizedContext));
+    });
+
+    it("produces a different fingerprint once relevant evidence actually changes", async () => {
+      const fixture = await freshPlayerFixture("AU-D6a Fingerprint Changes B");
+      const playerId = fixture.players[0]!.id;
+      const firstMatchId = Object.values(fixture.matches)[0]!;
+      await testDb.derivedMeasurement.create({
+        data: {
+          organisationId: fixture.organisationId,
+          matchId: firstMatchId,
+          playerId,
+          metricKey: "role_seconds",
+          metricVersion: 1,
+          scopeType: "MATCH",
+          scopeKey: firstMatchId,
+          value: 500,
+          unit: "seconds",
+          coverage: "COMPLETE",
+          eligible: true,
+          missingInputs: [],
+          warnings: [],
+          dimensions: { position: "CM" },
+          sourceRefs: [],
+          inputRevision: "fixture-fp-change-b-1",
+        },
+      });
+      const before = await buildAssistantCoachContext({ organisationId: fixture.organisationId, scopeId: playerId });
+
+      // A genuine, authorized evidence change through the real model: a second eligible
+      // measurement for the same player, from a second real match.
+      const secondMatch = await testDb.match.create({
+        data: {
+          matchRoundId: fixture.matchRoundId,
+          teamId: fixture.players[0]!.coreTeamId!,
+          opponent: "AU-D6a Fingerprint Changes Opponent",
+          startsAt: new Date(2026, 1, 2),
+          homeAway: "HOME",
+          squadSize: 11,
+          matchType: "LEAGUE",
+          gameFormat: "ELEVEN_A_SIDE",
+          organisationId: fixture.organisationId,
+        },
+      });
+      await testDb.derivedMeasurement.create({
+        data: {
+          organisationId: fixture.organisationId,
+          matchId: secondMatch.id,
+          playerId,
+          metricKey: "role_seconds",
+          metricVersion: 1,
+          scopeType: "MATCH",
+          scopeKey: secondMatch.id,
+          value: 700,
+          unit: "seconds",
+          coverage: "COMPLETE",
+          eligible: true,
+          missingInputs: [],
+          warnings: [],
+          dimensions: { position: "CM" },
+          sourceRefs: [],
+          inputRevision: "fixture-fp-change-b-2",
+        },
+      });
+      const after = await buildAssistantCoachContext({ organisationId: fixture.organisationId, scopeId: playerId });
+
+      expect(computeSourceFingerprint(after!.normalizedContext)).not.toBe(computeSourceFingerprint(before!.normalizedContext));
+    });
+
+    it("produces a stable fingerprint across repeated builds even when two measurements for the same match share an identical computedAt tie", async () => {
+      const fixture = await freshPlayerFixture("AU-D6a Fingerprint Ties C");
+      const playerId = fixture.players[0]!.id;
+      const matchId = Object.values(fixture.matches)[0]!;
+      const tiedComputedAt = new Date("2026-01-01T00:00:00.000Z");
+
+      // Two sibling measurements for the identical match, explicitly given the same `computedAt`
+      // -- reproducing the real production tie condition (persistMatchContextPack() creates every
+      // measurement for one match inside a single transaction, so Postgres's `now()` is constant
+      // across them).
+      await testDb.derivedMeasurement.create({
+        data: {
+          organisationId: fixture.organisationId,
+          matchId,
+          playerId,
+          metricKey: "role_seconds",
+          metricVersion: 1,
+          scopeType: "MATCH",
+          scopeKey: matchId,
+          value: 100,
+          unit: "seconds",
+          coverage: "COMPLETE",
+          eligible: true,
+          missingInputs: [],
+          warnings: [],
+          dimensions: { position: "CM" },
+          sourceRefs: [],
+          inputRevision: "fixture-fp-tie-c-1",
+          computedAt: tiedComputedAt,
+        },
+      });
+      await testDb.derivedMeasurement.create({
+        data: {
+          organisationId: fixture.organisationId,
+          matchId,
+          playerId,
+          metricKey: "role_seconds",
+          metricVersion: 1,
+          scopeType: "MATCH",
+          scopeKey: matchId,
+          value: 200,
+          unit: "seconds",
+          coverage: "COMPLETE",
+          eligible: true,
+          missingInputs: [],
+          warnings: [],
+          dimensions: { position: "RW" },
+          sourceRefs: [],
+          inputRevision: "fixture-fp-tie-c-2",
+          computedAt: tiedComputedAt,
+        },
+      });
+
+      const first = await buildAssistantCoachContext({ organisationId: fixture.organisationId, scopeId: playerId });
+      const second = await buildAssistantCoachContext({ organisationId: fixture.organisationId, scopeId: playerId });
+      expect(computeSourceFingerprint(second!.normalizedContext)).toBe(computeSourceFingerprint(first!.normalizedContext));
     });
   });
 });

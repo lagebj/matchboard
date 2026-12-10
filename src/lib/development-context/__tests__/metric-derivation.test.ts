@@ -96,6 +96,51 @@ describe("buildRoleSecondsDrafts (ADR-0155 §4)", () => {
 
     expect(a).toBe(b);
   });
+
+  // Gate G AU-D6a remediation: investigates (does not assume) the canonical meaning of
+  // `actualPositionTimelineRef(scopeKey)`'s `id` field. A `role_seconds` measurement can
+  // legitimately be computed from MULTIPLE `ActualPositionInterval` rows for one player+match+
+  // position (e.g. two separate stints at the same position) -- `contributingIntervals` above
+  // proves this directly: it collects a *list* of interval encodings per player+position, not a
+  // single id, and that list feeds `inputRevision`, never `sourceRefs`. A single interval row id
+  // could not honestly represent that multi-row relationship. The `scopeKey` (match id) is
+  // therefore the intentional, correct identifier for this reference kind -- a match-scoped
+  // aggregate timeline, not a broken attempt at pointing to one specific row. This is a real
+  // production behavior confirmed from the actual derivation logic, not a manually-copied JSON
+  // shape asserted in isolation (the context-builder-level test with the same name class,
+  // `assistant-coach.test.ts`'s "embeds an ACTUAL_POSITION_INTERVAL source reference...", only
+  // ever proves the context-projection half of this guarantee -- that a measurement's own
+  // `sourceRefs` pass through to the AI context without becoming directly citable; it does not,
+  // and was never renamed to claim, that the reference identifies one interval row).
+  it("produces an ACTUAL_POSITION_INTERVAL sourceRef keyed by the match scopeKey -- a match-scoped aggregate reference, not an individual ActualPositionInterval row id, because multiple intervals can contribute to one measurement", () => {
+    const { drafts } = buildRoleSecondsDrafts(
+      SCOPE_KEY,
+      [
+        // Two separate stints at the same position -- both genuinely contribute to the one CM
+        // measurement below, so no single interval id could honestly stand in for "the" source.
+        { playerId: "p1", position: "CM", startedAtMs: 0, endedAtMs: 300_000 },
+        { playerId: "p1", position: "RW", startedAtMs: 300_000, endedAtMs: 600_000 },
+        { playerId: "p1", position: "CM", startedAtMs: 600_000, endedAtMs: 900_000 },
+      ],
+      900_000,
+    );
+
+    const cmDraft = drafts.find((d) => d.dimensions.position === "CM")!;
+    expect(cmDraft.value).toBe(600); // both CM stints summed -- genuinely multi-interval.
+    expect(cmDraft.sourceRefs).toEqual([{ kind: "ACTUAL_POSITION_INTERVAL", id: SCOPE_KEY, label: "Actual-position timeline" }]);
+
+    // The real, finer-grained multi-interval provenance is carried separately, in
+    // `inputRevision` (via `contributingIntervals`), not duplicated into `sourceRefs` -- changing
+    // either contributing interval's boundaries changes `inputRevision` without needing a
+    // different `sourceRefs` shape, confirming the two fields serve genuinely different purposes.
+    const singleStintDraft = buildRoleSecondsDrafts(
+      SCOPE_KEY,
+      [{ playerId: "p1", position: "CM", startedAtMs: 0, endedAtMs: 600_000 }],
+      600_000,
+    ).drafts[0]!;
+    expect(singleStintDraft.sourceRefs).toEqual(cmDraft.sourceRefs); // same sourceRefs shape regardless of interval count.
+    expect(singleStintDraft.inputRevision).not.toBe(cmDraft.inputRevision); // but inputRevision still distinguishes them.
+  });
 });
 
 describe("buildGameStateRoleSecondsDrafts (ADR-0155 §4)", () => {

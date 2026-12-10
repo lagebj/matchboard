@@ -16,6 +16,7 @@ import type { EvidenceRef, MetricKey } from "./types";
  */
 
 type EligibleRow = {
+  id: string;
   metricKey: string;
   dimensions: unknown;
   value: number;
@@ -47,7 +48,17 @@ async function resolveStartsAtByScopeKey(rows: EligibleRow[]): Promise<Map<strin
 export async function recomputePlayerTrends(playerId: string, organisationId: string): Promise<{ trendsWritten: number }> {
   const rows = (await db.derivedMeasurement.findMany({
     where: { playerId, eligible: true, metricKey: { in: [...TREND_ENABLED_METRIC_KEYS] } },
-    select: { metricKey: true, dimensions: true, value: true, numerator: true, denominator: true, matchId: true, eventMatchId: true, scopeKey: true },
+    select: {
+      id: true,
+      metricKey: true,
+      dimensions: true,
+      value: true,
+      numerator: true,
+      denominator: true,
+      matchId: true,
+      eventMatchId: true,
+      scopeKey: true,
+    },
   })) as EligibleRow[];
 
   if (rows.length === 0) {
@@ -57,7 +68,10 @@ export async function recomputePlayerTrends(playerId: string, organisationId: st
 
   const startsAtByScopeKey = await resolveStartsAtByScopeKey(rows);
 
-  const groups = new Map<string, { metricKey: MetricKey; dimensions: Record<string, string>; items: (TrendWindowMeasurement & { startsAt: Date })[] }>();
+  const groups = new Map<
+    string,
+    { metricKey: MetricKey; dimensions: Record<string, string>; items: (TrendWindowMeasurement & { startsAt: Date; measurementId: string })[] }
+  >();
   for (const row of rows) {
     const startsAt = startsAtByScopeKey.get(row.scopeKey);
     if (!startsAt) continue; // cannot chronologically order without a date -- skip rather than guess.
@@ -71,27 +85,40 @@ export async function recomputePlayerTrends(playerId: string, organisationId: st
       numerator: row.numerator ?? undefined,
       denominator: row.denominator ?? undefined,
       startsAt,
+      // The real, persisted DerivedMeasurement.id this window entry came from -- never the
+      // scopeKey (match/event-match id) itself. `persistMatchContextPack()` replaces every
+      // measurement for a match wholesale on each recompute, so within one metric+dimension
+      // group there is at most one measurement per scopeKey -- this per-group map is exact, not
+      // an arbitrary "a measurement sharing the same match id" guess.
+      measurementId: row.id,
     });
     groups.set(key, group);
   }
 
-  const drafts: TrendDraft[] = [];
+  const drafts: { draft: TrendDraft; scopeKeyToMeasurementId: Map<string, string> }[] = [];
   for (const group of groups.values()) {
     const definition = getMetricDefinition(group.metricKey);
     const chronological = [...group.items].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
     const draft = computeTrendDraft(definition, group.dimensions, chronological);
-    if (draft) drafts.push(draft);
+    if (draft) {
+      const scopeKeyToMeasurementId = new Map(group.items.map((item) => [item.scopeKey, item.measurementId]));
+      drafts.push({ draft, scopeKeyToMeasurementId });
+    }
   }
 
   await db.$transaction(async (tx) => {
     await tx.derivedTrend.deleteMany({ where: { playerId } });
     if (drafts.length > 0) {
       await tx.derivedTrend.createMany({
-        data: drafts.map((draft) => {
-          const sourceRefs: EvidenceRef[] = [...new Set([...draft.previousWindowScopeKeys, ...draft.latestWindowScopeKeys])].map((scopeKey) => ({
-            kind: "DERIVED_MEASUREMENT",
-            id: scopeKey,
-          }));
+        data: drafts.map(({ draft, scopeKeyToMeasurementId }) => {
+          const sourceRefs: EvidenceRef[] = [...new Set([...draft.previousWindowScopeKeys, ...draft.latestWindowScopeKeys])].map((scopeKey) => {
+            const measurementId = scopeKeyToMeasurementId.get(scopeKey);
+            // Defensive only -- every scopeKey in a draft's own windows was drawn from this
+            // exact group's `chronological` array, which is where this map comes from; it cannot
+            // legitimately be absent.
+            if (!measurementId) throw new Error(`recomputePlayerTrends: no DerivedMeasurement id found for scopeKey ${scopeKey}`);
+            return { kind: "DERIVED_MEASUREMENT", id: measurementId };
+          });
           return {
             organisationId,
             playerId,

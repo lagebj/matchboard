@@ -4,7 +4,7 @@ import { generateKeyPair, exportPKCS8 } from "jose";
 
 vi.mock("server-only", () => ({}));
 
-import { setupTestDb, teardownTestDb } from "@/test/test-db";
+import { setupTestDb, teardownTestDb, seedTestFixture } from "@/test/test-db";
 
 let testDb: PrismaClient;
 
@@ -29,6 +29,7 @@ import { enqueueAiJob } from "@/lib/ai/jobs/enqueue";
 import { processAiJobsBatch } from "@/lib/ai/jobs/runner";
 import { generateAiProviderConnectionId } from "@/lib/ai/connection-id";
 import { ASSISTANT_COACH_CONTRACT_VERSION } from "@/lib/ai/contracts";
+import { assistantCoachCapabilityHandler } from "@/lib/ai/context/assistant-coach";
 
 /**
  * ADR-0155 step B7: the Assistant Coach runner branch, using the same fake-adapter/fake-transport
@@ -259,12 +260,22 @@ describe("ai/jobs/runner: Assistant Coach branch", () => {
       expect(reread.map((h) => h.state)).toEqual(["ACTIVE", "DISMISSED", "ACTIVE"]);
     });
 
-    it("accepts and persists a hypothesis that cites only contradictingRefs, with no supportingRefs", async () => {
+    // Gate G AU-D6a remediation: renamed from "...cites only contradictingRefs, with no
+    // supportingRefs" and re-scoped. The original name and the statement text below ("the two
+    // most recent coach observations disagree") implied this test establishes genuine cross-
+    // source contradiction behavior -- it does not: it cites one single, generic, fixture-fake
+    // `DERIVED_MEASUREMENT` ref, never two actual disagreeing sources. What it genuinely proves,
+    // precisely: the runner's schema/reference validation accepts and persists a hypothesis whose
+    // `supportingRefs` array is empty while `contradictingRefs` is not -- i.e. contradicting-only
+    // citation shapes are validated the same way supporting ones are, with no special-casing that
+    // would silently drop or reject them. A real, source-grounded, two-real-record contradiction
+    // test is added separately below ("D06-CONTRADICTION: genuinely disagreeing real sources").
+    it("validates and persists a contradicting-only citation shape (empty supportingRefs, non-empty contradictingRefs) the same way a supporting one is validated", async () => {
       fakeAdapter.setNextExecuteResponse({
         schemaVersion: ASSISTANT_COACH_CONTRACT_VERSION,
         hypotheses: [
           {
-            statement: "The two most recent coach observations disagree about this player's readiness.",
+            statement: "A cited measurement is referenced only as contradicting evidence, with no supporting citation at all.",
             uncertainty: "HIGH",
             supportingRefs: [],
             contradictingRefs: [{ kind: "DERIVED_MEASUREMENT", id: "meas-1" }],
@@ -292,6 +303,266 @@ describe("ai/jobs/runner: Assistant Coach branch", () => {
       expect(await testDb.assistantCoachRun.findFirst({ where: { organisationId } })).toBeNull();
       const job = await testDb.aiAdvisorJob.findFirst({ where: { organisationId } });
       expect(job).toMatchObject({ status: "QUEUED", lastErrorCode: "PROVIDER_RATE_LIMITED" });
+    });
+  });
+
+  // Gate G AU-D6a remediation: the tests above all register a fixed, hand-built fake
+  // `AiCapabilityContext` (the `CONTEXT` constant) as the capability handler, so they never
+  // exercised the REAL `buildAssistantCoachContext()` -- meaning none of them could have caught
+  // the unstable-`generatedAt`-fingerprint defect an independent review found. This block
+  // registers the real, unmodified handler against a real, database-backed player fixture
+  // instead, to prove the runner's own "reuse a completed run for unchanged evidence, never
+  // re-call the provider" contract actually holds end to end.
+  describe("AU-D6a: real-context fingerprint reuse through the runner", () => {
+    it("reuses a completed run and makes no redundant provider call for unchanged real evidence, then generates a new one once evidence changes", async () => {
+      const fixture = await seedTestFixture(testDb, {
+        createOrganisation: true,
+        teams: [{ name: "AU-D6a Runner Fingerprint Reuse" }],
+        playersPerTeam: 1,
+        rotationPaths: [],
+      });
+      const realPlayerId = fixture.players[0]!.id;
+      const realOrganisationId = fixture.organisationId;
+      const matchId = Object.values(fixture.matches)[0]!;
+
+      const realConnectionId = generateAiProviderConnectionId();
+      await testDb.aiProviderConnection.create({
+        data: { id: realConnectionId, organisationId: realOrganisationId, provider: "OPENAI", status: "READY", model: "gpt-5" },
+      });
+      await testDb.organisationAiSettings.create({
+        data: { organisationId: realOrganisationId, enabled: true, activeConnectionId: realConnectionId, assistantCoachEnabled: true },
+      });
+      fakeTransport.seedCredential(realConnectionId, "sk-test-credential-real-context");
+
+      await testDb.derivedMeasurement.create({
+        data: {
+          organisationId: realOrganisationId,
+          matchId,
+          playerId: realPlayerId,
+          metricKey: "role_seconds",
+          metricVersion: 1,
+          scopeType: "MATCH",
+          scopeKey: matchId,
+          value: 600,
+          unit: "seconds",
+          coverage: "COMPLETE",
+          eligible: true,
+          missingInputs: [],
+          warnings: [],
+          dimensions: { position: "CM" },
+          sourceRefs: [],
+          inputRevision: "fixture-real-context-reuse-1",
+        },
+      });
+
+      resetAiCapabilityHandlers();
+      registerAiCapabilityHandler(assistantCoachCapabilityHandler);
+      // A zero-hypothesis response, deliberately: the real context's own evidenceRefs use real
+      // cuids this test does not predict, so a response citing any specific ref would fail the
+      // runner's real semantic validation. This test is about reuse/invalidation, not hypothesis
+      // content.
+      fakeAdapter.setNextExecuteResponse({ schemaVersion: ASSISTANT_COACH_CONTRACT_VERSION, hypotheses: [] });
+
+      await enqueueAiJob({
+        organisationId: realOrganisationId,
+        capability: "ASSISTANT_COACH",
+        scopeType: "PLAYER",
+        scopeId: realPlayerId,
+        sourceFingerprint: "irrelevant-enqueue-time-fingerprint-1",
+      });
+      await processAiJobsBatch();
+      expect(fakeAdapter.executeReviewCalls).toHaveLength(1);
+      expect(await testDb.assistantCoachRun.count({ where: { organisationId: realOrganisationId, status: "SUCCEEDED" } })).toBe(1);
+
+      // Trigger a second review for the identical, unchanged evidence. The enqueue-time
+      // fingerprint is deliberately a different placeholder -- the runner always recomputes its
+      // own fingerprint from the real context at run time (runner.ts's `currentFingerprint`), so
+      // only that recomputation's own stability determines reuse, never the enqueued value.
+      await enqueueAiJob({
+        organisationId: realOrganisationId,
+        capability: "ASSISTANT_COACH",
+        scopeType: "PLAYER",
+        scopeId: realPlayerId,
+        sourceFingerprint: "irrelevant-enqueue-time-fingerprint-2",
+      });
+      await processAiJobsBatch();
+      expect(fakeAdapter.executeReviewCalls).toHaveLength(1); // still 1 -- no redundant provider call.
+      expect(await testDb.assistantCoachRun.count({ where: { organisationId: realOrganisationId } })).toBe(1); // still 1 run row total.
+
+      const jobs = await testDb.aiAdvisorJob.findMany({ where: { organisationId: realOrganisationId } });
+      expect(jobs.every((j) => j.status === "SUCCEEDED")).toBe(true);
+
+      // Now change relevant evidence for real and confirm a genuinely new review is generated.
+      const secondMatch = await testDb.match.create({
+        data: {
+          matchRoundId: fixture.matchRoundId,
+          teamId: fixture.players[0]!.coreTeamId!,
+          opponent: "AU-D6a Runner Fingerprint Reuse Opponent",
+          startsAt: new Date(2026, 2, 2),
+          homeAway: "HOME",
+          squadSize: 11,
+          matchType: "LEAGUE",
+          gameFormat: "ELEVEN_A_SIDE",
+          organisationId: realOrganisationId,
+        },
+      });
+      await testDb.derivedMeasurement.create({
+        data: {
+          organisationId: realOrganisationId,
+          matchId: secondMatch.id,
+          playerId: realPlayerId,
+          metricKey: "role_seconds",
+          metricVersion: 1,
+          scopeType: "MATCH",
+          scopeKey: secondMatch.id,
+          value: 900,
+          unit: "seconds",
+          coverage: "COMPLETE",
+          eligible: true,
+          missingInputs: [],
+          warnings: [],
+          dimensions: { position: "CM" },
+          sourceRefs: [],
+          inputRevision: "fixture-real-context-reuse-2",
+        },
+      });
+      fakeAdapter.setNextExecuteResponse({ schemaVersion: ASSISTANT_COACH_CONTRACT_VERSION, hypotheses: [] });
+      await enqueueAiJob({
+        organisationId: realOrganisationId,
+        capability: "ASSISTANT_COACH",
+        scopeType: "PLAYER",
+        scopeId: realPlayerId,
+        sourceFingerprint: "irrelevant-enqueue-time-fingerprint-3",
+      });
+      await processAiJobsBatch();
+
+      expect(fakeAdapter.executeReviewCalls).toHaveLength(2); // a genuine new call for changed evidence.
+      const runs = await testDb.assistantCoachRun.findMany({ where: { organisationId: realOrganisationId }, orderBy: { createdAt: "asc" } });
+      expect(runs).toHaveLength(2);
+      expect(runs[0]!.status).toBe("SUPERSEDED");
+      expect(runs[1]!.status).toBe("SUCCEEDED");
+    });
+  });
+
+  // Gate G AU-D6a remediation: a genuinely source-grounded D06-CONTRADICTION test, using the real
+  // `buildAssistantCoachContext()` against two real, seeded, genuinely disagreeing records -- not
+  // the fixture-fake single ref the earlier "contradicting-only citation shape" test above uses.
+  describe("D06-CONTRADICTION: genuinely disagreeing real sources", () => {
+    it("carries and preserves a model-identified contradiction between a real, earlier coach assessment and a real, later qualitative observation about the identical substantive claim", async () => {
+      const fixture = await seedTestFixture(testDb, {
+        createOrganisation: true,
+        teams: [{ name: "AU-D6a D06 Contradiction" }],
+        playersPerTeam: 1,
+        rotationPaths: [],
+      });
+      const realPlayerId = fixture.players[0]!.id;
+      const realOrganisationId = fixture.organisationId;
+      const teamId = Object.values(fixture.teams)[0]!;
+
+      const realConnectionId = generateAiProviderConnectionId();
+      await testDb.aiProviderConnection.create({
+        data: { id: realConnectionId, organisationId: realOrganisationId, provider: "OPENAI", status: "READY", model: "gpt-5" },
+      });
+      await testDb.organisationAiSettings.create({
+        data: { organisationId: realOrganisationId, enabled: true, activeConnectionId: realConnectionId, assistantCoachEnabled: true },
+      });
+      fakeTransport.seedCredential(realConnectionId, "sk-test-credential-contradiction");
+
+      // Source 1 (earlier): a real coach assessment -- an active DevelopmentThread stating the
+      // player reads defensive transitions well.
+      const assessmentThread = await testDb.developmentThread.create({
+        data: {
+          organisationId: realOrganisationId,
+          playerId: realPlayerId,
+          focus: "Reads defensive transitions consistently",
+          status: "ACTIVE",
+          startedAt: new Date("2026-09-20T00:00:00Z"),
+        },
+      });
+
+      // Source 2 (later): a real, successfully-extracted qualitative observation describing
+      // repeated difficulty with the identical substantive claim (defensive-transition
+      // recognition) -- a genuine disagreement about the same subject, not a strawman built from
+      // two compatible statements.
+      const extractionRun = await testDb.qualitativeEvidenceExtractionRun.create({
+        data: {
+          organisationId: realOrganisationId,
+          sourceType: "TEAM_REFLECTION_NOTE",
+          sourceId: "au-d6a-d06-contradiction-source",
+          sourceFingerprint: "au-d6a-d06-contradiction-fp",
+          derivationMethod: "DETERMINISTIC",
+          status: "SUCCEEDED",
+        },
+      });
+      const observation = await testDb.qualitativeEvidenceObservation.create({
+        data: {
+          organisationId: realOrganisationId,
+          extractionRunId: extractionRun.id,
+          teamId,
+          playerId: realPlayerId,
+          scope: "PLAYER",
+          phase: "DEFENSIVE_TRANSITION",
+          polarity: "PROBLEM",
+          statement: "Repeated difficulty recognizing defensive-transition situations across the last three matches.",
+          createdAt: new Date("2026-10-11T00:00:00Z"),
+        },
+      });
+
+      // Confirm both sources are present and individually referenceable in the real context
+      // before even involving the runner.
+      resetAiCapabilityHandlers();
+      registerAiCapabilityHandler(assistantCoachCapabilityHandler);
+      const context = await assistantCoachCapabilityHandler.buildContext({ organisationId: realOrganisationId, scopeId: realPlayerId });
+      expect(context).not.toBeNull();
+      expect(context!.evidenceRefs.has(`HUMAN_ASSESSMENT\u0000${assessmentThread.id}`)).toBe(true);
+      expect(context!.evidenceRefs.has(`QUALITATIVE_OBSERVATION\u0000${observation.id}`)).toBe(true);
+
+      fakeAdapter.setNextExecuteResponse({
+        schemaVersion: ASSISTANT_COACH_CONTRACT_VERSION,
+        hypotheses: [
+          {
+            statement:
+              "A recent observation reports repeated difficulty with defensive-transition recognition, which disagrees with the earlier coach assessment that the player reads these transitions consistently.",
+            uncertainty: "HIGH",
+            supportingRefs: [{ kind: "QUALITATIVE_OBSERVATION", id: observation.id }],
+            contradictingRefs: [{ kind: "HUMAN_ASSESSMENT", id: assessmentThread.id }],
+            missingEvidence: ["A third, more recent observation to resolve the disagreement."],
+          },
+        ],
+      });
+
+      await enqueueAiJob({
+        organisationId: realOrganisationId,
+        capability: "ASSISTANT_COACH",
+        scopeType: "PLAYER",
+        scopeId: realPlayerId,
+        sourceFingerprint: "irrelevant-enqueue-time-fingerprint",
+      });
+      const summary = await processAiJobsBatch();
+      expect(summary).toMatchObject({ succeeded: 1, failed: 0 });
+
+      const hypothesis = await testDb.assistantCoachHypothesis.findFirst({ where: { organisationId: realOrganisationId } });
+      expect(hypothesis).not.toBeNull();
+      expect(hypothesis!.supportingRefs).toEqual([{ kind: "QUALITATIVE_OBSERVATION", id: observation.id }]);
+      expect(hypothesis!.contradictingRefs).toEqual([{ kind: "HUMAN_ASSESSMENT", id: assessmentThread.id }]);
+      expect(hypothesis!.uncertainty).toBe("HIGH");
+
+      // Both real sources remain independently inspectable afterward -- neither write overwrote
+      // or altered the other; this is carrying/preserving a contradiction, never resolving it.
+      const reloadedThread = await testDb.developmentThread.findUnique({ where: { id: assessmentThread.id } });
+      const reloadedObservation = await testDb.qualitativeEvidenceObservation.findUnique({ where: { id: observation.id } });
+      expect(reloadedThread?.focus).toBe("Reads defensive transitions consistently");
+      expect(reloadedObservation?.statement).toBe("Repeated difficulty recognizing defensive-transition situations across the last three matches.");
+      expect(reloadedThread!.startedAt.getTime()).toBeLessThan(reloadedObservation!.createdAt.getTime());
+
+      // Precision, per this unit's own instruction: this proves carrying/preserving a model-
+      // identified contradiction between two real sources. It does not, and this test does not
+      // claim to, prove that Matchboard automatically detects contradictions -- nothing in the
+      // context builder or the runner's validation computed that these two statements disagree;
+      // the fake provider response above was handed the disagreement as a fixed input, exactly as
+      // a real provider's own interpretation would be: an untrusted claim the runner only checks
+      // for reference validity, never for semantic correctness (see assistant-coach.ts/runner.ts
+      // and GATE_G_STATUS.md's AU-D6a §7/§8).
     });
   });
 });
