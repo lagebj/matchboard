@@ -211,4 +211,87 @@ describe("ai/jobs/runner: Assistant Coach branch", () => {
     expect(await testDb.aiAdvisorReview.findFirst({ where: { organisationId } })).toBeNull();
     expect(await testDb.aiAdvisorInsight.findFirst({ where: { organisationId } })).toBeNull();
   });
+
+  // Gate G AU-D6a verification round: D03-SPARSE/D06-SPARSE require a schema-valid, zero-
+  // hypothesis response to be a legitimate SUCCEEDED outcome, never a fabricated hypothesis;
+  // D03-DECISION-FLOW requires multiple hypotheses to preserve independent identity and order;
+  // D06-CONTRADICTION requires a contradicting-only citation to validate the same way a
+  // supporting one does; and the acceptance matrix's "Failed generation -> No false successful
+  // hypothesis" row was previously only exercised generically by runner.test.ts's shared-path
+  // tests, never for this capability's own branch specifically.
+  describe("AU-D6a: zero-hypothesis, multi-hypothesis, and provider-failure persistence", () => {
+    it("accepts and persists a successful response with zero hypotheses -- never a fabricated one", async () => {
+      fakeAdapter.setNextExecuteResponse({ schemaVersion: ASSISTANT_COACH_CONTRACT_VERSION, hypotheses: [] });
+      await enqueueAndClaim();
+
+      const summary = await processAiJobsBatch();
+      expect(summary).toMatchObject({ claimed: 1, succeeded: 1, failed: 0 });
+
+      const run = await testDb.assistantCoachRun.findFirst({ where: { organisationId } });
+      expect(run?.status).toBe("SUCCEEDED");
+      expect(await testDb.assistantCoachHypothesis.count({ where: { runId: run!.id } })).toBe(0);
+
+      const job = await testDb.aiAdvisorJob.findFirst({ where: { organisationId } });
+      expect(job?.status).toBe("SUCCEEDED");
+    });
+
+    it("preserves multiple hypotheses' independent identity and stable display order", async () => {
+      fakeAdapter.setNextExecuteResponse({
+        schemaVersion: ASSISTANT_COACH_CONTRACT_VERSION,
+        hypotheses: [
+          { statement: "First hypothesis.", uncertainty: "LOW", supportingRefs: [{ kind: "DERIVED_MEASUREMENT", id: "meas-1" }], contradictingRefs: [], missingEvidence: [] },
+          { statement: "Second hypothesis.", uncertainty: "MEDIUM", supportingRefs: [], contradictingRefs: [{ kind: "DERIVED_MEASUREMENT", id: "meas-1" }], missingEvidence: ["More data."] },
+          { statement: "Third hypothesis.", uncertainty: "HIGH", supportingRefs: [{ kind: "DERIVED_MEASUREMENT", id: "meas-1" }], contradictingRefs: [{ kind: "DERIVED_MEASUREMENT", id: "meas-1" }], missingEvidence: [] },
+        ],
+      });
+      await enqueueAndClaim();
+      await processAiJobsBatch();
+
+      const run = await testDb.assistantCoachRun.findFirst({ where: { organisationId } });
+      const hypotheses = await testDb.assistantCoachHypothesis.findMany({ where: { runId: run!.id }, orderBy: { displayOrder: "asc" } });
+      expect(hypotheses).toHaveLength(3);
+      expect(hypotheses.map((h) => h.displayOrder)).toEqual([0, 1, 2]);
+      expect(hypotheses.map((h) => h.statement)).toEqual(["First hypothesis.", "Second hypothesis.", "Third hypothesis."]);
+      expect(hypotheses.map((h) => h.uncertainty)).toEqual(["LOW", "MEDIUM", "HIGH"]);
+      // Each row keeps its own independent state -- acting on one must never touch another's.
+      await testDb.assistantCoachHypothesis.update({ where: { id: hypotheses[1]!.id }, data: { state: "DISMISSED" } });
+      const reread = await testDb.assistantCoachHypothesis.findMany({ where: { runId: run!.id }, orderBy: { displayOrder: "asc" } });
+      expect(reread.map((h) => h.state)).toEqual(["ACTIVE", "DISMISSED", "ACTIVE"]);
+    });
+
+    it("accepts and persists a hypothesis that cites only contradictingRefs, with no supportingRefs", async () => {
+      fakeAdapter.setNextExecuteResponse({
+        schemaVersion: ASSISTANT_COACH_CONTRACT_VERSION,
+        hypotheses: [
+          {
+            statement: "The two most recent coach observations disagree about this player's readiness.",
+            uncertainty: "HIGH",
+            supportingRefs: [],
+            contradictingRefs: [{ kind: "DERIVED_MEASUREMENT", id: "meas-1" }],
+            missingEvidence: ["A resolving third observation."],
+          },
+        ],
+      });
+      await enqueueAndClaim();
+
+      const summary = await processAiJobsBatch();
+      expect(summary).toMatchObject({ succeeded: 1, failed: 0 });
+
+      const hypothesis = await testDb.assistantCoachHypothesis.findFirst({ where: { organisationId } });
+      expect(hypothesis?.supportingRefs).toEqual([]);
+      expect(hypothesis?.contradictingRefs).toEqual([{ kind: "DERIVED_MEASUREMENT", id: "meas-1" }]);
+    });
+
+    it("does not create a run row at all when the provider call itself fails", async () => {
+      fakeAdapter.forceNextExecuteFailure("PROVIDER_RATE_LIMITED");
+      await enqueueAndClaim();
+
+      const summary = await processAiJobsBatch();
+      expect(summary).toMatchObject({ claimed: 1, succeeded: 0, retried: 1 });
+
+      expect(await testDb.assistantCoachRun.findFirst({ where: { organisationId } })).toBeNull();
+      const job = await testDb.aiAdvisorJob.findFirst({ where: { organisationId } });
+      expect(job).toMatchObject({ status: "QUEUED", lastErrorCode: "PROVIDER_RATE_LIMITED" });
+    });
+  });
 });
