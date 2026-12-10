@@ -15,7 +15,8 @@ merges.
 | `AU-A1` | G1 | `MERGED` | [#886](https://github.com/lagebj/matchboard/pull/886) @ `7ea70cc3008e4b28c7ed7b739ba3e0462dc7b596` | Match identity/lifecycle presentation conformance (A01, A02), the disclosed cancelled-state regression gap, and a PR-review remediation round for cancellation precedence in Today's Matchday action/phase. See "AU-A1" below. |
 | `AU-D1a` | G1 | `MERGED` | [#888](https://github.com/lagebj/matchboard/pull/888) @ `d0dbe32a751b5b01c6eebb396f07992581462809` | Player Detail exact-tactical position-evidence conformance (`GATE-D-W1-D01-AGREEING`/`-DIVERGING`). A remediation round found and fixed a real production defect: cancelled/not-yet-kicked-off matches could contribute position evidence to the effective profile and to automatic primary-position promotion. Also fixed a Visual Authority Gate governance defect via separate PR #889 (merged). See "AU-D1a" below. |
 | `AU-A8` | G1 | `MERGED` | [#891](https://github.com/lagebj/matchboard/pull/891) @ `0305bbdd5cd5e814bcbce286732d6a21b8737443` | Assistant Coach presentation/activation parity (A05, A08). F881-01's `ALREADY_CONFORMANT` correction re-confirmed for activation/loader/presentation/injection-seam and the sequential Promote/Dismiss path; found and fixed a small audit-logging gap (dismiss was unaudited). Does **not** claim concurrent-mutation integrity — disclosed, not-fixed race (issue #890). See "AU-A8" below. |
-| `AU-D6a` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#892](https://github.com/lagebj/matchboard/pull/892) | Assistant Coach development-hypothesis and cross-source synthesis panel (D03-*, D06-*). `ALREADY_CONFORMANT` for the real panel/loader; verified the full evidence-context pipeline end to end, not just the already-verified component. See "AU-D6a" below. |
+| `AU-D6a` | G1 | `MERGED` | [#892](https://github.com/lagebj/matchboard/pull/892) @ `7da5702754664299f7b24d7c897a08aedd0e0e7a` | Assistant Coach development-hypothesis and cross-source synthesis panel (D03-*, D06-*). `ALREADY_CONFORMANT` for the real panel/loader; verified the full evidence-context pipeline end to end, not just the already-verified component. See "AU-D6a" below. |
+| `AU-E1` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | (PR to be opened) | League temporal orientation (`GATE-E-W1-E01-MID-SEASON`, `GATE-E-W1-E01-SEASON-CLOSED`). `ALREADY_CONFORMANT` for the real production League route/view-model/components; verified end to end against the approved contract, with focused regression-coverage additions rather than a presentation rewrite. See "AU-E1" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -1689,6 +1690,8 @@ unstarted; this record does not pick the next one.
 
 ## `AU-D6a` — Assistant Coach development-hypothesis & cross-source synthesis panel (D03-*, D06-*)
 
+**Status (2026-12-10 reconciliation, from AU-E1):** `MERGED` as [#892](https://github.com/lagebj/matchboard/pull/892) @ `7da5702754664299f7b24d7c897a08aedd0e0e7a`, merged December 10, 2026. The line below previously read `IMPLEMENTED_AWAITING_REVIEW` because it was written in that same PR, before merge — this reconciliation only updates the status to reflect the merge that has since happened (mirroring the same correction already applied to `AU-A2`/`AU-D2`/`AU-D5` above); it adds no new verification claim beyond what the PR's own record (below) already stated, and does not alter any of its conformance findings, unresolved limitations, or independently tracked issues.
+
 **Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#892](https://github.com/lagebj/matchboard/pull/892), not yet merged.
 
 **Gate F classification:** `ALREADY_CONFORMANT` (`PRODUCTION_ADOPTION_MATRIX.md`,
@@ -2484,3 +2487,197 @@ correct contract here, confirmed directly from the real derivation logic (§4).
 
 **Recommended next G1 unit:** per `DEPENDENCY_GRAPH.md`, the remaining Gate F G1 units are
 unstarted; this record does not pick the next one.
+
+## `AU-E1` — League temporal orientation
+
+**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR (opened by this change), not yet merged.
+
+**1. Gate F classification:** `ALREADY_CONFORMANT` (`PRODUCTION_ADOPTION_MATRIX.md`): E01 contains
+zero new or directional presentation; the approved UI Lab candidates reuse the real production
+view model and components directly. This unit is verification-first, not a presentation rewrite,
+per the G1 kickoff brief.
+
+**2. Design authority status:** `OWNER_APPROVED*` (`DESIGN_AUTHORITY_REGISTER.md`) — reconstructed
+from PR #854 (ADR-0161 visual review pipeline). The manifest lacks `sourcePr`, so the authority
+tooling independently reports `UNVERIFIABLE`. That distinction is preserved as-is here: this PR
+does not convert the reconstructed approval into a newly verified owner approval, and does not
+modify `candidate_manifest.json` or `capture-attestation.json`.
+
+**3. Production route and component ownership:** confirmed against the real source, matching the
+intended chain exactly, with no second temporal classifier and no new selection-state store:
+
+```text
+/o/[orgSlug]/fixtures/page.tsx  (auth only — requirePageActorContext)
+  -> FixturesPage (fixtures-page.tsx)
+       - fetchFixturesOverview() data fetch
+       - ?season=&round= read/write via searchParams + router.push (real browser history,
+         scroll: false) — the URL is the sole selection authority, no parallel client store
+       - fixturePopulateAllAction wiring
+  -> buildLeagueOperatingViewModel() (league-view-model.ts)
+       - pure, DB-free: period resolution, temporal classification, resolveDefaultFocus(),
+         closure classification, operational attention, rail construction
+  -> LeagueSurface (+ league-season-rail / league-focused-round / league-operational-match-row /
+     league-history-rounds)
+```
+
+**4. Actual data path:** `fetchFixturesOverview()` → `getFixturesOverview(ctx.orgFilter)`
+(`src/domain/fixtures/service.ts`). Organisation isolation is enforced at the Prisma query root
+(`where: { organisationId }`); no separate code path can cross organisations. Match lifecycle
+state (scheduled/cancelled/played-awaiting-report/incomplete/completed/live/tactics-missing) is
+derived from canonical persisted state only — `reportState` starts at `NO_REPORT` and is only
+overridden to `DRAFT_REPORT_INCOMPLETE`/`COMPLETED` when a real `PostMatchReport` row exists with
+non-null goals (service.ts:211-230); a missing report can never present as 0-0, and `CANCELLED`
+status is read through verbatim and checked first in `resolveMatchIssue()`
+(league-view-model.ts:277-324), before any report/planning check, so a cancelled match can never
+present as completed. Planning-integrity signals come from the real, unmodified
+`computeRoundPlanIntegrity()` and are attributed match-id-first, then team-id, otherwise left
+round-level (service.ts:165-180) — never reassigned to an arbitrary match for presentation.
+
+**5. Mid-season scenario verdict (`GATE-E-W1-E01-MID-SEASON`): PASS (domain + presentation),
+NOT INDEPENDENTLY VERIFIED (authenticated browser).** Current-round identity, operational
+attention without loss of temporal identity, the cancelled-match-with-real-reason case, the
+empty-rail-week case, and the historical Final/Needs-closure distinction are all covered by real
+Chromium assertions in `e2e/ui-lab-gate-e.spec.ts` (`describe("E01 — mid-season...")`,
+`describe("E01 — period navigation...")`), plus unit coverage in `league-view-model.test.ts`. Those
+Playwright assertions run against the real, unmodified view model and components, but through the
+**unauthenticated UI Lab mount** (`/dev/ui-lab/gate-e/e01-league-temporal-orientation`), not the
+live `/o/<orgSlug>/fixtures` route — see item 13.
+
+**6. Season-closed scenario verdict (`GATE-E-W1-E01-SEASON-CLOSED`): PASS (domain + presentation),
+NOT INDEPENDENTLY VERIFIED (authenticated browser).** `e2e/ui-lab-gate-e.spec.ts`'s
+`describe("E01 — season closed...")` and `league-view-model.test.ts`'s past-needs-closure/
+most-recent-past fallback tests (lines 106-150) confirm: no round is labelled `CURRENT_ROUND` when
+none is scheduled/current, the current-week rail marker is never invented, a real needs-closure
+round receives focus over a more-recent-but-already-final round, and history remains inspectable.
+A new regression test (added by this PR, `league-view-model.test.ts`) confirms a round whose only
+matches are `CANCELLED` is neither `CURRENT_ROUND` nor `NEEDS_CLOSURE` — it falls through to the
+honest `UNSCHEDULED`/no-active-work path rather than fabricating either state.
+
+**7. Temporal and closure-state verification:** `classifyTemporal()` buckets purely from real match
+kickoffs mapped to the Europe/Oslo display week (`getDisplayIsoWeekKey()`), never from
+`MatchRound.name` or status, so no round can be mis-classified from naming/ordering alone.
+`resolveDefaultFocus()`'s tie-break (actionable-work-first, then earliest kickoff, then round-id)
+means a current round containing a blocked match is never demoted by a generic "needs attention"
+label — operational attention and temporal identity are independently tracked fields, confirmed by
+a new regression test added by this PR covering two simultaneously-`CURRENT` rounds. **One real,
+disclosed-not-fixed limitation:** `getFixturesOverview()` computes its own server-side `now`
+(`service.ts:49`) to set each `FixturePeriod.isCurrent`, while `FixturesPage` independently computes
+a fresh client-side `new Date()` (`fixtures-page.tsx:65`) for the view model's round-level temporal
+classification. These are two unsynchronized clock reads (different machines, different instants,
+no shared value in `FixturesOverview`). In the ordinary case they agree; around a real device-clock
+skew, or a browser tab left open across a week boundary without a refetch, the selected-period and
+current-round signals could genuinely disagree. Fixing this well requires carrying the server's
+`now` through `FixturesOverview` to the client — a contract-shape change that reaches beyond a
+"small fix to a demonstrated defect" (no failing scenario demonstrates it today, only direct code
+reading) and risks exactly the "new global clock abstraction" scope boundaries (§17) warn against
+introducing without a demonstrated defect. **Disclosed as a conformance limitation, not fixed.**
+
+**8. Round-focus resolution:** `resolveDefaultFocus()` (`league-view-model.ts:474-529`) matches the
+approved 6-step precedence exactly — current scheduled round (tie-break: actionable work, then
+earliest kickoff, then round id) → next future scheduled round (earliest kickoff, then round id) →
+most recent past round needing closure (latest kickoff descending) → most recent past round (same)
+→ unscheduled fallback (round id) → no focus. All comparators are pure/deterministic; confirmed by
+existing tests plus three new regression tests added by this PR: a round id valid in a *different*
+period/season is ignored (falls back to the active period's own default, never leaking across
+periods and never silently switching the active period); a round whose only matches are cancelled
+never fabricates `CURRENT`/`NEEDS_CLOSURE`; and the actionable-work tie-break when two rounds are
+simultaneously `CURRENT`.
+
+**9. URL selection and context restoration:** `?season=<id>&round=<id>` are read via
+`useSearchParams()` and written via `router.push()` (never `router.replace()`), confirmed by
+reading `fixtures-page.tsx:41-58` — every selection change is a real browser-history entry, so
+native Back/Forward restores prior `season`/`round` values through Next.js's own router, with no
+parallel client-only selection state to drift from the URL. Period switching clears `round`
+unconditionally (`setQueryParams` only ever receives an explicit `round: null` from the period
+handler — confirmed, no per-period memory exists). This exact mechanism (direct URL load, browser
+Back, keyboard operability, period-switch round-clearing) already has real Chromium assertions
+against the UI Lab mount in `e2e/ui-lab-gate-e.spec.ts`'s `describe("E01 — selected-context
+restoration (XR-T01...")` and `describe("E01 — period navigation...")` blocks — not re-duplicated
+by this PR. Invalid/cross-period round ids: `buildLeagueOperatingViewModel()` never crashes or
+leaks cross-period data on an invalid/foreign `selectedRoundId` — confirmed by existing tests plus
+this PR's new "round id belongs to a different period" regression test; the fallback silently
+resolves the active period's own default focus rather than preserving, replacing, or surfacing the
+invalid id in any way.
+
+**10. Cancelled-match and incomplete-report behavior:** see item 4 — confirmed honest in both
+service and view model, with existing + new regression coverage (`resolveMatchIssue` cancelled-
+precedence tests, the new cancelled-only-round regression test).
+
+**11. Contextual action behavior:** `fixturePopulateAllAction` gating in `fixtures-page.tsx` is
+exactly three states — focused-round primary action when `focusedRound.needsGeneration`, season-
+level secondary action when the season (but not the focused round) still has `NOT_GENERATED`
+rounds, and absent otherwise (lines 110-217) — confirmed matching the required UI contract. The
+server action itself (`actions.ts:43-65`) always calls `requireActorContext()` then
+`verifyLeagueSeasonOrgAccess()` before any mutation, independent of UI gating — deny-by-default,
+server-side, unchanged by this PR.
+
+**12. Responsive and accessibility findings:** the approved reference widths/themes are exercised
+by the existing `describe("E01 — responsive layout"...)` block in `e2e/ui-lab-gate-e.spec.ts`
+(desktop-width-not-UI-Lab-narrow-column assertion) and the component test suite
+(`league-season-rail.test.tsx`, `fixtures-page.test.tsx`). This PR adds one new regression test to
+`league-season-rail.test.tsx`: real keyboard operability (ArrowRight moves focus to the next
+*interactive* slot, skipping `EMPTY` ones, and Enter activates it) — closing the gap between the
+existing UI-Lab-level reachability proof and an actual focus/activation assertion at the component
+level. Full desktop/mobile/narrow/dark/light matrix re-capture was not re-run by this PR (no visual
+change is made; see item 17) — the existing accepted captures remain the reference.
+
+**13. Actual authenticated browser-verification status: NOT PERFORMED.** All real-browser (Chromium
+Playwright) E01 coverage in this repository today runs against the unauthenticated UI Lab mount
+(`/dev/ui-lab/gate-e/e01-league-temporal-orientation`), not the live `/o/<orgSlug>/fixtures` route —
+confirmed by reading `e2e/ui-lab-gate-e.spec.ts`'s own header comment and `BASE` constant. This PR
+does not claim otherwise. An actual authenticated production-route check would require a deployed
+Vercel Test-slot preview for this PR's branch (per the `live-verify-via-vercel-curl-test-agent`
+pattern — org slug `test-club-a`, persona `coach-all-a`), which does not exist until this PR is
+opened and its preview deploys; it was not performed in this authoring session. This PR therefore
+distinguishes, per the task's own requirement: (1) domain/view-model tests — PASS; (2) fixture-
+mounted/UI-Lab browser tests — PASS; (3) actual authenticated production-route browser
+verification — **UNVERIFIED, not claimed**.
+
+**14. ARR-0035 (unscoped `/matches/<id>` / `/rounds/<id>` links):** unchanged by this PR. Confirmed
+still present in the real view model's generated hrefs and still exercised by
+`e2e/ui-lab-gate-e.spec.ts`'s `describe("E01 — navigation continuity (ARR-0035...")` block, which
+proves the bare paths still resolve through the real auth boundary rather than 404ing or leaking
+cross-org data. No repository-wide URL migration is performed here; ARR-0035 remains the owning
+record for eventual remediation.
+
+**15. Defects found and fixed / disclosed:**
+  - **Fixed (minimal, non-behavioral):** `getFixturesOverview()`'s plan-integrity computation
+    failure path (`service.ts:150-163`) previously swallowed the error silently, treating any
+    `computeRoundPlanIntegrity()` exception identically to a genuinely clear round (zero
+    blockers/decisions). Added a `console.error` log at the catch site so a real computation
+    failure is now observable in production logs. No behavior, presentation, or calculation
+    changed — the round still presents as if clear, which remains a **disclosed limitation**: the
+    UI itself still cannot distinguish "genuinely ready" from "integrity check failed." Resolving
+    that fully would require a new presentation state, which is out of this unit's scope (§17: "no
+    new planning-integrity calculations").
+  - **Disclosed, not fixed:** the dual-clock inconsistency in item 7.
+  - **Disclosed, not fixed:** ARR-0035 (item 14) — pre-existing, independently tracked.
+  - No other AU-E1-owned defect was found; everything else checked (default-focus precedence,
+    signal-ownership attribution, cancelled-match/missing-report handling, action gating,
+    authorization) matched the approved contract on direct inspection.
+
+**16. Tests and validation results:** see the PR description for exact command output. New
+regression tests added: `league-view-model.test.ts` (+3: cross-period round id ignored,
+cancelled-only round not fabricated as current/needs-closure, actionable-work tie-break between two
+`CURRENT` rounds) and `league-season-rail.test.tsx` (+1: real keyboard ArrowRight/Enter
+operability). No existing test was weakened or deleted.
+
+**17. Visual Authority decision:** no shared visual component, UI Lab candidate, or
+`candidate_manifest.json`/`capture-attestation.json` is touched by this PR — only tests, one
+logging line in `service.ts`, and documentation change. Per ADR-0159, this is expected to classify
+as the gate's own `NOT_APPLICABLE`/non-triggering outcome, but that classification is read from the
+actual Visual Authority workflow run on the PR's HEAD commit, not assumed — see the PR description
+for the real recorded result. This record does not self-approve and does not post
+`/visual-approve`/`/visual-reject`.
+
+**18. Final adoption-unit verdict: `PARTIAL`.**
+  - **Domain conformance: PASS**, with two disclosed (not fixed) limitations: the dual-clock
+    inconsistency (item 7) and the integrity-computation-failure-as-zero fallback (item 15).
+  - **Presentation conformance: PASS** — the real, unmodified view model and components satisfy
+    both approved scenarios under real Chromium assertions (via the UI Lab mount) and
+    component/unit tests.
+  - **Actual authenticated production-route browser verification: UNVERIFIED** — not performed in
+    this session (item 13); this is the reason the overall verdict is `PARTIAL` rather than `PASS`.
+  - No real AU-E1 defect was found that blocks the overall `ALREADY_CONFORMANT` classification;
+    the disclosed limitations are genuine but narrow edge cases, not failures of the MID-SEASON or
+    SEASON-CLOSED acceptance scenarios themselves.

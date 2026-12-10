@@ -184,6 +184,101 @@ describe("buildLeagueOperatingViewModel — temporal classification", () => {
     });
     expect(vm.focusedRound?.id).toBe("r1");
   });
+
+  // Gate G AU-E1 regression: a `round` URL param that is genuinely VALID, but belongs to a
+  // *different* league season/period than the one currently active, must never leak across
+  // periods -- the active period's own default focus must be used instead, exactly as if the
+  // round id had not existed at all. This is distinct from the "does-not-exist" case above (an
+  // invalid id); here the id is real, just not reachable from the active period.
+  it("ignores a selected round id that belongs to a different league season/period than the active one", () => {
+    const r1 = round({
+      id: "r1",
+      matches: [match({ id: "m1", teamId: "t1", startsAt: "2026-09-16T12:00:00.000Z" })], // CURRENT in p1
+    });
+    const p1 = period({ id: "p1", isCurrent: true, rounds: [r1] });
+
+    const r2 = round({
+      id: "r2",
+      matches: [match({ id: "m2", teamId: "t1", startsAt: "2026-07-01T12:00:00.000Z", lifecycleStatus: "done" })],
+    });
+    const p2 = period({ id: "p2", isCurrent: false, rounds: [r2] });
+
+    // Select p1, but pass r2's id (real, valid -- just owned by p2, not p1).
+    const vm = buildLeagueOperatingViewModel({
+      periods: [p1, p2],
+      selectedPeriodId: "p1",
+      selectedRoundId: "r2",
+      now: NOW,
+    });
+    expect(vm.activePeriod?.id).toBe("p1");
+    // Falls back to p1's own default focus (its CURRENT round r1), never fabricating r2's
+    // presence inside p1, and never silently switching the active period either.
+    expect(vm.focusedRound?.id).toBe("r1");
+  });
+
+  // Gate G AU-E1 regression: a round whose only matches are CANCELLED has no active kickoff at
+  // all (`activeMatches()` excludes cancelled matches before temporal/closure classification is
+  // computed) -- it must present as a genuinely UNSCHEDULED/FINAL round, never a fabricated
+  // NEEDS_CLOSURE or CURRENT state purely because a cancelled match happened to have a kickoff
+  // date in the past/current week.
+  it("a round whose only matches are cancelled is neither CURRENT nor NEEDS_CLOSURE -- it is treated as having no active work", () => {
+    const r1 = round({
+      id: "r1",
+      matches: [
+        match({
+          id: "m1",
+          teamId: "t1",
+          startsAt: "2026-09-16T12:00:00.000Z", // would be CURRENT if this match counted
+          matchStatus: "CANCELLED",
+          lifecycleStatus: "cancelled",
+        }),
+      ],
+    });
+    const p = period({ id: "p1", rounds: [r1] });
+
+    const vm = buildLeagueOperatingViewModel({ periods: [p], selectedPeriodId: null, selectedRoundId: "r1", now: NOW });
+    expect(vm.focusedRound?.status).not.toBe("CURRENT_ROUND");
+    expect(vm.focusedRound?.status).not.toBe("NEEDS_CLOSURE");
+    // No active kickoff -> UNSCHEDULED temporal state -> falls through focusedStatusOf's
+    // FUTURE/UNSCHEDULED branch; with no planning signals and `hasDraftSelections: true` from the
+    // shared `round()` fixture default, this resolves to READY, which is itself the honest
+    // assertion here: never a fabricated CURRENT or NEEDS_CLOSURE state for a round with zero
+    // active matches.
+    expect(vm.focusedRound?.status).toBe("READY");
+  });
+
+  // Gate G AU-E1 regression: when two rounds are BOTH classified CURRENT (an irregular schedule
+  // can genuinely produce this), the one with real actionable work (a BLOCKED signal) must win
+  // the default-focus tie-break over the one with none -- matching `resolveDefaultFocus()`'s own
+  // documented priority (`hasActionableWork` first, then earliest kickoff, then lexical id).
+  it("when multiple rounds are CURRENT, the one with real actionable work wins the default-focus tie-break", () => {
+    const blockedSignal: FixturePlanningSignal = {
+      idempotencyKey: "k1",
+      kind: "BLOCKED",
+      ruleCode: "SQUAD_BELOW_MINIMUM",
+      title: "Squad below minimum",
+      currentState: "Squad below minimum",
+      consequence: "Match cannot be played.",
+      primaryActionLabel: "Review squad",
+      primaryActionTarget: "/matches/m2?tab=selection",
+    };
+    // r1 kicks off earlier in the same current week, but has no actionable work.
+    const r1 = round({
+      id: "r1",
+      matches: [match({ id: "m1", teamId: "t1", startsAt: "2026-09-16T09:00:00.000Z" })],
+    });
+    // r2 kicks off later, but is genuinely blocked -- it must still win.
+    const r2 = round({
+      id: "r2",
+      matches: [match({ id: "m2", teamId: "t1", startsAt: "2026-09-16T18:00:00.000Z", planningSignals: [blockedSignal] })],
+    });
+    const p = period({ id: "p1", rounds: [r1, r2] });
+
+    const vm = buildLeagueOperatingViewModel({ periods: [p], selectedPeriodId: null, selectedRoundId: null, now: NOW });
+    expect(vm.focusedRound?.id).toBe("r2");
+    expect(vm.focusedRound?.status).toBe("CURRENT_ROUND");
+    expect(vm.focusedRound?.attentionCount).toBeGreaterThan(0);
+  });
 });
 
 describe("buildLeagueOperatingViewModel — rail", () => {

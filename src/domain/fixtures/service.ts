@@ -157,8 +157,16 @@ export async function getFixturesOverview(orgFilter: OrgFilterMode): Promise<Fix
             blockerCount = integrity.summary.blockerCount;
             decisionRequiredCount = integrity.summary.decisionRequiredCount;
             roundSignals = integrity.signals;
-          } catch {
-            // fallback to zero if computation fails
+          } catch (error) {
+            // Fallback to zero if computation fails. This is a known, disclosed limitation
+            // (Gate G AU-E1): a real computation failure is currently indistinguishable from a
+            // genuinely clear round in the resulting presentation. Logging preserves visibility
+            // into the failure without introducing a new planning-integrity state/calculation,
+            // which is out of AU-E1's scope (see GATE_G_STATUS.md "AU-E1").
+            console.error(
+              `[fixtures/service] computeRoundPlanIntegrity failed for round ${round.id}; treating as zero blockers/decisions`,
+              error,
+            );
           }
         }
 
