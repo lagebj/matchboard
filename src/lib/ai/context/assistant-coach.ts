@@ -67,7 +67,13 @@ export async function buildAssistantCoachContext(params: {
         sourceRefs: true,
         inputRevision: true,
       },
-      orderBy: { computedAt: "desc" },
+      // A secondary `id` tiebreaker (AU-D6a remediation) -- `persistMatchContextPack()` creates
+      // every measurement for one match inside a single transaction, so sibling measurements for
+      // the same match (different metrics/dimensions) commonly share an identical `computedAt`
+      // (Postgres's `now()` is constant within one transaction). Without a deterministic
+      // tiebreaker, Postgres gives no ordering guarantee among ties, and a reordered-but-content-
+      // identical array would still change `computeSourceFingerprint()`'s hash.
+      orderBy: [{ computedAt: "desc" }, { id: "asc" }],
     }),
     db.derivedTrend.findMany({
       where: { organisationId: params.organisationId, playerId: player.id },
@@ -88,17 +94,20 @@ export async function buildAssistantCoachContext(params: {
         sourceRefs: true,
         inputRevision: true,
       },
+      // No prior explicit ordering existed at all (AU-D6a remediation) -- an unordered query has
+      // no row-order guarantee whatsoever, the same fingerprint-stability risk as above.
+      orderBy: { id: "asc" },
     }),
     db.qualitativeEvidenceObservation.findMany({
       where: { organisationId: params.organisationId, playerId: player.id, extractionRun: { status: "SUCCEEDED", supersededAt: null } },
       select: { id: true, scope: true, phase: true, polarity: true, statement: true, createdAt: true },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
       take: MAX_QUALITATIVE_OBSERVATIONS * 2, // dedupe below may remove some; over-fetch a bounded amount.
     }),
     db.developmentThread.findMany({
       where: { organisationId: params.organisationId, playerId: player.id, status: "ACTIVE" },
       select: { id: true, focus: true, category: true, startedAt: true },
-      orderBy: { startedAt: "desc" },
+      orderBy: [{ startedAt: "desc" }, { id: "asc" }],
       take: MAX_ACTIVE_THREADS,
     }),
   ]);
@@ -125,7 +134,14 @@ export async function buildAssistantCoachContext(params: {
   // though both only ever hold plain JSON-serializable data at runtime.
   const normalizedContext = {
     schemaVersion: "1.0",
-    generatedAt: new Date().toISOString(),
+    // Deliberately no `generatedAt`/wall-clock field here (AU-D6a remediation, 2026-12-10): this
+    // object is both the real model input AND the exact value `computeSourceFingerprint()`
+    // hashes (runner.ts's `currentFingerprint`) -- a volatile timestamp field would make the
+    // fingerprint differ on every single build even when the underlying evidence is byte-
+    // identical, defeating the "reuse a review until relevant source state changes" contract
+    // (fingerprints.ts's own doc comment) for this capability specifically. Nothing downstream
+    // reads `generatedAt` (confirmed by grep) and the instructions never ask the model to reason
+    // about generation recency, so it carried no real value, only this cost.
     player: { id: playerRef, displayName: [player.firstName, player.lastName].filter(Boolean).join(" ") },
     scope: { type: "PLAYER", ref: playerRef },
     facts: [
