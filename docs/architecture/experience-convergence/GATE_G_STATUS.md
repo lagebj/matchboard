@@ -3190,16 +3190,26 @@ Both issues name the real file/line, a concrete reproduction, and the existing r
 neither is a new domain algorithm or a change to canonical evidence — see each issue for the
 suggested fix and why it is out of this unit's bound.
 
-**7. E03-SPARSE and E03-RICH — base-story verdict: re-verified, stale documentation corrected.**
+**7. E03-SPARSE and E03-RICH — base-story verdict: re-verified; one stale comment found, left
+uncorrected in this PR, and the reason recorded here rather than silently fixed.**
 `season-review-fixtures.ts`'s own doc comment and `SCENARIO_REGISTER.md` both already correctly
 state the sparse fixture produces **exactly two** eligible stories (Opportunity distribution,
 Unresolved coaching themes) — confirmed directly against the real selector and the existing
 `sparse/__tests__/page.test.tsx` assertions, which already pin this exact pair. The one stale
-artifact was `sparse/page.tsx`'s own module doc comment, which still said "exactly one eligible
-story (Unresolved coaching themes)" — corrected in this PR to the accurate pair, without touching
-the approved scenario, its fixture data, or its tests (per the brief's explicit instruction not to
-make the implementation conform to outdated prose). E03-RICH's five-family, fixed-order rendering
-is unchanged and already covered by `rich/__tests__/page.test.tsx`.
+artifact is `sparse/page.tsx`'s own module doc comment, which still says "exactly one eligible
+story (Unresolved coaching themes)". A first version of this PR corrected that comment, which is a
+pure documentation fix with zero visual or behavioural change — but `sparse/page.tsx` is listed in
+`GATE-E-W3-E03-SPARSE`'s own `componentOwners` (`candidate_manifest.json`), so editing it at all
+invalidated the scenario's fingerprint and the live `Visual Authority Gate` then required a fresh
+`/visual-approve` before this PR could merge, for a change that alters nothing a screenshot could
+ever show. Per this unit's own governance instruction ("if new visual owner approval is required,
+stop at the review boundary" — never self-approve), that comment fix was reverted out of this PR
+rather than forcing an unnecessary visual re-approval cycle onto a documentation-only correction.
+The stale comment therefore remains stale on `main` after this PR merges; fixing it is a trivial,
+separately-schedulable follow-up that an owner can bundle with a `/visual-approve` they are already
+posting for an unrelated E03 change, rather than something this verification unit should force on
+its own. E03-RICH's five-family, fixed-order rendering is unchanged and already covered by
+`rich/__tests__/page.test.tsx`.
 
 **8. Production league-season selection — verified against a real database**
 (`src/app/(app)/o/[orgSlug]/season/__tests__/page.test.tsx`, new, 9 tests, real route function
