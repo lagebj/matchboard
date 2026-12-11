@@ -141,7 +141,13 @@ describe("Season Review route (Gate G AU-E3)", () => {
     void current;
   });
 
-  it("renders the Teams tab for a real league season without mixing in another season's data", async () => {
+  it("renders the Teams tab with real team data for the selected league season", async () => {
+    // This fixture creates only one league season and one team -- it establishes that the real
+    // Teams tab renders real production data for a real route call, nothing more. It does NOT
+    // establish cross-season or cross-football-group isolation (a different claim the original
+    // title made without constructing a scenario capable of proving it); that negative scenario
+    // is covered separately by the real-database tests in get-season-review-data.test.ts (issues
+    // #896, #897, #899).
     const org = await createTestOrganisation(testDb);
     const group = await createTestGroup(testDb, org.id);
     const team = await createTestTeam(testDb, org.id, group.id, { name: "Only Team" });

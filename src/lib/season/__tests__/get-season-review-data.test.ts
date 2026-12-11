@@ -6,9 +6,11 @@
 // function directly against a disposable Postgres database, the same pattern as
 // `match-detail-page-identity.test.ts` (Gate G AU-B3a).
 //
-// Two real findings are pinned here as disclosed, not-fixed-in-this-PR gaps (see
-// docs/architecture/experience-convergence/GATE_G_STATUS.md "AU-E3" for the full writeup and the
-// filed issue numbers) rather than silently assumed correct:
+// Three real, independently-rooted findings are pinned here as disclosed, not-fixed-in-this-PR
+// gaps (see docs/architecture/experience-convergence/GATE_G_STATUS.md "AU-E3" for the full
+// writeup and the filed issue numbers) rather than silently assumed correct. Keep them
+// distinguishable -- they are three separate data-scoping defects, not one generic "Season Review
+// scoping is wrong" problem:
 //
 // 1. `getSeasonPlayerRoundMatrix()` (src/lib/selection/get-season-overview.ts) scopes its
 //    `totalPlayers` population by `coreTeam.organisationId` only, never by the selected league
@@ -23,6 +25,14 @@
 //    window, is attributed to the reviewed season's recurring-pattern evidence. This function is
 //    shared with `post_match_review`/`weekly_team_review`, so fixing it is likewise out of scope.
 //    Filed as issue #897.
+// 3. `getSeasonReviewData()`'s own `teams` query, inside this very file (not a shared function
+//    elsewhere), scopes by `organisationId` only, never by the selected league season's
+//    `footballGroupId` — an unrelated football group's team leaks into `SeasonReviewData.teams`,
+//    `teamsConsidered`, the per-team recurring-pattern loop, and the per-team development-cycle-
+//    review query. Unlike #896/#897, this query lives inside AU-E3's own named data-assembly
+//    module — not fixed here anyway because the correct historical-team-membership/archival
+//    contract needs to be reconciled before changing this behavior, not because the code belongs
+//    to someone else. Filed as issue #899.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { setupTestDb, teardownTestDb, cleanTestDb, getTestDb } from "@/test/test-db";
@@ -154,6 +164,46 @@ describe("getSeasonReviewData (Gate G AU-E3 — real production source-data asse
     // cites) should be updated together, not left stale.
     expect(data!.overviewInput.opportunityDistribution.totalPlayers).toBe(3);
     expect(data!.overviewInput.opportunityDistribution.playersWithoutCoreOpportunity).toBe(3);
+  });
+
+  it("[documented defect, issue #899 — characterization test, NOT desired behavior] includes teams from an unrelated football group in a selected league season's team summaries", async () => {
+    // getSeasonReviewData()'s own `teams` query (this file, not a shared function elsewhere) is
+    // `db.team.findMany({ where: { organisationId, archivedAt: null }, ... })` -- organisation-
+    // wide, never scoped to the selected league season's own football group. This is a distinct
+    // root cause from issue #896 (getSeasonPlayerRoundMatrix()'s player population) and issue
+    // #897 (findRecentLockedMatches()'s cross-season match window) -- all three are real,
+    // independent data-scoping defects, not one generic "Season Review scoping is wrong" problem.
+    //
+    // EXPECTED (future, correct) behavior: reviewing the U15 league season should return exactly
+    // the U15 team(s) -- `teams: [U15 A]`, `teamsConsidered: 1`.
+    // ACTUAL (current, defective) behavior, asserted below: the unrelated U17 team leaks in too.
+    //
+    // This test intentionally asserts the CURRENT INCORRECT output so it stays green until a
+    // dedicated fix PR lands. When that fix ships, this test must be updated to assert only the
+    // correct U15-scoped team population -- do not leave it asserting defective behavior forever.
+    const org = await createTestOrganisation(testDb);
+
+    const groupU15 = await createTestGroup(testDb, org.id, { name: "U15" });
+    const teamU15 = await createTestTeam(testDb, org.id, groupU15.id, { name: "U15 A" });
+    const season = await createTestSeason(testDb, org.id);
+    const leagueSeasonU15 = await createTestLeagueSeason(testDb, org.id, groupU15.id, season.id);
+
+    // A completely unrelated football group under the SAME organisation -- its team never plays
+    // in, and has no round/match under, the U15 league season under review.
+    const groupU17 = await createTestGroup(testDb, org.id, { name: "U17" });
+    const teamU17 = await createTestTeam(testDb, org.id, groupU17.id, { name: "U17 A" });
+
+    const data = await getSeasonReviewData(org.id, leagueSeasonU15.id);
+    expect(data).not.toBeNull();
+
+    const teamNames = data!.teams.map((t) => t.teamName).sort();
+    // Demonstrated, disclosed defect: both teams come back, not just U15 A.
+    expect(teamNames).toEqual(["U15 A", "U17 A"]);
+    expect(data!.teams.some((t) => t.teamId === teamU15.id)).toBe(true);
+    expect(data!.teams.some((t) => t.teamId === teamU17.id)).toBe(true);
+    // teamsConsidered (feeding the Overview's recurringTeamPatterns story and its coverage text)
+    // inherits the same unrelated-team inflation: 2, not the correct 1.
+    expect(data!.overviewInput.recurringTeamPatterns.teamsConsidered).toBe(2);
   });
 
   it("[disclosed gap, not fixed in this PR — issue #897] attributes a different league season's locked match to the reviewed season's recurring-pattern story", async () => {
