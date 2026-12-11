@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { OrgFilterMode } from "@/lib/tenancy/resolve-org-filter";
 import { setupTestDb, teardownTestDb, getTestDb, seedTestFixture, type TestFixtureIds } from "@/test/test-db";
+import { logger } from "@/lib/logger";
 import { getFixturesOverview } from "../service";
 
 const testOrgFilter = (organisationId: string): OrgFilterMode => ({
@@ -14,6 +15,26 @@ const testOrgFilter = (organisationId: string): OrgFilterMode => ({
 vi.mock("@/lib/db", () => ({
   get db() { return getTestDb(); },
 }));
+
+// Gate G AU-E1 regression (remediation round, filed as a known limitation, see the linked
+// GitHub issue in GATE_G_STATUS.md "AU-E1"): forces `computeRoundPlanIntegrity()` to reject for
+// exactly one round id while delegating to the real, unmocked implementation for every other
+// round -- this only swaps the narrow integrity dependency, never the fixtures service itself,
+// so every other test in this file still exercises the real DB-backed computation end to end.
+const { failingRoundIdRef } = vi.hoisted(() => ({ failingRoundIdRef: { current: null as string | null } }));
+
+vi.mock("@/lib/selection/compute-plan-integrity", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/selection/compute-plan-integrity")>();
+  return {
+    ...actual,
+    computeRoundPlanIntegrity: vi.fn(async (roundId: string) => {
+      if (roundId === failingRoundIdRef.current) {
+        throw new Error("Simulated computeRoundPlanIntegrity failure (Gate G AU-E1 regression)");
+      }
+      return actual.computeRoundPlanIntegrity(roundId);
+    }),
+  };
+});
 
 let testDb: PrismaClient;
 let fixture: TestFixtureIds;
@@ -155,6 +176,92 @@ describe("Fixtures Service", () => {
       for (const other of otherPeriods) expect(other.isCurrent).toBe(false);
 
       await testDb.leagueSeason.delete({ where: { id: currentPeriod.id } });
+    });
+
+    it("logs a planning-integrity failure while retaining the known zero-blocker fallback -- not proof the fallback is correct, only that it is observable and does not break other rounds (Gate G AU-E1 remediation)", async () => {
+      const teamName = Object.keys(fixture.teams)[0]!;
+      const failingRound = await testDb.matchRound.create({
+        data: {
+          name: "W20 Test (integrity failure)",
+          leagueSeasonId: fixture.leagueSeasonId,
+          status: "DRAFT",
+          organisationId: fixture.organisationId,
+        },
+      });
+      const opponentTeam = await testDb.opponentTeam.upsert({
+        where: {
+          organisationId_normalizedName: {
+            organisationId: fixture.organisationId,
+            normalizedName: "integrity-failure-opponent",
+          },
+        },
+        update: { displayName: "Integrity Failure Opponent" },
+        create: {
+          displayName: "Integrity Failure Opponent",
+          normalizedName: "integrity-failure-opponent",
+          organisationId: fixture.organisationId,
+        },
+      });
+      const failingMatch = await testDb.match.create({
+        data: {
+          matchRoundId: failingRound.id,
+          teamId: fixture.teams[teamName]!,
+          opponent: "Integrity Failure Opponent",
+          opponentTeamId: opponentTeam.id,
+          startsAt: new Date("2025-05-05T10:00:00Z"),
+          homeAway: "HOME",
+          squadSize: 11,
+          matchType: "FRIENDLY",
+          gameFormat: "ELEVEN_A_SIDE",
+          organisationId: fixture.organisationId,
+        },
+      });
+
+      const loggerErrorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+      failingRoundIdRef.current = failingRound.id;
+
+      try {
+        const overview = await getFixturesOverview(testOrgFilter(fixture.organisationId));
+
+        // The failure was attempted and logged with the expected round/organisation/error/marker.
+        expect(loggerErrorSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            roundId: failingRound.id,
+            organisationId: fixture.organisationId,
+            fallback: "ZERO_BLOCKERS_AND_DECISIONS",
+            err: expect.objectContaining({ message: expect.stringContaining("Simulated computeRoundPlanIntegrity failure") }),
+          }),
+          expect.stringContaining("computeRoundPlanIntegrity failed for round"),
+        );
+
+        const period = overview.periods.find((p) => p.id === fixture.leagueSeasonId);
+        const failedRoundResult = period?.rounds.find((r) => r.id === failingRound.id);
+        expect(failedRoundResult).toBeDefined();
+        // The service continues with the known zero fallback: this is the documented limitation
+        // itself, not a correctness guarantee -- a round whose integrity computation genuinely
+        // failed can still present as READY, because a real failure is indistinguishable here
+        // from a verified-clear round (see GATE_G_STATUS.md "AU-E1" and the linked GitHub issue).
+        expect(failedRoundResult!.blockerCount).toBe(0);
+        expect(failedRoundResult!.decisionRequiredCount).toBe(0);
+        expect(failedRoundResult!.readinessState).toBe("READY");
+
+        // Other, unaffected rounds (including the originally seeded round) still process
+        // correctly via the real, unmocked computation -- one round's failure must never corrupt
+        // or block another round's result.
+        const unaffectedRound = period?.rounds.find((r) => r.id === fixture.matchRoundId);
+        expect(unaffectedRound).toBeDefined();
+        expect(typeof unaffectedRound!.blockerCount).toBe("number");
+        expect(typeof unaffectedRound!.decisionRequiredCount).toBe("number");
+        expect(unaffectedRound!.readinessState).toBeDefined();
+        expect(
+          loggerErrorSpy.mock.calls.some((call) => (call[0] as { roundId?: string })?.roundId === fixture.matchRoundId),
+        ).toBe(false);
+      } finally {
+        failingRoundIdRef.current = null;
+        loggerErrorSpy.mockRestore();
+        await testDb.match.delete({ where: { id: failingMatch.id } });
+        await testDb.matchRound.delete({ where: { id: failingRound.id } });
+      }
     });
   });
 });
