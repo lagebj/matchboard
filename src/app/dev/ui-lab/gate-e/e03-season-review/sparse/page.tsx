@@ -11,9 +11,12 @@ import { buildE03SparseFixture } from "../shared/season-review-fixtures";
 
 /**
  * Gate E W3 — `GATE-E-W3-E03-SPARSE`. A league season with deliberately limited recorded
- * evidence: the real, unmodified `buildSeasonReviewViewModel()` emits exactly one eligible
- * story (Unresolved coaching themes); every other family is genuinely empty and omitted, never
- * padded to a fixed count. Reuses the real `SeasonReviewOverview`/`SeasonReviewTeams`/
+ * evidence: the real, unmodified `buildSeasonReviewViewModel()` emits exactly two eligible
+ * stories (Opportunity distribution, Unresolved coaching themes); every other family is
+ * genuinely empty and omitted, never padded to a fixed count. See `season-review-fixtures.ts`'s
+ * own doc comment and `SCENARIO_REGISTER.md` for the exact pair (Gate G AU-E3 correction: this
+ * comment previously said "exactly one eligible story", which was stale against the fixture and
+ * its own test assertions). Reuses the real `SeasonReviewOverview`/`SeasonReviewTeams`/
  * `SeasonReviewDevelopment` components and the real local-tab contract
  * (`getSeasonReviewTabs()`/`resolveSeasonReviewTab()`) unmodified. Players/Opportunity tabs are
  * out of this wave's scope (WAVE_SCOPE.md) — only Overview/Teams/Development render here.
