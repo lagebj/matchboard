@@ -17,7 +17,7 @@ merges.
 | `AU-A8` | G1 | `MERGED` | [#891](https://github.com/lagebj/matchboard/pull/891) @ `0305bbdd5cd5e814bcbce286732d6a21b8737443` | Assistant Coach presentation/activation parity (A05, A08). F881-01's `ALREADY_CONFORMANT` correction re-confirmed for activation/loader/presentation/injection-seam and the sequential Promote/Dismiss path; found and fixed a small audit-logging gap (dismiss was unaudited). Does **not** claim concurrent-mutation integrity — disclosed, not-fixed race (issue #890). See "AU-A8" below. |
 | `AU-D6a` | G1 | `MERGED` | [#892](https://github.com/lagebj/matchboard/pull/892) @ `7da5702754664299f7b24d7c897a08aedd0e0e7a` | Assistant Coach development-hypothesis and cross-source synthesis panel (D03-*, D06-*). `ALREADY_CONFORMANT` for the real panel/loader; verified the full evidence-context pipeline end to end, not just the already-verified component. See "AU-D6a" below. |
 | `AU-E1` | G1 | `MERGED` | [#893](https://github.com/lagebj/matchboard/pull/893) @ `525dd962c723afcae7afccd023095d2aa82f646c` | League temporal orientation (`GATE-E-W1-E01-MID-SEASON`, `GATE-E-W1-E01-SEASON-CLOSED`). `ALREADY_CONFORMANT` for the real production League route/view-model/components; verified end to end against the approved contract, with focused regression-coverage additions rather than a presentation rewrite. Overall verdict `PARTIAL` — see "AU-E1" below for the split domain/presentation/browser-verification breakdown and issue [#894](https://github.com/lagebj/matchboard/issues/894). |
-| `AU-B3a` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#895](https://github.com/lagebj/matchboard/pull/895) | League Match Details conformance (`B06-LEAGUE-BEFORE`, `B06-LEAGUE-AFTER`). `ALREADY_CONFORMANT` for the real production Match Details route/view-model/components; verified end to end against the approved contract — the design authority itself classifies both League candidates as `CONFIRMS_SHIPPED_BASELINE`, not a design proposal. Added route-level and shell-level regression coverage that did not previously exist; no real AU-B3a defect was found. See "AU-B3a" below. |
+| `AU-B3a` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#895](https://github.com/lagebj/matchboard/pull/895) | League Match Details conformance (`B06-LEAGUE-BEFORE`, `B06-LEAGUE-AFTER`). `ALREADY_CONFORMANT` for the real production Match Details route/view-model/components — the design authority itself classifies both League candidates as `CONFIRMS_SHIPPED_BASELINE`, not a design proposal. Verified the production route's canonical data and lifecycle behavior, with component-level interaction coverage (tab navigation, workspace-link destinations) added where none existed before. Authenticated browser verification and some responsive/accessibility dimensions remain incomplete. No real AU-B3a defect was found. Overall verdict `PARTIAL` (review remediation round) — see "AU-B3a" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -2741,6 +2741,8 @@ regression-tested, with its actual fix tracked separately in issue
 
 **Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#895](https://github.com/lagebj/matchboard/pull/895), not yet merged.
 
+**Remediation round:** independent review of this PR's original HEAD (`34dfd4d9b87d893297e767c33446e738d93bc3c1`) found three findings: (1) navigation/return-context continuity was asserted on the strength of `?tab=` rendering assertions alone, with no real control activated and no rendered link's actual `href` inspected; (2) the overall verdict reported `PASS` despite authenticated-browser and some responsive/accessibility dimensions being explicitly `UNVERIFIED` in the same section; (3) the cross-organisation database test was described in terms that implied broader authentication/authorization coverage than a mocked actor context actually provides. Items 5, 11, 13, 14, 15, 16, and 18 below are the corrected text — the conformance table in item 18 replaces the original single `PASS` line. No production code changed in this round; all changes are new test coverage plus documentation accuracy corrections.
+
 **1. Gate F classification:** `ALREADY_CONFORMANT` (`PRODUCTION_ADOPTION_MATRIX.md`,
 `PRODUCTION_CONTRACTS.md` §`AU-B3a`): "Real production route already exists." This unit is
 verification-first, not a presentation rewrite, per the G1 kickoff brief — identical framing to
@@ -2796,17 +2798,30 @@ against a real disposable Postgres database:
     `lifecycleStatus: "cancelled"` — never represented as played;
   - a live match stays on the BEFORE composition with a non-null `livePrimaryAction` derived from the
     canonical resolver;
-  - another organisation's match cannot be loaded through this route — the route throws the
-    established `notFound()` path, matching the "safe not-found behavior" requirement, not a 500 or a
-    silent cross-tenant leak;
+  - the route's own organisation-scoped `db.match.findUnique({ where: { id, ...orgWhere } })`
+    filter does not return another organisation's match under a mocked actor context — the route
+    throws the established `notFound()` path, not a 500 or a silent cross-tenant leak;
   - a nonexistent match id produces the same `notFound()` behavior.
+
+**Scope correction (remediation round, Finding 3):** the cross-organisation case verifies the
+*data-access* boundary — given an already-resolved actor context for organisation A (supplied
+directly by `mockAuthContext()`, the same mock every action/page test in this codebase uses), the
+route's own query never returns organisation B's match. It does **not** exercise the real
+`requireActorContext()`/`resolveOrgFilterForUser()` authentication or membership-resolution chain
+that produces that actor context in production — that chain has its own separate, real-chain
+coverage in `src/lib/auth/__tests__/actor-context.test.ts` (which imports and calls the real
+`actor-context.ts` functions directly). The original record described this as "cross-organisation
+isolation"/an "IDOR" test without that distinction; this is corrected here, and in the test's own
+file header and test title
+(`match-detail-page-identity.test.ts`), not weakened or removed — all five original tests are
+retained unchanged in behavior.
 
 This is the single most load-bearing new evidence in this PR: before it, **no test exercised
 `page.tsx` itself** — only the pure domain/view-model layer
 (`match-detail-view-model.test.ts`, `match-detail-tabs.test.ts`, `planning-boundary.test.ts`) and leaf
 components with manually fabricated props. A render test supplying fabricated props proves only that
 a component accepts those props, not that the real server route supplies correct data — this PR adds
-the missing route-level boundary proof.
+the missing route-level boundary proof, scoped as corrected above.
 
 **6. Lifecycle resolution:** `deriveMatchDetailSurfaceState()`
 (`src/lib/matches/match-detail-view-model.ts`) maps `played | report_incomplete | done → AFTER` and
@@ -2871,19 +2886,68 @@ invented. None of this required a code change for AU-B3a — it was already corr
 direct read. No mutation path exists through the read-only completed Overview (item 8). Broader
 Post-Match Report workspace behavior remains owned by B05/B08, unchanged by this PR.
 
-**11. Navigation and context continuity:** every `href` inside `match-detail-shell.tsx` and its tab
-content resolves through `useOrgUrl()`/`orgUrl()` — confirmed by a direct grep for bare
-`href="/..."` across `src/components/matches/match-detail/*.tsx`, which returned no matches. ARR-0035's
-original fixed scope (2026-08-29) named the former monolithic `match-detail.tsx` (since replaced by
-the current shell architecture); its still-open residue list names `match-tactics-panel.tsx`, not any
-file under `match-detail/`. For this specific surface, ARR-0035 appears already resolved — this PR
-does not reopen or expand that ARR, and does not claim to resolve it repository-wide. `?tab=` resolution
-(`match-detail-tabs.ts`'s `resolveMatchDetailTab()`) already falls back to the active surface's default
-when a requested tab is invalid or valid only in the other surface — confirmed by a new regression
-test (`match-detail-shell.test.tsx` → "falls back to the default tab when the requested tab is valid
-only in the other surface"). The shell intentionally uses `router.replace()` for tab selection
-(confirmed, unchanged by this PR) — not altered, per the brief's explicit instruction not to change
-this without first understanding the distinction from ordinary `router.push()` navigation.
+**11. Navigation and context continuity (remediation round, Finding 1 — rewritten):** the original
+record collapsed three distinct guarantees into one navigation `PASS`. They are corrected and
+separated here:
+
+**A. Tab selection (inside Match Details, same match).** `match-detail-tabs.ts`'s
+`resolveMatchDetailTab()` falls back to the active surface's default when a requested tab is
+invalid or valid only in the other surface — now verified two ways, not one. The original record
+only asserted *rendered content* for a given `?tab=` value (proving the resolver's pure output,
+already covered by `match-detail-tabs.test.ts`). This round adds real interaction coverage in
+`match-detail-shell.test.tsx` using the shell's actual `TabRail` `<button>` controls (the `pill`
+variant renders plain buttons, not an ARIA tab/tabpanel pattern) via
+`@testing-library/user-event`: clicking a real BEFORE tab control (`"Rotations"`) and a real AFTER
+tab control (`"Events"`) each trigger exactly one `router.replace()` call with the expected
+`?tab=` destination, `{ scroll: false }`, and unrelated existing query parameters preserved;
+focusing a tab control and pressing Enter produces the identical navigation call (keyboard
+parity); and the two existing fallback-rendering tests now additionally assert
+`expect(mockReplace).not.toHaveBeenCalled()` — an invalid or cross-surface `tab=` value is
+rendered as the default but is **not** canonicalized out of the URL by any automatic
+`router.replace()`, a behavior now recorded accurately rather than left unstated. `PASS`.
+
+**B. Workspace navigation (Match Details → Live Reporting / Post-Match Report, same match).**
+Verified by inspecting the real rendered link `href`, not just the link's visible label: the
+primary "Start live reporting" action (rendered directly by `match-detail-shell.tsx`, not inside
+`BeforeMatchOverview`) targets `/o/<orgSlug>/matches/<matchId>/live` for the exact organisation
+and match under test. The Post-Match Report link lives inside `AfterMatchOverview`, which
+`match-detail-shell.test.tsx` mocks for its own isolation — its real, unmocked `href` is verified
+in a new `after-match-overview.test.tsx` test instead ("links 'View full report'/'Continue
+report' to the exact postMatchHref it is given"), confirming both report-status labels point to
+the same `postMatchHref` the route constructs. `PASS` for both destinations, each carrying the
+correct organisation and match.
+
+**C. Return-context restoration (Match Details → League, and back).** This is the one dimension
+that does **not** reach `PASS`. Two distinct mechanisms exist and must not be conflated:
+  - *Browser Back*: native history-based restoration of whatever League URL (including any
+    `?season=&round=` the coach had selected) the browser actually navigated from. This is
+    plausible given the League page's own `router.push()`-based URL selection (see AU-E1 item 9),
+    but it has not been verified in a real browser in this PR — it is `UNVERIFIED`, not assumed
+    from source reading.
+  - *Breadcrumb*: `match-detail-shell.tsx`'s own `<MatchDetailHeader breadcrumbHref={orgUrl("/fixtures")}>`.
+    A new test (`match-detail-shell.test.tsx` → "renders the breadcrumb as a plain link to the
+    League root") confirms its actual destination: a plain link to `/o/<orgSlug>/fixtures`,
+    carrying no `season`/`round` parameter at all. The League page then applies its own
+    `resolveDefaultFocus()` logic (AU-E1 item 8) rather than reopening the coach's prior
+    selection. This is real, existing, unchanged production behavior, now accurately recorded —
+    not a defect, and not something this PR modifies. Introducing a
+    `?season=&round=`-carrying breadcrumb, or a new navigation-state store, to make this dimension
+    read as restored would be new navigation behavior invented to satisfy an assumption about the
+    B06/XR-S01/XR-V02 contract, not a demonstrated contract violation — out of this unit's scope
+    (§13 of the remediation brief), so not done here. If breadcrumb-level restoration turns out to
+    be a real, approved requirement, that is a separate navigation decision for a future unit, not
+    a silent reinterpretation made here.
+
+ARR-0035's original fixed scope (2026-08-29) named the former monolithic `match-detail.tsx` (since
+replaced by the current shell architecture); its still-open residue list names
+`match-tactics-panel.tsx`, not any file under `match-detail/`. Every `href` inside
+`match-detail-shell.tsx` and its tab content resolves through `useOrgUrl()`/`orgUrl()` — confirmed
+by a direct grep for bare `href="/..."` across `src/components/matches/match-detail/*.tsx`, which
+returned no matches. For this specific surface, ARR-0035 appears already resolved — this PR does
+not reopen or expand that ARR, and does not claim to resolve it repository-wide. The shell
+intentionally uses `router.replace()` for tab selection (confirmed, unchanged by this PR) — not
+altered, per the brief's explicit instruction not to change this without first understanding the
+distinction from ordinary `router.push()` navigation.
 
 **12. Information ownership:** `THREE_PART_EXPERIENCE_CONTRACT.md` confirms only the Fact tier
 (identity, lineup, attendance, goals/assists) is exercised by the B06 League scenarios — no
@@ -2891,41 +2955,73 @@ Deterministic evidence, Coach observation, or Assistant Coach hypothesis present
 This PR does not touch Assistant Coach presentation, AI insight generation, or player evidence
 calculations anywhere in the Match Details surface.
 
-**13. Responsive and accessibility findings:** `MatchIdentityCard`'s module doc comment documents two
-prior real narrow-width regressions (score wrapping, then team-name truncation colliding with
-same-club team-name pairs), both already fixed and covered by `match-identity-card.test.tsx`'s own
-regression suite (same-club-suffix pairs, long-name line-clamp instead of truncation). No new
-responsive or accessibility defect was found in this PR's own review of the shell/overview
-composition. A full desktop/mobile/narrow/dark/light re-capture was not re-run (no visual change is
-made; see item 14) — the existing accepted B06 captures remain the reference.
+**13. Responsive and accessibility findings (remediation round, Finding 2 — scope corrected):**
+describing the exact tested subset rather than a blanket claim. `MatchIdentityCard`'s module doc
+comment documents two prior real narrow-width regressions (score wrapping, then team-name
+truncation colliding with same-club team-name pairs), both already fixed and covered by
+`match-identity-card.test.tsx`'s own regression suite (same-club-suffix pairs, long-name
+line-clamp instead of truncation) — that specific component, at that specific dimension, is
+`PASS`. New coverage added this round (`match-detail-shell.test.tsx`) confirms real keyboard
+focus/activation on the shell's own tab controls (item 11.A) — real keyboard operability for tab
+selection specifically is `PASS`. None of this establishes the full required matrix for the
+*complete* Match Details composition: desktop, mobile, narrow-viewport, dark/light theme,
+complete focus-order across the whole page (not just one control), and disabled-control
+communication are not independently re-verified by this PR. A full desktop/mobile/narrow/dark/
+light re-capture was not re-run (no visual change is made) — the existing accepted B06 captures
+remain the reference for presentation fidelity, but they are not accessibility verification
+(screenshots prove appearance, not focus order, ARIA semantics, or keyboard reachability).
+**Overall: `PARTIAL`** — the tested subset above is `PASS`; the remaining dimensions are not
+independently verified by this PR and are not claimed.
 
-**14. Actual authenticated browser-verification status: NOT PERFORMED.** No e2e spec exists for
-League Match Details or the B06 UI Lab candidates specifically — `e2e/` has no `match-detail`,
-`matches/[matchId]`, or `ui-lab-gate-b` spec, unlike Gates C/D/E, which each got a dedicated e2e file
-during their own Gate G verification. An authenticated production-route check would require a deployed
-Vercel Test-slot preview for this PR's branch, which does not exist until the PR is opened and its
-preview deploys; it was not performed in this authoring session. This PR therefore distinguishes, per
-the task's own requirement: (1) domain/view-model tests — PASS; (2) new route-level integration tests
-against a real database (item 5) — PASS; (3) component-level tests (item 7/8, new shell coverage) —
-PASS; (4) actual authenticated production-route browser verification — **UNVERIFIED, not claimed**.
+**14. Actual authenticated browser-verification status: NOT PERFORMED, and not available as a
+local substitute.** No e2e spec exists for League Match Details or the B06 UI Lab candidates
+specifically — `e2e/` has no `match-detail`, `matches/[matchId]`, or `ui-lab-gate-b` spec, unlike
+Gates C/D/E, which each got a dedicated e2e file during their own Gate G verification. This is not
+merely "not yet run locally": `docs/adr/0069-browser-acceptance-testing-layer2.md` establishes,
+by deliberate design, that Layer 2 (Playwright authenticated-session testing) targets the hosted
+Test slot (`test.matchboard.football`) directly rather than a locally-started server — the real
+Auth.js Credentials-callback session `e2e/auth.setup.ts` drives sets `__Secure-`/`__Host-`-prefixed
+cookies that require HTTPS, which a local `next dev` server does not serve. An authenticated
+production-route check for this specific PR would require a deployed Vercel Test-slot preview for
+its branch (via the `acceptance` PR label or `/visual-review deploy`, per
+`docs/development/coding-agent-working-session.md`), which does not exist until that is
+deliberately requested; it was not requested in this remediation round, consistent with the
+brief's own instruction not to create a new authentication bypass or modify production matches to
+force this verification. This PR therefore distinguishes, per the task's own requirement: (1)
+domain/view-model tests — PASS; (2) new route-level integration tests against a real database
+(item 5, scope as corrected there) — PASS; (3) component-level interaction tests (items 7/8/11,
+new shell coverage) — PASS; (4) actual authenticated production-route browser verification —
+**UNVERIFIED, not claimed**. The unauthenticated UI Lab mount used by Gates C/D/E's own e2e specs
+is explicitly not counted as authenticated verification, consistent with AU-E1's own item 13.
 
 **15. Defects found and fixed / disclosed:** no real `AU-B3a`-owned production defect was found.
-Everything checked (lifecycle mapping, surface-state mapping, tab fallback, primary-action gating,
-identity stability, result-truth separation, reversed-event handling, navigation hrefs, mutation
-isolation) matched the approved B06 League contract on direct inspection and real-database
-verification. The two pre-existing gaps closed by this PR are **test-coverage** gaps, not behavioral
-defects: `page.tsx` had zero integration-level test coverage (item 5), and `match-detail-shell.tsx`
-had zero direct component-test coverage (items 7/8/11). Pre-existing, disclosed-not-fixed limitations
-carried forward unchanged: the `minuteLabel` period-offset simplification (item 9) and ARR-0035's
-repository-wide remediation (item 11, though this specific surface appears clean). Issue #894 (League
-planning-integrity failure) and ARR-0035's broader scope are explicitly **not** absorbed into this
-unit — they are owned elsewhere.
+Everything checked (lifecycle mapping, surface-state mapping, tab fallback, real tab-control
+activation, workspace-link destinations, primary-action gating, identity stability, result-truth
+separation, reversed-event handling, navigation hrefs, mutation isolation) matched the approved
+B06 League contract on direct inspection, real-database verification, and real-control
+interaction. The gaps closed by this PR are **test-coverage and verification-fidelity** gaps, not
+behavioral defects: `page.tsx` had zero integration-level test coverage (item 5), and
+`match-detail-shell.tsx` had zero direct component-test coverage, including zero real-interaction
+or rendered-link-destination coverage (items 7/8/11) before this PR's original and remediation
+rounds. Pre-existing, disclosed-not-fixed limitations carried forward unchanged: the
+`minuteLabel` period-offset simplification (item 9) and ARR-0035's repository-wide remediation
+(item 11, though this specific surface appears clean). Issue #894 (League planning-integrity
+failure) and ARR-0035's broader scope are explicitly **not** absorbed into this unit — they are
+owned elsewhere. The remediation round itself found no new defect either — its three findings
+(see "Remediation round" above) were about verification fidelity and conformance-reporting
+accuracy, not incorrect production behavior.
 
-**16. Tests and validation results:** see the PR description for exact command output. New files:
-`src/app/(app)/o/[orgSlug]/matches/[matchId]/__tests__/match-detail-page-identity.test.ts` (5 new
-tests — real-database route-level identity/lifecycle/cross-org-isolation/not-found coverage) and
-`src/components/matches/match-detail/__tests__/match-detail-shell.test.tsx` (7 new tests — tab
-fallback, primary-action gating, cancelled-banner coverage). No existing test was weakened or deleted.
+**16. Tests and validation results:** see the PR description for exact command output. Files:
+`src/app/(app)/o/[orgSlug]/matches/[matchId]/__tests__/match-detail-page-identity.test.ts` (5
+tests — real-database route-level identity/lifecycle/not-found/organisation-scoped-retrieval
+coverage, wording corrected per item 5) and
+`src/components/matches/match-detail/__tests__/match-detail-shell.test.tsx` (now 11 tests — the
+original 7 covering tab fallback, primary-action gating, and the cancelled banner, plus 4 new
+ones from this remediation round: real click-driven BEFORE/AFTER tab activation, real
+keyboard-driven tab activation, the Live Reporting link's exact `href`, and the breadcrumb's exact
+`href`). `src/components/matches/match-detail/__tests__/after-match-overview.test.tsx` gained one
+new test verifying the real, unmocked Post-Match Report link `href`. No existing test was
+weakened or deleted.
 
 **17. Visual Authority decision:** no shared visual component, UI Lab candidate, or
 `candidate_manifest.json`/`capture-attestation.json` is touched by this PR — only new tests and this
@@ -2934,21 +3030,31 @@ documentation change. Per ADR-0159, this is expected to classify as the gate's o
 Authority workflow run on the PR's HEAD commit, not assumed — see the PR description for the real
 recorded result. This record does not self-approve and does not post `/visual-approve`/`/visual-reject`.
 
-**18. Final adoption-unit verdict:**
+**18. Final adoption-unit verdict (remediation round, Finding 2 — corrected):**
 
-| Area | Verdict |
+| Dimension | Verdict |
 |---|---|
 | Lifecycle → surface-state mapping (`deriveMatchDetailSurfaceState()`) | `PASS` |
 | Canonical match identity stability (BEFORE → AFTER, same match) | `PASS` |
-| Cross-organisation isolation | `PASS` |
-| B06-LEAGUE-BEFORE composition and primary-action gating | `PASS` |
-| B06-LEAGUE-AFTER composition, result truth, event-coverage separation | `PASS` |
-| Tab-state handling across lifecycle transitions | `PASS` |
-| Navigation hrefs (ARR-0035, this surface only) | `PASS` (surface-local; repository-wide ARR-0035 remediation out of scope) |
-| Responsive/accessibility (no new defect found; no new capture) | `PASS` (existing evidence; no re-capture performed) |
-| **Overall domain and component conformance** | **`PASS`** |
-| Authenticated production-route browser verification | `UNVERIFIED` — no deployed Test-slot preview existed for this PR's branch |
-| **Overall AU-B3a verdict** | **`PASS`, with authenticated browser verification `UNVERIFIED`** |
+| Organisation-scoped database retrieval (mocked actor context — item 5) | `PASS` |
+| Real authentication/membership-resolution boundary | not exercised by this PR; separately covered by `actor-context.test.ts` |
+| B06-LEAGUE-BEFORE composition and primary-action gating | `PASS` for verified behavior |
+| B06-LEAGUE-AFTER composition, result truth, event-coverage separation | `PASS` for verified behavior |
+| Tab selection and fallback (real interaction, item 11.A) | `PASS` |
+| Workspace link destinations — Live Reporting, Post-Match Report (item 11.B) | `PASS` |
+| Browser Back / context restoration (item 11.C) | `UNVERIFIED` — not browser-tested |
+| Breadcrumb preservation of selected League season/round (item 11.C) | not supported by the existing breadcrumb; documented, not a defect |
+| B06 approved visual reference | `OWNER_APPROVED` |
+| Production responsive/accessibility verification (item 13) | `PARTIAL` — tested subset is `PASS`; full matrix not independently verified |
+| Authenticated production-route browser verification (item 14) | `UNVERIFIED` — no deployed Test-slot preview existed for this PR's branch |
+| **Overall domain and component conformance** | **`PASS`** for adequately verified guarantees |
+| **Overall AU-B3a verdict** | **`PARTIAL`** |
 
-No defect found in this unit required correction; the verdict reflects verification-plus-regression-
-coverage of an already-conformant production surface, matching Gate F's original classification.
+The `PARTIAL` overall verdict does not mean the League Match Details implementation is
+defective — no `AU-B3a`-owned defect was found in either the original implementation or this
+remediation round (item 15). It means the verification record is incomplete: browser-level
+context-restoration, the full responsive/accessibility matrix, and authenticated production-route
+behavior remain unverified or partially verified, while lifecycle, identity, data-retrieval, tab
+interaction, and workspace-link-destination guarantees are verified and `PASS`. Verified results
+are not lowered merely because browser verification is outstanding, and unverified presentation
+behavior is not upgraded merely because the database-backed tests succeeded.

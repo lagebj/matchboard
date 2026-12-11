@@ -169,6 +169,30 @@ describe("AfterMatchOverview", () => {
     expect(screen.queryByText("What this match added")).not.toBeInTheDocument();
   });
 
+  // Gate G AU-B3a review remediation (Finding 1.B, Test F): the real, unmocked link destination —
+  // `match-detail-shell.test.tsx` mocks this whole component for its own shell-orchestration
+  // tests, so the actual rendered `href` is verified here against the real component instead.
+  it("links 'View full report'/'Continue report' to the exact postMatchHref it is given, preserving the same match", () => {
+    const { rerender } = render(<AfterMatchOverview {...baseProps({ postMatchHref: "/o/test-org/matches/m1/post-match" })} />);
+    expect(screen.getByRole("link", { name: "View full report" })).toHaveAttribute(
+      "href",
+      "/o/test-org/matches/m1/post-match",
+    );
+
+    rerender(
+      <AfterMatchOverview
+        {...baseProps({
+          data: makeAfterData({ reportStatus: "DRAFT" }),
+          postMatchHref: "/o/test-org/matches/m1/post-match",
+        })}
+      />,
+    );
+    expect(screen.getByRole("link", { name: "Continue report" })).toHaveAttribute(
+      "href",
+      "/o/test-org/matches/m1/post-match",
+    );
+  });
+
   it("shows a 'What this match added' row only for a real computed change", () => {
     render(
       <AfterMatchOverview

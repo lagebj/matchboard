@@ -13,8 +13,25 @@
 // Covers the B06-LEAGUE-BEFORE/AFTER invariant (docs/architecture/experience-convergence/
 // GATE_G_STATUS.md "AU-B3a"): a match retains the same canonical identity (`Match.id`, team,
 // opponent) as its lifecycle moves between the BEFORE and AFTER compositions; a cancelled match
-// is never represented as played; and another organisation's match cannot be loaded through this
-// route (IDOR).
+// is never represented as played; and the route's own organisation-scoped `db.match.findUnique`
+// filter does not return another organisation's match (IDOR at the data-access layer).
+//
+// Scope note (AU-B3a review remediation, Finding 3): `auth.updateOrganisationId()` below drives
+// the same `requirePageActorContext()` mock every action/page test in this codebase uses
+// (`src/test/support/auth-mock.ts`) — it supplies an already-resolved actor context directly,
+// the same shape the real `requireActorContext()`/`resolveOrgFilterForUser()` chain would
+// eventually produce, without running that chain's own membership lookup, slug resolution, or
+// session/credential verification. The cross-organisation test below therefore proves: *given* a
+// trusted actor context for organisation A, the route's own `where: { id: matchId, ...orgWhere }`
+// query never returns organisation B's match. It does NOT exercise, and is not evidence for,
+// the real authentication or membership-resolution boundary that produces that actor context in
+// the first place — that boundary has its own separate, real-chain coverage in
+// `src/lib/auth/__tests__/actor-context.test.ts` (which imports and calls the real
+// `actor-context.ts` functions directly, mocking only `requireCoachAccess()` at the outer edge),
+// not this file. (`event-live-actions-tenant-scoping.test.ts`, by contrast, also uses
+// `mockAuthContext()` for actor context — its own real-infrastructure claim is scoped to the
+// `tenantRLS` Prisma extension on raw queries, not to authentication/membership resolution
+// either; it is not cited here as stronger auth coverage than it actually provides.)
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { ReactElement } from "react";
@@ -109,9 +126,13 @@ describe("League Match Details route — canonical identity and lifecycle (Gate 
     expect(before.opponent).toBe("Rival FC");
     expect(before.isCancelled).toBe(false);
 
-    // Simulate the match actually happening and a locked report arriving — never a fabricated
-    // event count, a real canonical report row, exactly like `get-match-detail-after-data.ts`'s
-    // own "final score and event coverage remain separate" contract (§9 of the AU-B3a brief).
+    // A persisted-state transition, not a simulated clock: this updates the same match row's
+    // `startsAt` to a past instant and attaches a real `PostMatchReport`, the same way an actual
+    // kickoff-then-report sequence would leave the row — it does not advance any clock past an
+    // unchanged kickoff, and introduces no clock-simulation framework. The report itself is a
+    // real canonical row, never a fabricated event count — matching
+    // `get-match-detail-after-data.ts`'s own "final score and event coverage remain separate"
+    // contract.
     await testDb.match.update({ where: { id: match.id }, data: { startsAt: PAST_KICKOFF } });
     await testDb.postMatchReport.create({
       data: { matchId: match.id, organisationId: org.id, status: "LOCKED", homeGoals: 3, awayGoals: 1 },
@@ -171,7 +192,7 @@ describe("League Match Details route — canonical identity and lifecycle (Gate 
     expect(props.livePrimaryAction).not.toBeNull();
   });
 
-  it("denies loading another organisation's match through this route (cross-organisation isolation)", async () => {
+  it("the route's organisation-scoped database query rejects another organisation's match id under a mocked actor context (not a real-authentication IDOR proof — see the file header)", async () => {
     const { org: orgA } = await seedLeagueMatch({ startsAt: FUTURE_KICKOFF });
     const { org: orgB, match: matchB } = await seedLeagueMatch({ startsAt: FUTURE_KICKOFF, opponent: "Other Opponent" });
     auth.updateOrganisationId(orgA.id);
