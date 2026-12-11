@@ -15,6 +15,7 @@ import { computeRoundPlanIntegrity, type PlanIntegritySignal } from "@/lib/selec
 import { formatPhaseDisplay } from "@/lib/date/format-phase-display";
 import { deriveMatchLifecycleStatus } from "@/lib/selection/planning-boundary";
 import { hasLeagueMatchPassed } from "@/lib/match-date-utils";
+import { logger } from "@/lib/logger";
 
 /**
  * Project a canonical `PlanIntegritySignal` down to the narrow client-safe
@@ -157,8 +158,18 @@ export async function getFixturesOverview(orgFilter: OrgFilterMode): Promise<Fix
             blockerCount = integrity.summary.blockerCount;
             decisionRequiredCount = integrity.summary.decisionRequiredCount;
             roundSignals = integrity.signals;
-          } catch {
-            // fallback to zero if computation fails
+          } catch (err) {
+            // Fallback to zero if computation fails. This is a known, disclosed limitation
+            // (Gate G AU-E1, GitHub issue filed): a real computation failure is currently
+            // indistinguishable from a genuinely clear round in the resulting presentation —
+            // `fallback: "ZERO_BLOCKERS_AND_DECISIONS"` below documents that explicitly in the
+            // log line so it is distinguishable from a verified-clear round in observability
+            // tooling, without introducing a new planning-integrity state/calculation in the
+            // presentation itself, which is out of AU-E1's scope (see GATE_G_STATUS.md "AU-E1").
+            logger.error(
+              { roundId: round.id, organisationId, err, fallback: "ZERO_BLOCKERS_AND_DECISIONS" },
+              "[fixtures/service] computeRoundPlanIntegrity failed for round; falling back to zero blockers/decisions",
+            );
           }
         }
 

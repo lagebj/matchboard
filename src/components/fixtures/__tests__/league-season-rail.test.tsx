@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, fireEvent } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { LeagueSeasonRail } from "../league-season-rail";
 import type { LeagueRailSlot } from "@/lib/touchline/presentation/league-view-model";
 
@@ -90,6 +91,36 @@ describe("LeagueSeasonRail — full timeline rendering and containment", () => {
     const { getByLabelText } = render(<LeagueSeasonRail slots={slots} onSelect={() => {}} />);
     const active = getByLabelText(/W07 — Current/);
     expect(active.tagName).toBe("BUTTON");
+  });
+
+  it("is keyboard-operable: ArrowRight moves focus to the next interactive slot (skipping EMPTY ones) and Enter activates it (Gate G AU-E1 regression)", async () => {
+    // Two interactive slots (CURRENT at index 1, UPCOMING at index 4) separated by EMPTY slots --
+    // mirrors production's own rail shape (e.g. a genuinely empty calendar week between rounds,
+    // per `DATA_TRUTH_AND_FIXTURES.md`'s Round 10/11 fixture). Real keyboard focus/activation, not
+    // merely a reachability check (the UI Lab e2e suite already proves this against the
+    // unauthenticated fixture mount; this closes the same gap at the real component/unit level).
+    const slots: LeagueRailSlot[] = [
+      slot({ weekKey: "2026-W01" }),
+      slot({ weekKey: "2026-W02", state: "CURRENT", selected: true, roundIds: ["r1"], primaryRoundId: "r1" }),
+      slot({ weekKey: "2026-W03" }),
+      slot({ weekKey: "2026-W04" }),
+      slot({ weekKey: "2026-W05", state: "UPCOMING", roundIds: ["r2"], primaryRoundId: "r2" }),
+    ];
+    const onSelect = vi.fn();
+    const user = userEvent.setup();
+    const { getByLabelText } = render(<LeagueSeasonRail slots={slots} onSelect={onSelect} />);
+
+    const current = getByLabelText(/W02 — Current/);
+    const upcoming = getByLabelText(/W05 — Upcoming/);
+
+    current.focus();
+    expect(current).toHaveFocus();
+
+    await user.keyboard("{ArrowRight}");
+    expect(upcoming).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    expect(onSelect).toHaveBeenCalledWith("r2");
   });
 });
 
