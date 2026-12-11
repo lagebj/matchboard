@@ -16,7 +16,8 @@ merges.
 | `AU-D1a` | G1 | `MERGED` | [#888](https://github.com/lagebj/matchboard/pull/888) @ `d0dbe32a751b5b01c6eebb396f07992581462809` | Player Detail exact-tactical position-evidence conformance (`GATE-D-W1-D01-AGREEING`/`-DIVERGING`). A remediation round found and fixed a real production defect: cancelled/not-yet-kicked-off matches could contribute position evidence to the effective profile and to automatic primary-position promotion. Also fixed a Visual Authority Gate governance defect via separate PR #889 (merged). See "AU-D1a" below. |
 | `AU-A8` | G1 | `MERGED` | [#891](https://github.com/lagebj/matchboard/pull/891) @ `0305bbdd5cd5e814bcbce286732d6a21b8737443` | Assistant Coach presentation/activation parity (A05, A08). F881-01's `ALREADY_CONFORMANT` correction re-confirmed for activation/loader/presentation/injection-seam and the sequential Promote/Dismiss path; found and fixed a small audit-logging gap (dismiss was unaudited). Does **not** claim concurrent-mutation integrity — disclosed, not-fixed race (issue #890). See "AU-A8" below. |
 | `AU-D6a` | G1 | `MERGED` | [#892](https://github.com/lagebj/matchboard/pull/892) @ `7da5702754664299f7b24d7c897a08aedd0e0e7a` | Assistant Coach development-hypothesis and cross-source synthesis panel (D03-*, D06-*). `ALREADY_CONFORMANT` for the real panel/loader; verified the full evidence-context pipeline end to end, not just the already-verified component. See "AU-D6a" below. |
-| `AU-E1` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#893](https://github.com/lagebj/matchboard/pull/893) | League temporal orientation (`GATE-E-W1-E01-MID-SEASON`, `GATE-E-W1-E01-SEASON-CLOSED`). `ALREADY_CONFORMANT` for the real production League route/view-model/components; verified end to end against the approved contract, with focused regression-coverage additions rather than a presentation rewrite. Overall verdict `PARTIAL` — see "AU-E1" below for the split domain/presentation/browser-verification breakdown and issue [#894](https://github.com/lagebj/matchboard/issues/894). |
+| `AU-E1` | G1 | `MERGED` | [#893](https://github.com/lagebj/matchboard/pull/893) @ `525dd962c723afcae7afccd023095d2aa82f646c` | League temporal orientation (`GATE-E-W1-E01-MID-SEASON`, `GATE-E-W1-E01-SEASON-CLOSED`). `ALREADY_CONFORMANT` for the real production League route/view-model/components; verified end to end against the approved contract, with focused regression-coverage additions rather than a presentation rewrite. Overall verdict `PARTIAL` — see "AU-E1" below for the split domain/presentation/browser-verification breakdown and issue [#894](https://github.com/lagebj/matchboard/issues/894). |
+| `AU-B3a` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#895](https://github.com/lagebj/matchboard/pull/895) | League Match Details conformance (`B06-LEAGUE-BEFORE`, `B06-LEAGUE-AFTER`). `ALREADY_CONFORMANT` for the real production Match Details route/view-model/components — the design authority itself classifies both League candidates as `CONFIRMS_SHIPPED_BASELINE`, not a design proposal. Verified the production route's canonical data and lifecycle behavior, with component-level interaction coverage (tab navigation, workspace-link destinations) added where none existed before. Authenticated browser verification and some responsive/accessibility dimensions remain incomplete. No real AU-B3a defect was found. Overall verdict `PARTIAL` (review remediation round) — see "AU-B3a" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -2494,7 +2495,7 @@ unstarted; this record does not pick the next one.
 
 ## `AU-E1` — League temporal orientation
 
-**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#893](https://github.com/lagebj/matchboard/pull/893), not yet merged.
+**Status (2026-12-11 reconciliation):** `MERGED` as [#893](https://github.com/lagebj/matchboard/pull/893) @ `525dd962c723afcae7afccd023095d2aa82f646c`. This reconciliation only updates the status to reflect the merge that has since happened — the `PARTIAL` verdict, the item 15 planning-integrity correctness limitation, issue [#894](https://github.com/lagebj/matchboard/issues/894), and the unverified authenticated-browser claim (item 13) are unchanged and are not upgraded by the merge itself.
 
 **Remediation round:** independent review of this PR's original HEAD found the record's domain
 conformance claim was too strong given the planning-integrity failure-fallback limitation (see
@@ -2735,3 +2736,325 @@ computation-failure limitation (item 15) is the one item that moves overall doma
 `PASS` to `PARTIAL`: it is a real correctness gap (not just an observability gap), now logged and
 regression-tested, with its actual fix tracked separately in issue
 [#894](https://github.com/lagebj/matchboard/issues/894) rather than implemented in this PR.
+
+## `AU-B3a` — League Match Details conformance
+
+**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#895](https://github.com/lagebj/matchboard/pull/895), not yet merged.
+
+**Remediation round:** independent review of this PR's original HEAD (`34dfd4d9b87d893297e767c33446e738d93bc3c1`) found three findings: (1) navigation/return-context continuity was asserted on the strength of `?tab=` rendering assertions alone, with no real control activated and no rendered link's actual `href` inspected; (2) the overall verdict reported `PASS` despite authenticated-browser and some responsive/accessibility dimensions being explicitly `UNVERIFIED` in the same section; (3) the cross-organisation database test was described in terms that implied broader authentication/authorization coverage than a mocked actor context actually provides. Items 5, 11, 13, 14, 15, 16, and 18 below are the corrected text — the conformance table in item 18 replaces the original single `PASS` line. No production code changed in this round; all changes are new test coverage plus documentation accuracy corrections.
+
+**1. Gate F classification:** `ALREADY_CONFORMANT` (`PRODUCTION_ADOPTION_MATRIX.md`,
+`PRODUCTION_CONTRACTS.md` §`AU-B3a`): "Real production route already exists." This unit is
+verification-first, not a presentation rewrite, per the G1 kickoff brief — identical framing to
+`AU-A1`/`AU-D2`/`AU-D6a`/`AU-E1`.
+
+**2. Design authority status:** `OWNER_APPROVED` (`DESIGN_AUTHORITY_REGISTER.md` gate-b-w3 table) —
+a live, tool-verified approval (`visual-authority:status` direct run, `PR_COMMENT`-sourced), not the
+asterisked `OWNER_APPROVED*` reconstructed tier several other Gate G units carry. `VISUAL_VS_CURRENT.md`
+classifies both `B06-LEAGUE-BEFORE` and `B06-LEAGUE-AFTER` as `CONFIRMS_SHIPPED_BASELINE` — explicitly
+not `DESIGN_PROPOSAL` (that classification applies only to the Event candidates in the same wave) —
+with its own stated intent: "this wave's job for League is to hold it still as the comparison
+baseline." `BLOCKERS.md` found no comparable production bug on the League side during that wave's
+audit (contrast Event, which surfaced three real bugs). This PR does not modify
+`candidate_manifest.json` or `capture-attestation.json`.
+
+**3. Scope boundary — League only:** `AU-B3a` covers only the League Match Details route. The B06
+register also contains `B06-EVENT-BEFORE`/`B06-EVENT-AFTER`, which are reference material for
+cross-origin coherence, not an implementation target here — Event Match Details is a separate,
+`NOT_STARTED` unit (`AU-B3b`, `PRODUCTION_CONTRACTS.md`: `NEW_CAPABILITY` + `POLICY_DECISION_REQUIRED`,
+ADR-0168, ships with `AU-E2a`). This PR introduces no Event Match Details route, modifies no Event
+Match Report behavior, and does not touch shared Live Reporting for visual symmetry.
+
+**4. Production route and component ownership:** confirmed against the real source, matching the
+intended chain exactly, with no second lifecycle classifier anywhere:
+
+```text
+/o/[orgSlug]/matches/[matchId]/page.tsx  (auth: requirePageActorContext + setTenantOrganisationId;
+  every read scoped by ...orgWhere / ctx.organisationId)
+  -> deriveMatchLifecycleStatus() (src/lib/selection/planning-boundary.ts)
+  -> deriveMatchDetailSurfaceState() (src/lib/matches/match-detail-view-model.ts)
+  -> MatchDetailShell (match-detail-shell.tsx)
+       - reads/resolves ?tab= via match-detail-tabs.ts
+       - primary action via resolveLiveReportingPrimaryAction()
+         (src/lib/live-match/live-reporting-primary-action.ts) — the one canonical
+         "what should the coach do next" resolver, ADR-0152 §2
+  -> BeforeMatchOverview | AfterMatchOverview
+```
+
+Live Reporting (`/matches/[matchId]/live`, `/live/follow`) and Post-Match Report
+(`/matches/[matchId]/post-match`) are confirmed structurally separate route directories from Match
+Details' own `page.tsx` — Live Reporting is never embedded in Match Details, and Post-Match Report is
+never folded into the AFTER Overview.
+
+**5. Canonical match identity:** `prisma/schema.prisma`'s `Match` model carries every required
+identity field — `id`, `organisationId`, `teamId`, `opponent`/`opponentTeamId`, `startsAt`,
+`homeAway`, `matchType`, `gameFormat`, and `matchRoundId` → `leagueSeasonId` — all read directly by
+`page.tsx`'s own `db.match.findUnique` query, nothing fabricated or inferred. A new regression test
+(`src/app/(app)/o/[orgSlug]/matches/[matchId]/__tests__/match-detail-page-identity.test.ts`) proves,
+against a real disposable Postgres database:
+  - the same `matchId`/`teamId`/`opponent` are returned as the lifecycle moves from `planning_open`
+    (BEFORE) to `done` (AFTER) on the same match row;
+  - a cancelled match whose kickoff time has already passed stays on the BEFORE composition with
+    `lifecycleStatus: "cancelled"` — never represented as played;
+  - a live match stays on the BEFORE composition with a non-null `livePrimaryAction` derived from the
+    canonical resolver;
+  - the route's own organisation-scoped `db.match.findUnique({ where: { id, ...orgWhere } })`
+    filter does not return another organisation's match under a mocked actor context — the route
+    throws the established `notFound()` path, not a 500 or a silent cross-tenant leak;
+  - a nonexistent match id produces the same `notFound()` behavior.
+
+**Scope correction (remediation round, Finding 3):** the cross-organisation case verifies the
+*data-access* boundary — given an already-resolved actor context for organisation A (supplied
+directly by `mockAuthContext()`, the same mock every action/page test in this codebase uses), the
+route's own query never returns organisation B's match. It does **not** exercise the real
+`requireActorContext()`/`resolveOrgFilterForUser()` authentication or membership-resolution chain
+that produces that actor context in production — that chain has its own separate, real-chain
+coverage in `src/lib/auth/__tests__/actor-context.test.ts` (which imports and calls the real
+`actor-context.ts` functions directly). The original record described this as "cross-organisation
+isolation"/an "IDOR" test without that distinction; this is corrected here, and in the test's own
+file header and test title
+(`match-detail-page-identity.test.ts`), not weakened or removed — all five original tests are
+retained unchanged in behavior.
+
+This is the single most load-bearing new evidence in this PR: before it, **no test exercised
+`page.tsx` itself** — only the pure domain/view-model layer
+(`match-detail-view-model.test.ts`, `match-detail-tabs.test.ts`, `planning-boundary.test.ts`) and leaf
+components with manually fabricated props. A render test supplying fabricated props proves only that
+a component accepts those props, not that the real server route supplies correct data — this PR adds
+the missing route-level boundary proof, scoped as corrected above.
+
+**6. Lifecycle resolution:** `deriveMatchDetailSurfaceState()`
+(`src/lib/matches/match-detail-view-model.ts`) maps `played | report_incomplete | done → AFTER` and
+`planning_open | planning_closed | live | cancelled → BEFORE` — exactly the required mapping, with an
+explicit doc comment stating `live` and `cancelled` deliberately stay on BEFORE. No second lifecycle
+classifier exists in any presentation component. `deriveMatchLifecycleStatus()`
+(`src/lib/selection/planning-boundary.ts`) gates report-status authority on a real `startsAt <= now`
+kickoff check (`hasMatchKickedOff`), not the coarser `hasLeagueMatchPassed()` display-day boundary —
+its own doc comment documents the real 2026-09-17 production incident this distinction fixed
+(a pre-kickoff absence note could seed a DRAFT report and make an unplayed match read as "Full time").
+
+**7. B06-LEAGUE-BEFORE scenario verdict: PASS (component-level and route-level), UNVERIFIED
+(authenticated browser).** `BeforeMatchOverview`'s composition (`MatchIdentityCard` +
+`MatchPreparationWidget` → `MatchOpponentMemory` → `MetricStrip` → `MatchTacticsPanel` (real planned
+lineup, `planningEditable={!isCancelled}`) → `PlannedPlayingTimePanel` → coaching-intent/match-format
+grid) matches `CURRENT_STATE_AUDIT.md`'s component table exactly. The primary action ("Start live
+reporting") only renders when `surfaceState === "BEFORE" && canLiveReport`
+(`match-detail-shell.tsx`), confirmed by a new regression test
+(`match-detail-shell.test.tsx` → "shows the primary live-reporting action only on BEFORE with
+canLiveReport..." / "hides the primary action when canLiveReport is false even on BEFORE"), with its
+label derived from `describeLiveReportingEntryPointLabel()` over the canonical resolver's output —
+never inferred independently from `isLive`. `canStartLiveReporting()`
+(`src/lib/matches/can-live-report.ts`) gates the underlying capability; its own doc comment documents
+a real 2026-09-09 incident (a coach manually typing `/live` because the prior gate was too narrow).
+Preparation state derives from real selection/lineup booleans
+(`squadSelectedCount`/`hasLineup`/`hasPlannedRotation`), never an independent readiness score; rotation
+is optional and does not block the match from being considered prepared. Planning-closed/cancelled
+editability already follows `planning-boundary.ts`'s rules, confirmed by direct read — no UI-only
+protection substitutes for server-side enforcement (`cancelMatchAction`/`reopenMatchAction` are real
+server actions, independent of what the shell shows).
+
+**8. B06-LEAGUE-AFTER scenario verdict: PASS (component-level and route-level), UNVERIFIED
+(authenticated browser).** `AfterMatchOverview`'s composition (result header → `MatchTimelineList`
+(capped, with a "show all" link to the Events tab) → key-figures `MetricStrip` (goals/players-used/
+assists/substitutions/position-changes/observations only — never possession/xG/shots/cards/rating/
+Player of the Match) → player involvement → read-only `MatchTacticsPanel` ("Final lineup (as
+planned)") → `PlanVsRealityPanel` → `MatchFlowPanel` → coaching-intent review + Advisor panel →
+reflection/notes/report-status) has **no mutation controls anywhere**, confirmed by direct read — a
+read-only completed Overview never enables report mutation. `matchPresentationPhase()`
+(`src/lib/matches/match-presentation.ts`) derives phase from lifecycle alone, never from score
+presence; `outcomeLabel`/`resultOutcomeForOwnTeam` stay gated to `phase === "final"`, so a draft
+report's visible score is never paired with a confirmed Win/Draw/Loss claim (issue #853, already
+fixed, re-confirmed unbroken here, and independently covered by `match-identity-card.test.tsx`'s own
+"report_incomplete (draft) match: never shows FT" regression). The new route-level identity test
+(item 5) asserts the recorded score is the canonical `PostMatchReport` fact, not reconstructed from
+event rows, by attaching a `LOCKED` report with zero `Goal`/`LiveMatchEvent` rows and confirming
+`afterData.homeGoals`/`awayGoals` still return the report's own values.
+
+**9. Timeline and event-coverage behavior:** `get-match-detail-after-data.ts`'s `buildMatchTimeline()`
+prefers canonical `LiveMatchEvent` rows over report `Goal` fallback, never both — confirmed by direct
+read ("never show the same goal twice"). Reversed events are excluded via a dedicated
+`EVENT_REVERSED`/`correctsEventId` filter. `minuteLabel` computation has one disclosed, pre-existing,
+non-fabricated simplification (no period-duration offset added after period 1) — carried forward here
+as a known, non-blocking limitation, not newly introduced or newly fixed by this PR.
+`firstTimeCanonicalPositions` is derived strictly from real `ActualPositionInterval` history, never
+invented. None of this required a code change for AU-B3a — it was already correct.
+
+**10. Incomplete versus completed reporting:** Post-Match Report
+(`/matches/[matchId]/post-match`) is confirmed structurally separate from Match Details' own route.
+`AfterMatchOverview`'s report-status tri-panel links via `postMatchHref`, with label text distinguishing
+"Continue report" from "View full report" depending on whether the report is `LOCKED` — confirmed by
+direct read. No mutation path exists through the read-only completed Overview (item 8). Broader
+Post-Match Report workspace behavior remains owned by B05/B08, unchanged by this PR.
+
+**11. Navigation and context continuity (remediation round, Finding 1 — rewritten):** the original
+record collapsed three distinct guarantees into one navigation `PASS`. They are corrected and
+separated here:
+
+**A. Tab selection (inside Match Details, same match).** `match-detail-tabs.ts`'s
+`resolveMatchDetailTab()` falls back to the active surface's default when a requested tab is
+invalid or valid only in the other surface — now verified two ways, not one. The original record
+only asserted *rendered content* for a given `?tab=` value (proving the resolver's pure output,
+already covered by `match-detail-tabs.test.ts`). This round adds real interaction coverage in
+`match-detail-shell.test.tsx` using the shell's actual `TabRail` `<button>` controls (the `pill`
+variant renders plain buttons, not an ARIA tab/tabpanel pattern) via
+`@testing-library/user-event`: clicking a real BEFORE tab control (`"Rotations"`) and a real AFTER
+tab control (`"Events"`) each trigger exactly one `router.replace()` call with the expected
+`?tab=` destination, `{ scroll: false }`, and unrelated existing query parameters preserved;
+focusing a tab control and pressing Enter produces the identical navigation call (keyboard
+parity); and the two existing fallback-rendering tests now additionally assert
+`expect(mockReplace).not.toHaveBeenCalled()` — an invalid or cross-surface `tab=` value is
+rendered as the default but is **not** canonicalized out of the URL by any automatic
+`router.replace()`, a behavior now recorded accurately rather than left unstated. `PASS`.
+
+**B. Workspace navigation (Match Details → Live Reporting / Post-Match Report, same match).**
+Verified by inspecting the real rendered link `href`, not just the link's visible label: the
+primary "Start live reporting" action (rendered directly by `match-detail-shell.tsx`, not inside
+`BeforeMatchOverview`) targets `/o/<orgSlug>/matches/<matchId>/live` for the exact organisation
+and match under test. The Post-Match Report link lives inside `AfterMatchOverview`, which
+`match-detail-shell.test.tsx` mocks for its own isolation — its real, unmocked `href` is verified
+in a new `after-match-overview.test.tsx` test instead ("links 'View full report'/'Continue
+report' to the exact postMatchHref it is given"), confirming both report-status labels point to
+the same `postMatchHref` the route constructs. `PASS` for both destinations, each carrying the
+correct organisation and match.
+
+**C. Return-context restoration (Match Details → League, and back).** This is the one dimension
+that does **not** reach `PASS`. Two distinct mechanisms exist and must not be conflated:
+  - *Browser Back*: native history-based restoration of whatever League URL (including any
+    `?season=&round=` the coach had selected) the browser actually navigated from. This is
+    plausible given the League page's own `router.push()`-based URL selection (see AU-E1 item 9),
+    but it has not been verified in a real browser in this PR — it is `UNVERIFIED`, not assumed
+    from source reading.
+  - *Breadcrumb*: `match-detail-shell.tsx`'s own `<MatchDetailHeader breadcrumbHref={orgUrl("/fixtures")}>`.
+    A new test (`match-detail-shell.test.tsx` → "renders the breadcrumb as a plain link to the
+    League root") confirms its actual destination: a plain link to `/o/<orgSlug>/fixtures`,
+    carrying no `season`/`round` parameter at all. The League page then applies its own
+    `resolveDefaultFocus()` logic (AU-E1 item 8) rather than reopening the coach's prior
+    selection. This is real, existing, unchanged production behavior, now accurately recorded —
+    not a defect, and not something this PR modifies. Introducing a
+    `?season=&round=`-carrying breadcrumb, or a new navigation-state store, to make this dimension
+    read as restored would be new navigation behavior invented to satisfy an assumption about the
+    B06/XR-S01/XR-V02 contract, not a demonstrated contract violation — out of this unit's scope
+    (§13 of the remediation brief), so not done here. If breadcrumb-level restoration turns out to
+    be a real, approved requirement, that is a separate navigation decision for a future unit, not
+    a silent reinterpretation made here.
+
+ARR-0035's original fixed scope (2026-08-29) named the former monolithic `match-detail.tsx` (since
+replaced by the current shell architecture); its still-open residue list names
+`match-tactics-panel.tsx`, not any file under `match-detail/`. Every `href` inside
+`match-detail-shell.tsx` and its tab content resolves through `useOrgUrl()`/`orgUrl()` — confirmed
+by a direct grep for bare `href="/..."` across `src/components/matches/match-detail/*.tsx`, which
+returned no matches. For this specific surface, ARR-0035 appears already resolved — this PR does
+not reopen or expand that ARR, and does not claim to resolve it repository-wide. The shell
+intentionally uses `router.replace()` for tab selection (confirmed, unchanged by this PR) — not
+altered, per the brief's explicit instruction not to change this without first understanding the
+distinction from ordinary `router.push()` navigation.
+
+**12. Information ownership:** `THREE_PART_EXPERIENCE_CONTRACT.md` confirms only the Fact tier
+(identity, lineup, attendance, goals/assists) is exercised by the B06 League scenarios — no
+Deterministic evidence, Coach observation, or Assistant Coach hypothesis presentation is in scope.
+This PR does not touch Assistant Coach presentation, AI insight generation, or player evidence
+calculations anywhere in the Match Details surface.
+
+**13. Responsive and accessibility findings (remediation round, Finding 2 — scope corrected):**
+describing the exact tested subset rather than a blanket claim. `MatchIdentityCard`'s module doc
+comment documents two prior real narrow-width regressions (score wrapping, then team-name
+truncation colliding with same-club team-name pairs), both already fixed and covered by
+`match-identity-card.test.tsx`'s own regression suite (same-club-suffix pairs, long-name
+line-clamp instead of truncation) — that specific component, at that specific dimension, is
+`PASS`. New coverage added this round (`match-detail-shell.test.tsx`) confirms real keyboard
+focus/activation on the shell's own tab controls (item 11.A) — real keyboard operability for tab
+selection specifically is `PASS`. None of this establishes the full required matrix for the
+*complete* Match Details composition: desktop, mobile, narrow-viewport, dark/light theme,
+complete focus-order across the whole page (not just one control), and disabled-control
+communication are not independently re-verified by this PR. A full desktop/mobile/narrow/dark/
+light re-capture was not re-run (no visual change is made) — the existing accepted B06 captures
+remain the reference for presentation fidelity, but they are not accessibility verification
+(screenshots prove appearance, not focus order, ARIA semantics, or keyboard reachability).
+**Overall: `PARTIAL`** — the tested subset above is `PASS`; the remaining dimensions are not
+independently verified by this PR and are not claimed.
+
+**14. Actual authenticated browser-verification status: NOT PERFORMED, and not available as a
+local substitute.** No e2e spec exists for League Match Details or the B06 UI Lab candidates
+specifically — `e2e/` has no `match-detail`, `matches/[matchId]`, or `ui-lab-gate-b` spec, unlike
+Gates C/D/E, which each got a dedicated e2e file during their own Gate G verification. This is not
+merely "not yet run locally": `docs/adr/0069-browser-acceptance-testing-layer2.md` establishes,
+by deliberate design, that Layer 2 (Playwright authenticated-session testing) targets the hosted
+Test slot (`test.matchboard.football`) directly rather than a locally-started server — the real
+Auth.js Credentials-callback session `e2e/auth.setup.ts` drives sets `__Secure-`/`__Host-`-prefixed
+cookies that require HTTPS, which a local `next dev` server does not serve. An authenticated
+production-route check for this specific PR would require a deployed Vercel Test-slot preview for
+its branch (via the `acceptance` PR label or `/visual-review deploy`, per
+`docs/development/coding-agent-working-session.md`), which does not exist until that is
+deliberately requested; it was not requested in this remediation round, consistent with the
+brief's own instruction not to create a new authentication bypass or modify production matches to
+force this verification. This PR therefore distinguishes, per the task's own requirement: (1)
+domain/view-model tests — PASS; (2) new route-level integration tests against a real database
+(item 5, scope as corrected there) — PASS; (3) component-level interaction tests (items 7/8/11,
+new shell coverage) — PASS; (4) actual authenticated production-route browser verification —
+**UNVERIFIED, not claimed**. The unauthenticated UI Lab mount used by Gates C/D/E's own e2e specs
+is explicitly not counted as authenticated verification, consistent with AU-E1's own item 13.
+
+**15. Defects found and fixed / disclosed:** no real `AU-B3a`-owned production defect was found.
+Everything checked (lifecycle mapping, surface-state mapping, tab fallback, real tab-control
+activation, workspace-link destinations, primary-action gating, identity stability, result-truth
+separation, reversed-event handling, navigation hrefs, mutation isolation) matched the approved
+B06 League contract on direct inspection, real-database verification, and real-control
+interaction. The gaps closed by this PR are **test-coverage and verification-fidelity** gaps, not
+behavioral defects: `page.tsx` had zero integration-level test coverage (item 5), and
+`match-detail-shell.tsx` had zero direct component-test coverage, including zero real-interaction
+or rendered-link-destination coverage (items 7/8/11) before this PR's original and remediation
+rounds. Pre-existing, disclosed-not-fixed limitations carried forward unchanged: the
+`minuteLabel` period-offset simplification (item 9) and ARR-0035's repository-wide remediation
+(item 11, though this specific surface appears clean). Issue #894 (League planning-integrity
+failure) and ARR-0035's broader scope are explicitly **not** absorbed into this unit — they are
+owned elsewhere. The remediation round itself found no new defect either — its three findings
+(see "Remediation round" above) were about verification fidelity and conformance-reporting
+accuracy, not incorrect production behavior.
+
+**16. Tests and validation results:** see the PR description for exact command output. Files:
+`src/app/(app)/o/[orgSlug]/matches/[matchId]/__tests__/match-detail-page-identity.test.ts` (5
+tests — real-database route-level identity/lifecycle/not-found/organisation-scoped-retrieval
+coverage, wording corrected per item 5) and
+`src/components/matches/match-detail/__tests__/match-detail-shell.test.tsx` (now 11 tests — the
+original 7 covering tab fallback, primary-action gating, and the cancelled banner, plus 4 new
+ones from this remediation round: real click-driven BEFORE/AFTER tab activation, real
+keyboard-driven tab activation, the Live Reporting link's exact `href`, and the breadcrumb's exact
+`href`). `src/components/matches/match-detail/__tests__/after-match-overview.test.tsx` gained one
+new test verifying the real, unmocked Post-Match Report link `href`. No existing test was
+weakened or deleted.
+
+**17. Visual Authority decision:** no shared visual component, UI Lab candidate, or
+`candidate_manifest.json`/`capture-attestation.json` is touched by this PR — only new tests and this
+documentation change. Per ADR-0159, this is expected to classify as the gate's own
+`NOT_APPLICABLE`/non-triggering outcome, but that classification is read from the actual Visual
+Authority workflow run on the PR's HEAD commit, not assumed — see the PR description for the real
+recorded result. This record does not self-approve and does not post `/visual-approve`/`/visual-reject`.
+
+**18. Final adoption-unit verdict (remediation round, Finding 2 — corrected):**
+
+| Dimension | Verdict |
+|---|---|
+| Lifecycle → surface-state mapping (`deriveMatchDetailSurfaceState()`) | `PASS` |
+| Canonical match identity stability (BEFORE → AFTER, same match) | `PASS` |
+| Organisation-scoped database retrieval (mocked actor context — item 5) | `PASS` |
+| Real authentication/membership-resolution boundary | not exercised by this PR; separately covered by `actor-context.test.ts` |
+| B06-LEAGUE-BEFORE composition and primary-action gating | `PASS` for verified behavior |
+| B06-LEAGUE-AFTER composition, result truth, event-coverage separation | `PASS` for verified behavior |
+| Tab selection and fallback (real interaction, item 11.A) | `PASS` |
+| Workspace link destinations — Live Reporting, Post-Match Report (item 11.B) | `PASS` |
+| Browser Back / context restoration (item 11.C) | `UNVERIFIED` — not browser-tested |
+| Breadcrumb preservation of selected League season/round (item 11.C) | not supported by the existing breadcrumb; documented, not a defect |
+| B06 approved visual reference | `OWNER_APPROVED` |
+| Production responsive/accessibility verification (item 13) | `PARTIAL` — tested subset is `PASS`; full matrix not independently verified |
+| Authenticated production-route browser verification (item 14) | `UNVERIFIED` — no deployed Test-slot preview existed for this PR's branch |
+| **Overall domain and component conformance** | **`PASS`** for adequately verified guarantees |
+| **Overall AU-B3a verdict** | **`PARTIAL`** |
+
+The `PARTIAL` overall verdict does not mean the League Match Details implementation is
+defective — no `AU-B3a`-owned defect was found in either the original implementation or this
+remediation round (item 15). It means the verification record is incomplete: browser-level
+context-restoration, the full responsive/accessibility matrix, and authenticated production-route
+behavior remain unverified or partially verified, while lifecycle, identity, data-retrieval, tab
+interaction, and workspace-link-destination guarantees are verified and `PASS`. Verified results
+are not lowered merely because browser verification is outstanding, and unverified presentation
+behavior is not upgraded merely because the database-backed tests succeeded.
