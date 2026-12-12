@@ -1202,7 +1202,14 @@ export function TeamDetail({ data }: { data: TeamDetailData }) {
 
       {data.selectedPeriodId && data.periodOptions.length > 0 && (
         <div className="flex items-center justify-between gap-2">
-          <TeamPeriodSelector leagueSeasons={data.periodOptions} selectedPeriodId={data.selectedPeriodId} basePath={`/teams/${data.teamId}`} />
+          {/* PR #901 remediation: supply the explicit organisation-scoped path. The legacy
+              `/teams/<teamId>` route still exists (and still forwards its query string, fixed
+              above) for old deep links, but it re-resolves the organisation via
+              `resolveOrgSlugForLayout()`, which redirects to `/organisations` for a coach with
+              more than one eligible membership -- losing the Team Detail context this component
+              already has via `useOrgUrl()`. Ordinary season selection must never depend on that
+              re-resolution succeeding. */}
+          <TeamPeriodSelector leagueSeasons={data.periodOptions} selectedPeriodId={data.selectedPeriodId} basePath={orgUrl(`/teams/${data.teamId}`)} />
         </div>
       )}
 
