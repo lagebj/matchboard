@@ -17,7 +17,8 @@ merges.
 | `AU-A8` | G1 | `MERGED` | [#891](https://github.com/lagebj/matchboard/pull/891) @ `0305bbdd5cd5e814bcbce286732d6a21b8737443` | Assistant Coach presentation/activation parity (A05, A08). F881-01's `ALREADY_CONFORMANT` correction re-confirmed for activation/loader/presentation/injection-seam and the sequential Promote/Dismiss path; found and fixed a small audit-logging gap (dismiss was unaudited). Does **not** claim concurrent-mutation integrity — disclosed, not-fixed race (issue #890). See "AU-A8" below. |
 | `AU-D6a` | G1 | `MERGED` | [#892](https://github.com/lagebj/matchboard/pull/892) @ `7da5702754664299f7b24d7c897a08aedd0e0e7a` | Assistant Coach development-hypothesis and cross-source synthesis panel (D03-*, D06-*). `ALREADY_CONFORMANT` for the real panel/loader; verified the full evidence-context pipeline end to end, not just the already-verified component. See "AU-D6a" below. |
 | `AU-E1` | G1 | `MERGED` | [#893](https://github.com/lagebj/matchboard/pull/893) @ `525dd962c723afcae7afccd023095d2aa82f646c` | League temporal orientation (`GATE-E-W1-E01-MID-SEASON`, `GATE-E-W1-E01-SEASON-CLOSED`). `ALREADY_CONFORMANT` for the real production League route/view-model/components; verified end to end against the approved contract, with focused regression-coverage additions rather than a presentation rewrite. Overall verdict `PARTIAL` — see "AU-E1" below for the split domain/presentation/browser-verification breakdown and issue [#894](https://github.com/lagebj/matchboard/issues/894). |
-| `AU-B3a` | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#895](https://github.com/lagebj/matchboard/pull/895) | League Match Details conformance (`B06-LEAGUE-BEFORE`, `B06-LEAGUE-AFTER`). `ALREADY_CONFORMANT` for the real production Match Details route/view-model/components — the design authority itself classifies both League candidates as `CONFIRMS_SHIPPED_BASELINE`, not a design proposal. Verified the production route's canonical data and lifecycle behavior, with component-level interaction coverage (tab navigation, workspace-link destinations) added where none existed before. Authenticated browser verification and some responsive/accessibility dimensions remain incomplete. No real AU-B3a defect was found. Overall verdict `PARTIAL` (review remediation round) — see "AU-B3a" below. |
+| `AU-B3a` | G1 | `MERGED` | [#895](https://github.com/lagebj/matchboard/pull/895) @ `720efdea3f2274eb657e8f44912124da2338d6c4` | League Match Details conformance (`B06-LEAGUE-BEFORE`, `B06-LEAGUE-AFTER`). `ALREADY_CONFORMANT` for the real production Match Details route/view-model/components — the design authority itself classifies both League candidates as `CONFIRMS_SHIPPED_BASELINE`, not a design proposal. Verified the production route's canonical data and lifecycle behavior, with component-level interaction coverage (tab navigation, workspace-link destinations) added where none existed before. Authenticated browser verification and some responsive/accessibility dimensions remain incomplete. No real AU-B3a defect was found. Overall verdict `PARTIAL` (review remediation round) — see "AU-B3a" below. |
+| `AU-E3` (base only) | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#898](https://github.com/lagebj/matchboard/pull/898) | Season Review evidence stories, base surface only (`GATE-E-W3-E03-SPARSE`, `GATE-E-W3-E03-RICH`). `ALREADY_CONFORMANT` for the real production Season Review route/selector/components. The season-over-season comparator half of E03 remains a separate, technically undesigned `NEW_CAPABILITY` and is **not** implemented here. Three real, disclosed-not-fixed source-data gaps found and filed as issues #896/#897/#899. Overall AU-E3 base verdict `PARTIAL` — see "AU-E3" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -2739,7 +2740,7 @@ regression-tested, with its actual fix tracked separately in issue
 
 ## `AU-B3a` — League Match Details conformance
 
-**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#895](https://github.com/lagebj/matchboard/pull/895), not yet merged.
+**Status (2026-12-11 reconciliation, from AU-E3):** `MERGED` as [#895](https://github.com/lagebj/matchboard/pull/895) @ `720efdea3f2274eb657e8f44912124da2338d6c4`, merged December 11, 2026. The row and the line below previously read `IMPLEMENTED_AWAITING_REVIEW` because they were written in that same PR, before merge — this reconciliation only updates the status to reflect the merge that has since happened (mirroring the same correction already applied to `AU-A2`/`AU-D2`/`AU-D5` above); it adds no new verification claim beyond what the PR's own record (below) already stated.
 
 **Remediation round:** independent review of this PR's original HEAD (`34dfd4d9b87d893297e767c33446e738d93bc3c1`) found three findings: (1) navigation/return-context continuity was asserted on the strength of `?tab=` rendering assertions alone, with no real control activated and no rendered link's actual `href` inspected; (2) the overall verdict reported `PASS` despite authenticated-browser and some responsive/accessibility dimensions being explicitly `UNVERIFIED` in the same section; (3) the cross-organisation database test was described in terms that implied broader authentication/authorization coverage than a mocked actor context actually provides. Items 5, 11, 13, 14, 15, 16, and 18 below are the corrected text — the conformance table in item 18 replaces the original single `PASS` line. No production code changed in this round; all changes are new test coverage plus documentation accuracy corrections.
 
@@ -3058,3 +3059,301 @@ behavior remain unverified or partially verified, while lifecycle, identity, dat
 interaction, and workspace-link-destination guarantees are verified and `PASS`. Verified results
 are not lowered merely because browser verification is outstanding, and unverified presentation
 behavior is not upgraded merely because the database-backed tests succeeded.
+
+## `AU-E3` — Season Review evidence stories (base surface only)
+
+**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#898](https://github.com/lagebj/matchboard/pull/898), not yet merged.
+
+**1. Gate F classification and scope split:** `ALREADY_CONFORMANT` (base) + `NEW_CAPABILITY`
+(comparator) (`PRODUCTION_ADOPTION_MATRIX.md`/`PRODUCTION_CONTRACTS.md` §`AU-E3`). This unit covers
+**only the base surface**: deterministic story selection, Overview/Teams/Development presentation,
+historical league-season selection, and local-tab navigation — all real, unmodified production
+code. The season-over-season comparator the Gate E W3 `GATE-E-W3-E03-RICH` UI Lab candidate
+demonstrates (`SeasonReviewComparatorPanel`, `compareOpportunityShares()`) has **no production
+input at all** (`buildSeasonReviewViewModel()` takes no prior-season argument) and remains a
+separate, explicitly undesigned `NEW_CAPABILITY` per `PRODUCTION_CONTRACTS.md`'s own four-point
+design gap (which prior season, what is comparable, missing-data handling, the actual
+input/output contract extension) — **not resolved or implemented by this PR**. Likewise,
+`BLK-E03-01`'s `DistributionBar`/`SIMPLE_SPLIT`-visualization improvement is demonstrated only
+directionally in the UI Lab; production's `SeasonReviewOverview` still renders the two-part split
+as plain numbers, unchanged here. Neither of these UI Lab-only improvements is adopted into
+production by this PR.
+
+**2. Design authority status:** `OWNER_APPROVED*` (reconstructed) for both `GATE-E-W3-E03-SPARSE`
+and `GATE-E-W3-E03-RICH` (`DESIGN_AUTHORITY_REGISTER.md` gate-e-w3 table) — reconstructed from PR
+#857 @ `e8cf746b` (unscoped approval) because `npm run visual-authority:status` reports
+`UNVERIFIABLE` for both (no `sourcePr` recorded on the candidate manifest entries, a known tooling
+gap, `DR-8`). This PR does not treat that reconstruction as newly, independently re-verified
+approval, does not modify `candidate_manifest.json` or `capture-attestation.json`, and does not
+post `/visual-approve`/`/visual-reject`.
+
+**3. Production ownership chain**, confirmed against the real source:
+
+```text
+/o/[orgSlug]/season/page.tsx  (auth: requirePageActorContext + setTenantOrganisationId;
+  every read scoped by ...orgWhere / ctx.organisationId)
+  -> resolveSeasonReviewTab() / getSeasonReviewTabs()  (src/lib/season/season-review-tabs.ts)
+  -> getSeasonReviewData(organisationId, leagueSeasonId)  (src/lib/season/get-season-review-data.ts)
+       - getSeasonPlayerRoundMatrix() / getSeasonFairnessWarnings() / getMovementPathSummary()
+         (src/lib/selection/get-season-overview.ts)
+       - getSeasonTrendRollup()  (src/lib/season/get-season-trend-rollup.ts)
+       - findRecentLockedMatches() / getQualitativeEvidenceForMatches() /
+         dedupeQualitativeObservationsByStatement()  (src/lib/evidence/qualitative-evidence-service.ts)
+       - computeRecurringThemePhaseSummaries()  (src/lib/evidence/recurring-theme-facts.ts)
+       - getDevelopmentCycleReviewAdvisorViewModel()  (src/lib/ai/presentation/development-cycle-review-advisor.ts)
+  -> buildSeasonReviewViewModel(overviewInput)  (src/lib/season/season-review-view-model.ts, pure, DB-free)
+  -> SeasonReviewOverview | SeasonReviewTeams | SeasonReviewDevelopment | SeasonReviewOpportunity | SeasonOverviewClient
+```
+
+The story selector (`buildSeasonReviewViewModel()`) takes only the `SeasonReviewViewModelInput`
+shape — no AI-dependent field exists anywhere in that type — matching the existing
+`season-review-view-model.test.ts` test that documents and locks this structural guarantee. No
+second season-review domain model or story-selection algorithm was introduced anywhere in this PR.
+
+**4. Fixed story-family order and eligibility — re-verified, not re-implemented.**
+`buildSeasonReviewViewModel()`'s existing test suite (`season-review-view-model.test.ts`) already
+covers every required assertion from the brief's matrix: all five families emit in fixed order
+when every family has material evidence; empty families are omitted (zero-eligible, one-eligible,
+two-eligible, and the overall-empty case); no ranking language in any story text; every story's
+`exploreHref` preserves `leagueSeasonId` and resolves to a real local tab; the selector has zero
+AI-dependent input. This PR adds no new assertions here — the gap was in the surrounding
+production boundary (source-data assembly and the route), not in this already-correct, already-
+tested pure function.
+
+**5. Production source-data assembly — the real risk for an `ALREADY_CONFORMANT` unit.** Verified
+`getSeasonReviewData()` end to end against a real disposable Postgres database
+(`src/lib/season/__tests__/get-season-review-data.test.ts`, new, 6 tests) rather than trusting
+hand-built `SeasonReviewViewModelInput` fixtures, per §9 of the Gate G AU-E3 brief:
+
+- **Tenant scoping:** `getSeasonReviewData()` returns `null` for a league season id belonging to a
+  different organisation — confirmed directly (`db.leagueSeason.findFirst({ where: { id,
+  organisationId } })` is the real guard).
+- **Reconciliation (happy path):** for a single, cleanly-scoped season, the Opportunity
+  denominator matches the real active-player population, and the Overview's
+  `supportMovementConcentration` aggregate (`distinctMovementPaths`, `totalMovements`) reconciles
+  exactly with the Teams tab's own `movementPaths`/per-team `supportSent`/`supportReceived` sums —
+  confirmed with real `Selection`/`MovementLedger` rows, not restated counts.
+- **Trend rollup:** `getSeasonTrendRollup()` is called once, batched across every player in the
+  matrix (confirmed by direct read — two `findMany` calls total, never one per player); existing
+  `get-season-trend-rollup.test.ts` already covers the established/emerging grouping logic itself.
+- **Active development focuses — organisation-wide scope, confirmed intentional, not a defect.**
+  `activeDevelopmentThreads` is queried at `{ organisationId, status: "ACTIVE" }` with **no**
+  `leagueSeasonId` filter at all. Confirmed by a real-DB test
+  (`"scopes active development focuses at organisation level, not league-season level"`) and by
+  direct read of `SeasonReviewDevelopment`'s own rendered copy ("X active development threads
+  across the squad" — never "this season's X threads"): the UI never claims season-exclusivity for
+  this count, so the organisation-wide scope is an accurately disclosed, honest distinction, not a
+  defect requiring a fix.
+- **AI-derived `unresolvedNextFocus` — correctly season-scoped.** Confirmed by a real-DB test with
+  two league seasons for the same organisation, each with its own match and its own
+  `AiAdvisorReview`/`AiAdvisorInsight` (`analysisRole: "NEXT_FOCUS"`): each season's Overview
+  input only ever includes that season's own insight, because the query's `review.scopeId: { in:
+  matchIds }` is built from `seasonMatches` already scoped to this league season's own
+  `matchRound.leagueSeasonId`.
+- **Deterministic story selection remains AI-independent:** `buildSeasonReviewViewModel()`'s own
+  input type and the unchanged test suite already prove this; `getSeasonReviewData()`'s one
+  AI-sourced read (`unresolvedNextFocusInsights`) feeds only `development.unresolvedNextFocus`,
+  never `overviewInput` — confirmed by direct read of the function's return shape.
+
+**6. Three real, disclosed source-data gaps found — not fixed in this PR, for two different
+reasons.** Per the brief's own instruction (§9, §17): a bounded base-correctness defect gets
+fixed in-unit when ownership is clear; a defect in a function shared beyond this unit's own
+production ownership gets disclosed and tracked separately regardless. These are three
+independently-rooted data-scoping defects in three different functions — keep them
+distinguishable, not merged into one generic "Season Review scoping is wrong" finding:
+
+- **Issue [#896](https://github.com/lagebj/matchboard/issues/896):**
+  `getSeasonPlayerRoundMatrix()` (`src/lib/selection/get-season-overview.ts`) scopes its
+  `totalPlayers` population by `coreTeam.organisationId` only — never by the selected league
+  season's `footballGroupId`. An organisation with more than one football group (a real, supported
+  shape — see `league-round-guest-participant.ts`'s own `getRoundFootballGroupId()` scoping
+  precedent) gets every *other* group's active players counted into the Opportunity-distribution
+  denominator. Pinned by `get-season-review-data.test.ts`'s `"[disclosed gap, not fixed in this PR
+  — issue #896] includes another football group's active players..."` test: a U15 league season
+  with one U15 player reports `totalPlayers: 3` once an unrelated U17 group with two players
+  exists in the same organisation. **Not fixed here because this function is not an `AU-E3` owner**
+  (`PRODUCTION_CONTRACTS.md` names `season-review-view-model.ts`/`season-review-overview/teams/
+  development.tsx`/`season-review-tabs.ts`, not `get-season-overview.ts`) and is also read by the
+  production Season matrix / `/insights/opportunity` family — fixing it here would silently change
+  shared behavior with a blast radius well beyond this bounded unit.
+- **Issue [#897](https://github.com/lagebj/matchboard/issues/897):** `findRecentLockedMatches()`
+  (`src/lib/evidence/qualitative-evidence-service.ts`), which `getSeasonReviewData()` uses for the
+  recurring-team-patterns story, is a 42-day rolling window ending at the reviewed league season's
+  own `endDate` — not a `matchRound.leagueSeasonId` membership filter. A different league season's
+  own locked match for the same team, if it falls inside that window, is attributed to the
+  reviewed season's recurring-pattern evidence. Pinned by `get-season-review-data.test.ts`'s
+  `"[disclosed gap, not fixed in this PR — issue #897] attributes a different league season's
+  locked match..."` test: a reviewed season whose own match has zero qualitative evidence still
+  reports a real recurring pattern, sourced entirely from a separate, earlier league season's two
+  locked matches within the window. **Not fixed here for the same not-an-`AU-E3`-owner reason as
+  #896** — this function is shared with `post_match_review`/`weekly_team_review`.
+- **Issue [#899](https://github.com/lagebj/matchboard/issues/899):** `getSeasonReviewData()`'s own
+  `teams` query — inside this very file, unlike #896/#897 — scopes by `organisationId` only, never
+  by the selected league season's own `footballGroupId`. An unrelated football group's team leaks
+  into `SeasonReviewData.teams`, `overviewInput.recurringTeamPatterns.teamsConsidered`, the
+  per-team recurring-pattern loop, and the per-team `getDevelopmentCycleReviewAdvisorViewModel()`
+  query. Pinned by `get-season-review-data.test.ts`'s `"[documented defect, issue #899 —
+  characterization test, NOT desired behavior] includes teams from an unrelated football group...
+  "` test: a U15 league season with no other teams at all still returns both `U15 A` and an
+  unrelated `U17 A` in `data.teams`, and `teamsConsidered: 2` instead of `1`. **This one is
+  different from #896/#897 in exactly one respect: the defective query genuinely is inside
+  `AU-E3`'s own named data-assembly module** (`get-season-review-data.ts`), not a function owned
+  or shared elsewhere — this is *not* why it stays unfixed here. It stays unfixed because the
+  correct historical-team-membership/archival contract (what a since-archived team, or a team that
+  joined/left a football group mid-season, should mean for a *past* league season's team
+  summaries) needs to be resolved before changing this query's behavior, and because this PR's own
+  bound (§1 of its brief) is explicitly verification-only, not a Season Review data-scoping
+  implementation.
+
+All three issues name the real file/line, a concrete real-database reproduction, and the exact
+pinning regression test; none is a new domain algorithm or a change to canonical evidence — see
+each issue for its own suggested fix and the open questions that fix needs to resolve first.
+
+**7. E03-SPARSE and E03-RICH — base-story verdict: re-verified; one stale comment found, left
+uncorrected in this PR, and the reason recorded here rather than silently fixed.**
+`season-review-fixtures.ts`'s own doc comment and `SCENARIO_REGISTER.md` both already correctly
+state the sparse fixture produces **exactly two** eligible stories (Opportunity distribution,
+Unresolved coaching themes) — confirmed directly against the real selector and the existing
+`sparse/__tests__/page.test.tsx` assertions, which already pin this exact pair. The one stale
+artifact is `sparse/page.tsx`'s own module doc comment, which still says "exactly one eligible
+story (Unresolved coaching themes)". A first version of this PR corrected that comment, which is a
+pure documentation fix with zero visual or behavioural change — but `sparse/page.tsx` is listed in
+`GATE-E-W3-E03-SPARSE`'s own `componentOwners` (`candidate_manifest.json`), so editing it at all
+invalidated the scenario's fingerprint and the live `Visual Authority Gate` then required a fresh
+`/visual-approve` before this PR could merge, for a change that alters nothing a screenshot could
+ever show. Per this unit's own governance instruction ("if new visual owner approval is required,
+stop at the review boundary" — never self-approve), that comment fix was reverted out of this PR
+rather than forcing an unnecessary visual re-approval cycle onto a documentation-only correction.
+The stale comment therefore remains stale on `main` after this PR merges; fixing it is a trivial,
+separately-schedulable follow-up that an owner can bundle with a `/visual-approve` they are already
+posting for an unrelated E03 change, rather than something this verification unit should force on
+its own. E03-RICH's five-family, fixed-order rendering is unchanged and already covered by
+`rich/__tests__/page.test.tsx`.
+
+**8. Production league-season selection — verified against a real database**
+(`src/app/(app)/o/[orgSlug]/season/__tests__/page.test.tsx`, new, 9 tests, real route function
+plus render, same pattern as `match-detail-page-identity.test.ts`):
+
+- No league seasons → the real "No league season yet" `EmptyState`, never a crash.
+- Multiple league seasons, no `leagueSeasonId` requested → defaults to the most recent
+  (`startDate: "desc"`'s first row) — confirmed via the real `<select>`'s resolved value, not just
+  text presence (two seasons both render their name inside the season-switcher dropdown, so a bare
+  text assertion is not sufficient disambiguation).
+- An unresolvable `leagueSeasonId` → falls back to the organisation's own default season safely.
+  **No URL canonicalization occurs** — `page.tsx` never calls `redirect()`; the invalid parameter
+  would remain in the address bar in a real browser. This PR does not add canonicalization (not
+  requested, and a behavior change beyond this bounded unit) and does not claim it occurs.
+- Another organisation's `leagueSeasonId` → never resolves; falls back to the requesting
+  organisation's own default instead of leaking foreign data. This is safe **by construction**:
+  `leagueSeasons` itself is fetched with `where: orgWhere`, so a foreign-org id can never appear in
+  the array `.find()` searches — confirmed directly, and additionally covered by
+  `getSeasonReviewData()`'s own independent tenant check (item 5 above) as a second, defense-in-
+  depth boundary.
+- An explicit, valid historical **finalised** league season renders with its own
+  `· Finalised` suffix, confirmed via the real `<select>`'s resolved value (not a substring match
+  against the dropdown, which renders the identical suffixed string for every finalised option).
+- Submitting the season-selection `<form>` preserves the active tab via its existing hidden `tab`
+  input — confirmed directly on the rendered DOM node, not assumed from the JSX source.
+
+**9. Local tabs and drill-down navigation.** All five local tabs
+(`getSeasonReviewTabs()`: Overview, Teams, Players, Development, Opportunity) remain real,
+unmodified production tabs — this PR does not remove Players or Opportunity merely because the
+Gate E W3 UI Lab candidates only mount Overview/Teams/Development (`WAVE_SCOPE.md`'s own explicit
+disclosure). The Teams tab renders real team/movement data for a real league season, confirmed by
+the new page test (`"renders the Teams tab with real team data for the selected league season"` —
+named precisely for what it establishes; it does not, and was not renamed to claim to, prove
+cross-season or cross-football-group isolation, which is issue #899's own, separately-scoped
+negative finding — see item 6 above). A real Overview story's `exploreHref` is confirmed end-to-end on the **actual
+rendered link**, not the selector's own already-tested string builder: for a fixture with both the
+Opportunity-distribution and Unresolved-coaching-themes stories eligible, the development story's
+real `<a>` element resolves to `?leagueSeasonId=<real-id>&tab=development`. Direct-URL tab
+selection (`?tab=development`) was exercised directly via the real `resolveSeasonReviewTab()` and
+the rendered Development-tab content. **Browser Back / full cross-route (Today, League → Season
+Review) continuity was not exercised** — no e2e spec exists for Season Review (see item 11) — and
+is recorded as `UNVERIFIED`, not assumed, matching `AU-B3a`/`AU-E1`'s own precedent for this exact
+gap.
+
+**10. Empty and incomplete states — distinct, honest, verified.** Three real, distinct states
+confirmed against the real route and the real `SeasonReviewOverview` component: (1) "No league
+season yet" when the organisation has none at all; (2) "No evidence-backed stories yet" when a
+real league season exists but has zero materially eligible stories (confirmed to NOT render "No
+league season yet" in the same case — the two states are never conflated); (3) sparse evidence
+renders only the eligible families, never a placeholder card for an omitted one (already covered
+by the existing `season-review-overview.test.tsx`/`sparse/__tests__/page.test.tsx` suites, unmodified
+here). Missing-vs-zero distinctions for each individual source (opportunity, movement, trend,
+recurring pattern, development focus) were examined in item 5/6 above; no new domain state was
+invented to represent any of them.
+
+**11. Responsive, accessibility, and authenticated browser verification: not performed by this
+PR, and not available as a local substitute — same reasoning as `AU-B3a`/`AU-E1`.** `e2e/` has no
+Season Review spec (`ui-lab-gate-e.spec.ts` covers only the Gate E W3 UI Lab mounts, which are
+explicitly unauthenticated and not counted as authenticated production verification, per
+`AU-E1`/`AU-B3a`'s own precedent). `docs/adr/0069-browser-acceptance-testing-layer2.md`
+establishes that Layer 2 (Playwright authenticated-session testing) targets the hosted Test slot
+directly, which requires a deployed preview for this PR's branch — not requested in this round.
+This PR therefore distinguishes: (1) pure selector/unit tests — `PASS` (pre-existing, unmodified);
+(2) new real-database route/data-assembly integration tests (items 5, 8 above) — `PASS`; (3)
+component-level rendering tests (pre-existing `season-review-overview.test.tsx`/
+`season-review-development.test.tsx`, unmodified) — `PASS`; (4) desktop/mobile/narrow viewport,
+dark/light theme, keyboard operability, and full accessibility-semantics verification of the
+*complete* Season Review composition — not independently re-verified by this PR, `PARTIAL`
+(scoped to what the existing Touchline component suite already establishes, same honesty
+distinction `AU-B3a` item 13 draws); (5) actual authenticated production-route browser
+verification — `UNVERIFIED`, not claimed.
+
+**12. Story-to-detail cross-surface reconciliation — partially verified, Opportunity explicitly
+unverified.** Movement/recurring-pattern/development-focus reconciliation between the Overview and
+the Teams/Development tabs is verified directly (item 5), because both read from the exact same
+`getSeasonReviewData()` call within one request. The Opportunity tab
+(`SeasonReviewOpportunity`/`OpportunityMatrixClient` and its sibling self-fetching client
+components, per `WAVE_SCOPE.md`'s own disclosed scope boundary) is a separate, self-fetching client
+surface that this PR does not independently verify uses the exact same eligible population as the
+Overview's Opportunity-distribution story — consistent with the brief's own instruction not to
+assume this and not to build an alternate Opportunity implementation to prove it. Recorded here as
+`UNVERIFIED` for that one specific cross-surface claim, not silently assumed `PASS`.
+
+**13. Visual Authority governance.** This PR changes only tests and documentation — no shared
+Touchline/match-detail component, UI Lab candidate file, `candidate_manifest.json`, or
+`capture-attestation.json` is touched. (An earlier version of this PR did touch
+`sparse/page.tsx`, for the same stale-comment fix item 7 discusses — that change was reverted
+specifically because it triggered the live `Visual Authority Gate`, which requires a fresh
+`/visual-approve` for any edit to a file listed in a scenario's `componentOwners`, however
+visually inert the edit. The gate's own CI run on this PR's actual HEAD confirmed this: it failed
+while `sparse/page.tsx` was still modified, then passed once that revert landed — see the PR's
+check history for both results.) Per ADR-0159, a PR touching only tests/documentation is expected
+to classify as the gate's own non-triggering outcome; see the PR description for the actual
+recorded result on the current HEAD. This record does not self-approve and does not post
+`/visual-approve`/`/visual-reject`.
+
+**14. Final adoption-unit verdict:**
+
+| Dimension | Verdict |
+|---|---|
+| Story selection (`buildSeasonReviewViewModel()`) — determinism, order, eligibility | `PASS` (pre-existing, re-verified) |
+| Deterministic evidence is AI-independent | `PASS` |
+| Source-data correctness — tenant scoping, reconciliation, AI-insight season scoping | `PASS` |
+| Source-data correctness — Opportunity denominator football-group scoping | `FAIL`, disclosed, not fixed — issue #896 |
+| Source-data correctness — recurring-pattern season-boundary attribution | `FAIL`, disclosed, not fixed — issue #897 |
+| Football-group team-population correctness (`getSeasonReviewData()`'s own `teams` query) | `FAIL`, disclosed, not fixed — issue #899 |
+| Active-development-focus organisation-wide scope | accurately disclosed, not a defect |
+| Production presentation (Overview/Teams/Development) | `PASS` |
+| Historical league-season selection, invalid/cross-org fallback safety | `PASS` |
+| Local tab navigation and drill-down (`exploreHref`) | `PASS` |
+| Cross-surface reconciliation with the Opportunity tab | `UNVERIFIED` |
+| Empty/incomplete-state honesty | `PASS` |
+| Responsive / full accessibility matrix (complete composition) | `PARTIAL` |
+| Authenticated production-route browser verification | `UNVERIFIED` — no deployed Test-slot preview existed for this PR's branch |
+| Season-over-season comparator capability | out of scope — undesigned `NEW_CAPABILITY`, not implemented |
+| BLK-E03-01 distribution-visual adoption | out of scope — UI Lab-only, not adopted |
+| **Overall AU-E3 base-surface verdict** | **`PARTIAL`** |
+
+The `PARTIAL` verdict reflects three real, disclosed, not-fixed-in-this-PR source-data gaps
+(issues #896/#897/#899) plus the standard browser-verification and cross-surface-reconciliation
+gaps already established as acceptable disclosure by `AU-B3a`/`AU-E1`'s own precedent — it does
+not mean the story selector or the production presentation is defective. Source-data correctness
+specifically is **not** upgraded to a blanket `PASS`: three independent scoping defects were found
+across three different functions, one of which (#899) is inside this unit's own named
+data-assembly module rather than a function owned elsewhere. The **complete** E03 scenario (base +
+comparator) remains `PARTIAL` for an additional, independent reason beyond this unit's own base
+verdict: the approved directional comparator is real UI Lab design work with no production
+implementation at all, and this PR does not change that.
