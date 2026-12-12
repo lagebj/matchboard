@@ -383,7 +383,20 @@ describe("Team Detail route (Gate G AU-E7)", () => {
       expect(screen.queryByRole("link", { name: /view patterns/i })).not.toBeInTheDocument();
     });
 
-    it("the season selector preserves other query params (e.g. tab) when changing the selected season", async () => {
+    it("the season selector navigates directly to the organisation-scoped route, preserving organisation, team, and other query params (e.g. tab)", async () => {
+      // PR #901 remediation: the season selector's `basePath` must be organisation-scoped
+      // (`orgUrl(...)`, i.e. `/o/<orgSlug>/teams/<teamId>`), never the bare `/teams/<teamId>`
+      // legacy route. The bare route re-resolves the organisation via
+      // `resolveOrgSlugForLayout()`, which redirects a coach with more than one eligible
+      // organisation membership to `/organisations` instead of preserving the Team Detail
+      // context this component already has. This is a navigation-contract test against the real
+      // rendered `TeamDetail` component and its real `useOrgUrl()`/`TeamPeriodSelector` wiring --
+      // it does not exercise `mockAuthContext()`'s own membership-resolution chain (that remains
+      // a real, separate production mechanism this test does not re-prove), so it does not claim
+      // to be a full authentication/multi-membership integration test. It establishes the
+      // narrower, sufficient property that matters here: the destination URL carries the
+      // organisation identity explicitly, so reaching it never depends on
+      // `resolveOrgSlugForLayout()` resolving anything at all.
       const org = await createTestOrganisation(testDb);
       const group = await createTestGroup(testDb, org.id);
       const team = await createTestTeam(testDb, org.id, group.id);
@@ -407,7 +420,18 @@ describe("Team Detail route (Gate G AU-E7)", () => {
       const { fireEvent } = await import("@testing-library/react");
       fireEvent.change(select, { target: { value: seasonTwo.id } });
 
-      expect(routerPush).toHaveBeenCalledWith(`/teams/${team.id}?periodId=${seasonTwo.id}&tab=patterns`);
+      const expectedDestination = `/o/${org.slug}/teams/${team.id}?periodId=${seasonTwo.id}&tab=patterns`;
+      expect(routerPush).toHaveBeenCalledWith(expectedDestination);
+
+      // Explicit invariants (brief §6): season changed, team/organisation unchanged, tab
+      // preserved, and -- critically -- the destination never uses the bare unscoped route.
+      const [destination] = routerPush.mock.calls[0];
+      expect(destination).toContain(`/o/${org.slug}/`);
+      expect(destination).toContain(`/teams/${team.id}`);
+      expect(destination).toContain(`periodId=${seasonTwo.id}`);
+      expect(destination).not.toContain(`periodId=${seasonOne.id}`);
+      expect(destination).toContain("tab=patterns");
+      expect(destination.startsWith(`/teams/${team.id}`)).toBe(false);
     });
   });
 

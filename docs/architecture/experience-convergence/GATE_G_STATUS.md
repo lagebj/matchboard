@@ -19,7 +19,7 @@ merges.
 | `AU-E1` | G1 | `MERGED` | [#893](https://github.com/lagebj/matchboard/pull/893) @ `525dd962c723afcae7afccd023095d2aa82f646c` | League temporal orientation (`GATE-E-W1-E01-MID-SEASON`, `GATE-E-W1-E01-SEASON-CLOSED`). `ALREADY_CONFORMANT` for the real production League route/view-model/components; verified end to end against the approved contract, with focused regression-coverage additions rather than a presentation rewrite. Overall verdict `PARTIAL` — see "AU-E1" below for the split domain/presentation/browser-verification breakdown and issue [#894](https://github.com/lagebj/matchboard/issues/894). |
 | `AU-B3a` | G1 | `MERGED` | [#895](https://github.com/lagebj/matchboard/pull/895) @ `720efdea3f2274eb657e8f44912124da2338d6c4` | League Match Details conformance (`B06-LEAGUE-BEFORE`, `B06-LEAGUE-AFTER`). `ALREADY_CONFORMANT` for the real production Match Details route/view-model/components — the design authority itself classifies both League candidates as `CONFIRMS_SHIPPED_BASELINE`, not a design proposal. Verified the production route's canonical data and lifecycle behavior, with component-level interaction coverage (tab navigation, workspace-link destinations) added where none existed before. Authenticated browser verification and some responsive/accessibility dimensions remain incomplete. No real AU-B3a defect was found. Overall verdict `PARTIAL` (review remediation round) — see "AU-B3a" below. |
 | `AU-E3` (base only) | G1 | `MERGED` | [#898](https://github.com/lagebj/matchboard/pull/898) @ `42a99f48cbd2cf4f5db4a19b94bc171272d46609` | Season Review evidence stories, base surface only (`GATE-E-W3-E03-SPARSE`, `GATE-E-W3-E03-RICH`). `ALREADY_CONFORMANT` for the real production Season Review route/selector/components. The season-over-season comparator half of E03 remains a separate, technically undesigned `NEW_CAPABILITY` and is **not** implemented here. Three real, disclosed-not-fixed source-data gaps found and filed as issues #896/#897/#899. Overall AU-E3 base verdict `PARTIAL` — see "AU-E3" below. |
-| `AU-E7` (base only) | G1 | `IMPLEMENTED_AWAITING_REVIEW` | PR not yet opened | Team Season Patterns / Team Detail Patterns tab conformance (`GATE-E-W3-E07-TWO-WINDOWS`, `GATE-E-W3-E07-INSUFFICIENT`). `ALREADY_CONFORMANT` for the real production Team Season Profile domain layer and Team Detail presentation. Corrected the Gate F target wording ("Season Review seasonal themes") against the real ownership chain — the production surface is Team Detail's own Patterns tab, not a Season Review tab. Found and fixed two real, previously-undetected navigation defects: an invalid/cross-organisation `periodId` crashed the route instead of falling back safely, and the Team Detail season-change redirect shim silently dropped its own query string. A third, identical defect in the sibling Teams-overview redirect shim was disclosed and filed as issue #900, not fixed here (out of this unit's named ownership). The per-window breakdown half remains a separate, technically undesigned `NEW_CAPABILITY`, **not** implemented here. Overall AU-E7 base verdict `PARTIAL` — see "AU-E7" below. |
+| `AU-E7` (base only) | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#901](https://github.com/lagebj/matchboard/pull/901) | Team Season Patterns / Team Detail Patterns tab conformance (`GATE-E-W3-E07-TWO-WINDOWS`, `GATE-E-W3-E07-INSUFFICIENT`). `ALREADY_CONFORMANT` for the real production Team Season Profile domain layer and Team Detail presentation. Corrected the Gate F target wording ("Season Review seasonal themes") against the real ownership chain — the production surface is Team Detail's own Patterns tab, not a Season Review tab. Found and fixed three real, previously-undetected navigation defects: an invalid/cross-organisation `periodId` crashed the route instead of falling back safely; the Team Detail season-change redirect shim silently dropped its own query string; and ordinary season selection used an organisation-unscoped path that redirected a coach with more than one eligible organisation membership to `/organisations` instead of preserving Team Detail's own already-known organisation context. A fourth, identical pair of defects in the sibling Teams-overview redirect/selector was disclosed and extended into issue #900, not fixed here (out of this unit's named ownership). The per-window breakdown half remains a separate, technically undesigned `NEW_CAPABILITY`, **not** implemented here. Overall AU-E7 base verdict `PARTIAL` — see "AU-E7" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -3361,12 +3361,16 @@ implementation at all, and this PR does not change that.
 
 ## `AU-E7` — Team Season Patterns conformance (base surface only)
 
-**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR not yet opened as of this record. This is the
-eleventh and final Slice G1 adoption unit; once this unit merges, Slice G1 (all 11 units) is
-complete **within its own scope**, retaining every deferred capability (the per-window breakdown
-here, the AU-E3 comparator, AU-B4's historical-pattern half) and every open correctness issue
-(#842, #849 resolved, #859, #860, #862, #865, #890, #894, #896, #897, #899, and this unit's own
-#900). Gate G as a whole is **not** complete — Slices G2–G13 remain.
+**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#901](https://github.com/lagebj/matchboard/pull/901),
+not yet merged. A review-remediation round (same PR, same HEAD lineage) found and fixed a second
+navigation defect beyond the original round's two (item 7 below) — this record reflects both
+rounds; nothing from the original round was retracted. This is the eleventh and final Slice G1
+adoption unit; once this unit merges, Slice G1 (all 11 units) is complete **within its own scope**,
+retaining every deferred capability (the per-window breakdown here, the AU-E3 comparator, AU-B4's
+historical-pattern half) and every open correctness issue (#842, #849 resolved, #859, #860, #862,
+#865, #890, #894, #896, #897, #899, and this unit's own #900). Gate G as a whole is **not**
+complete — Slices G2–G13 remain. **Do not mark AU-E7 merged or Slice G1 complete until this PR
+actually merges.**
 
 **1. Gate F classification and scope split:** `ALREADY_CONFORMANT` (base) + `NEW_CAPABILITY`
 (per-window breakdown) (`PRODUCTION_ADOPTION_MATRIX.md`/`PRODUCTION_CONTRACTS.md` §`AU-E7`). This
@@ -3492,36 +3496,66 @@ another organisation's league season id" tests in the new `page.test.tsx`. This 
 (AU-E7 base correctness) fix: small, self-contained, directly in the route this unit verifies, no
 shared-ownership blast radius.
 
-**7. Real defect found and fixed — the Team Detail season-change redirect shim dropped its own
-query string.** `TeamPeriodSelector`'s default basePath for Team Detail is `/teams/<teamId>`
-(`team-detail.tsx`: `basePath={`/teams/${data.teamId}`}`), which resolves through the legacy
-org-resolution shim `src/app/(app)/teams/[teamId]/page.tsx` (`redirectToOrgSlug(
-`/teams/${teamId}`)`, no `searchParams` even accepted) rather than reaching
-`/o/[orgSlug]/teams/[teamId]` directly. Before this PR, that shim dropped the entire query string,
-so changing the League season dropdown (`router.push("/teams/<id>?periodId=<new>&tab=patterns")`)
-silently lost both the new `periodId` and the `tab=patterns` the coach was already on — the
-org-scoped page re-rendered with the *previous* default season and tab instead. **Fixed** by
-forwarding the query string via `redirectToOrgSlugWithSearchParams`/
-`pageSearchParamsToUrlSearchParams`, the exact same pattern already used by all 15 `/insights/*`
-redirect shims — this route was simply never migrated to it. Regression-covered by a new,
-self-contained test (`src/app/(app)/teams/[teamId]/__tests__/page.test.ts`, 2 tests, mocks
-`next/navigation`'s `redirect` and `resolve-org-slug` to assert the exact forwarded redirect
-target) and by the `page.test.tsx` test that fires the real `<select>` change event and asserts
-the resulting `router.push()` call preserves `tab=patterns`. This is also a Category A fix: the
-shim is Team Detail's own navigation path, directly named in this unit's own §16 acceptance
-criteria ("Changing the selected season updates `periodId`"; "An existing `tab` parameter is
-preserved").
+**7. Two real defects found and fixed in the Team Detail season-change path.**
 
-**8. An identical, third defect disclosed but not fixed here — issue
+- **7a. The legacy redirect shim dropped its own query string.** `TeamPeriodSelector`'s basePath
+  for Team Detail resolved through the legacy org-resolution shim
+  `src/app/(app)/teams/[teamId]/page.tsx` (`redirectToOrgSlug(`/teams/${teamId}`)`, no
+  `searchParams` even accepted). Before this PR, that shim dropped the entire query string, so a
+  navigation that reached it lost both `periodId` and `tab=patterns`. **Fixed** by forwarding the
+  query string via `redirectToOrgSlugWithSearchParams`/`pageSearchParamsToUrlSearchParams`, the
+  exact same pattern already used by all 15 `/insights/*` redirect shims — this route was simply
+  never migrated to it. Regression-covered by `src/app/(app)/teams/[teamId]/__tests__/page.test.ts`
+  (2 tests, mocks `next/navigation`'s `redirect` and `resolve-org-slug` to assert the exact
+  forwarded redirect target). This fix is retained — the legacy route still has a real purpose for
+  old deep links and any caller that still reaches it.
+- **7b. Review-remediation round (same PR): ordinary season selection still used that
+  organisation-unscoped path at all, independent of 7a's fix.** `team-detail.tsx` passed
+  `basePath={`/teams/${data.teamId}`}` to `TeamPeriodSelector` even though `TeamDetail` already
+  has `useOrgUrl()` available and uses it everywhere else on the page. `resolveOrgSlugForLayout()`
+  (the legacy shim's own organisation resolver, `src/lib/auth/resolve-org-slug.ts`) returns `null`
+  — and then `redirect("/organisations")` — whenever the authenticated user has more than one
+  eligible organisation membership. A coach with more than one organisation who changed the League
+  season dropdown on Team Detail was redirected to `/organisations`, losing the Team Detail
+  context entirely — 7a's query-string fix does not help here, because the destination the query
+  string would have been forwarded *to* was never reachable in the first place for that coach.
+  **Fixed** by supplying the already-known organisation-scoped path instead:
+  `basePath={orgUrl(`/teams/${data.teamId}`)}` (i.e. `/o/<orgSlug>/teams/<teamId>`) — ordinary
+  season selection now navigates directly to the organisation-scoped route and never reaches the
+  legacy shim or `resolveOrgSlugForLayout()` at all, so it never depends on the coach having
+  exactly one eligible organisation membership. `TeamPeriodSelector` itself and
+  `resolve-org-slug.ts` were not modified — this is purely which `basePath` `TeamDetail` supplies.
+  Regression-covered by rewriting the existing "season selector preserves other query params"
+  test in `page.test.tsx` to assert the real rendered selector's navigation destination is
+  `/o/<orgSlug>/teams/<teamId>?periodId=<new>&tab=patterns` (never the bare `/teams/<teamId>`),
+  plus explicit invariant assertions (organisation/team identity preserved, old `periodId`
+  removed, `tab=patterns` preserved, destination never starts with the bare route). This is a
+  navigation-contract test against the real `TeamDetail`/`useOrgUrl()`/`TeamPeriodSelector` wiring
+  — it does not exercise `mockAuthContext()`'s own membership-resolution chain, so it does not
+  claim to be a full authentication/multi-membership integration test; it establishes the
+  narrower, sufficient property that the destination URL carries the organisation identity
+  explicitly, so reaching it never depends on `resolveOrgSlugForLayout()` resolving anything.
+
+Both are Category A fixes: both are in Team Detail's own navigation path, directly named in this
+unit's own §16 acceptance criteria ("Changing the selected season updates `periodId`"; "An
+existing `tab` parameter is preserved"), and neither touches the Team Season Profile domain layer,
+`TeamPeriodSelector`'s own implementation, or organisation/membership resolution rules.
+
+**8. An identical pair of defects disclosed but not fixed here — issue
 [#900](https://github.com/lagebj/matchboard/issues/900).** The Teams-overview page
 (`/o/[orgSlug]/teams`) uses the same `TeamPeriodSelector` with its own default `basePath="/teams"`,
-which resolves through the sibling shim `src/app/(app)/teams/page.tsx` — the exact same
-query-string-dropping defect, unfixed. **Not fixed here** because the Teams-overview surface (its
-compact per-team pattern chips, ADR-0156 Slice 4) is a different adoption unit, not named in
-`AU-E7`'s own owners (`team-season-profile/{contracts,presentation,qualitative-patterns,
-trajectory}.ts`, `team-patterns-tab.tsx`) — fixing it here would be a real, if small, scope
-expansion beyond this bounded unit. Issue #900 names the exact file, the exact one-line fix
-(identical to item 7's), and a suggested regression test.
+which resolves through the sibling shim `src/app/(app)/teams/page.tsx` — the same
+query-string-dropping defect (7a's equivalent), *and* the same organisation-unscoped-navigation
+defect (7b's equivalent, since Teams overview also already runs inside an explicit organisation
+context it isn't passing through to the selector). Neither is fixed here. **Not fixed here**
+because the Teams-overview surface (its compact per-team pattern chips, ADR-0156 Slice 4) is a
+different adoption unit, not named in `AU-E7`'s own owners
+(`team-season-profile/{contracts,presentation,qualitative-patterns,trajectory}.ts`,
+`team-patterns-tab.tsx`) — fixing it here would be a real, if small, scope expansion beyond this
+bounded unit. Issue #900 was extended (comment, 2026-12-12) with the second defect, cross-
+referencing this PR as the location where the equivalent Team Detail pair was fixed, and with
+acceptance criteria covering both the organisation-scoped destination and the legacy
+query-string-forwarding behavior.
 
 **9. Confidence — verified against the canonical classifier via real match/report/qualitative-
 evidence rows, not hand-built fixtures.** `classifyThemeConfidence()`
@@ -3603,11 +3637,14 @@ makes zero AI provider calls in either case — confirmed by construction: `getT
 and the weekly-excerpt read is a plain `db.aiAdvisorInsight.findMany()` against already-persisted
 rows, never a new generation request.
 
-**16. Season selection and navigation — verified, including the two fixed defects above.**
+**16. Season selection and navigation — verified, including both fixed defects above.**
 `TeamPeriodSelector`'s `onChange` handler (real `fireEvent.change` on the rendered `<select>`, not
-an assumed call) produces exactly `router.push("/teams/<teamId>?periodId=<newId>&tab=patterns")` —
-preserving the existing `tab` parameter via the existing `URLSearchParams` merge, now correctly
-surviving the redirect shim after item 7's fix. Direct URL `?tab=patterns` selects the Patterns tab
+an assumed call) produces exactly `router.push("/o/<orgSlug>/teams/<teamId>?periodId=<newId>&tab=
+patterns")` — the organisation-scoped destination directly, after item 7b's fix — preserving the
+existing `tab` parameter via `TeamPeriodSelector`'s existing `URLSearchParams` merge, and never
+using the bare `/teams/<teamId>` route at all for this, the normal in-app path. The legacy route
+remains reachable for old deep links and still correctly forwards its query string after item 7a's
+fix, independently regression-tested. Direct URL `?tab=patterns` selects the Patterns tab
 on initial load (`initialTab` correctly seeds `TeamDetail`'s local `activeTab` state) — confirmed
 by asserting the Patterns tab's own content renders without any click, not merely that a tab button
 exists. Per the brief's own "important implementation detail": `TeamDetail` uses local `useState`
@@ -3658,8 +3695,9 @@ actual recorded result on this PR's HEAD. This record does not self-approve and 
 | E07-TWO-WINDOWS base presentation | `PASS` |
 | E07-INSUFFICIENT empty state, distinct from zero-completed-matches | `PASS` |
 | Invalid/cross-organisation `periodId` safety | `FAIL` found, **fixed** in this PR |
-| Season-change navigation (Team Detail's own redirect shim) | `FAIL` found, **fixed** in this PR |
-| Identical navigation defect in the Teams-overview shim | `FAIL`, disclosed, not fixed — issue #900 |
+| Legacy redirect shim query-string forwarding (item 7a) | `FAIL` found, **fixed** in this PR |
+| Ordinary season selection reaches an organisation-scoped destination directly, independent of the legacy resolver (item 7b) | `FAIL` found, **fixed** in this PR (review-remediation round) |
+| Identical pair of navigation defects in the Teams-overview shim/selector | `FAIL`, disclosed, not fixed — issue #900 (extended) |
 | Compact summary / deep Patterns tab consistency | `PASS` |
 | Assistant Coach excerpt separation, zero AI calls to render | `PASS` |
 | Cross-surface navigation (no invented Season Review destination) | `PASS` |
@@ -3669,16 +3707,20 @@ actual recorded result on this PR's HEAD. This record does not self-approve and 
 | Per-window observation-count breakdown | out of scope — undesigned `NEW_CAPABILITY`, not implemented |
 | **Overall AU-E7 base-surface verdict** | **`PARTIAL`** |
 
-The `PARTIAL` verdict reflects two real defects this PR found **and fixed** (items 6-7), one
-identical real defect disclosed but left for a separately-owned surface (item 8, issue #900), and
-the same standard browser-verification/cross-route-continuity disclosure gaps already established
-as acceptable by `AU-E3`/`AU-B3a`/`AU-E1`'s own precedent. It does not mean the Team Season Profile
+The `PARTIAL` verdict reflects three real defects this PR found **and fixed** (item 6, items
+7a/7b — the second found during review remediation of this same PR), an identical pair of defects
+disclosed but left for a separately-owned surface (item 8, issue #900, extended), and the same
+standard browser-verification/cross-route-continuity disclosure gaps already established as
+acceptable by `AU-E3`/`AU-B3a`/`AU-E1`'s own precedent. It does not mean the Team Season Profile
 domain layer itself is defective — the domain layer (confidence, trajectory, pattern families) was
-`ALREADY_CONFORMANT` and needed no correction; both fixed defects were in route-level navigation
-code, not in the ADR-0156 domain modules. The **complete** E07 scenario (base + per-window
-breakdown) remains `PARTIAL` for an additional, independent reason beyond this unit's own base
-verdict: the per-window breakdown is real UI Lab design work with no production contract field or
-implementation at all, and this PR does not change that.
+`ALREADY_CONFORMANT` and needed no correction; every fixed defect was in route-level navigation
+code, not in the ADR-0156 domain modules. Fixing item 7a (query-string forwarding) alone would
+**not** have fixed item 7b (reaching an organisation-scoped destination at all for a coach with
+more than one eligible organisation membership) — the two are independent, both-required
+navigation properties, not one defect with two symptoms. The **complete** E07 scenario (base +
+per-window breakdown) remains `PARTIAL` for an additional, independent reason beyond this unit's
+own base verdict: the per-window breakdown is real UI Lab design work with no production contract
+field or implementation at all, and this PR does not change that.
 
 **21. Slice G1 completion note.** With this unit merged, all eleven Slice G1 adoption units
 (`AU-A1`, `AU-A2`, `AU-A8`, `AU-D1a`, `AU-D2`, `AU-D5`, `AU-D6a`, `AU-E1`, `AU-B3a`, `AU-E3` base,
