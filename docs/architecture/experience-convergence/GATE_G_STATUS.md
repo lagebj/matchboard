@@ -18,7 +18,8 @@ merges.
 | `AU-D6a` | G1 | `MERGED` | [#892](https://github.com/lagebj/matchboard/pull/892) @ `7da5702754664299f7b24d7c897a08aedd0e0e7a` | Assistant Coach development-hypothesis and cross-source synthesis panel (D03-*, D06-*). `ALREADY_CONFORMANT` for the real panel/loader; verified the full evidence-context pipeline end to end, not just the already-verified component. See "AU-D6a" below. |
 | `AU-E1` | G1 | `MERGED` | [#893](https://github.com/lagebj/matchboard/pull/893) @ `525dd962c723afcae7afccd023095d2aa82f646c` | League temporal orientation (`GATE-E-W1-E01-MID-SEASON`, `GATE-E-W1-E01-SEASON-CLOSED`). `ALREADY_CONFORMANT` for the real production League route/view-model/components; verified end to end against the approved contract, with focused regression-coverage additions rather than a presentation rewrite. Overall verdict `PARTIAL` — see "AU-E1" below for the split domain/presentation/browser-verification breakdown and issue [#894](https://github.com/lagebj/matchboard/issues/894). |
 | `AU-B3a` | G1 | `MERGED` | [#895](https://github.com/lagebj/matchboard/pull/895) @ `720efdea3f2274eb657e8f44912124da2338d6c4` | League Match Details conformance (`B06-LEAGUE-BEFORE`, `B06-LEAGUE-AFTER`). `ALREADY_CONFORMANT` for the real production Match Details route/view-model/components — the design authority itself classifies both League candidates as `CONFIRMS_SHIPPED_BASELINE`, not a design proposal. Verified the production route's canonical data and lifecycle behavior, with component-level interaction coverage (tab navigation, workspace-link destinations) added where none existed before. Authenticated browser verification and some responsive/accessibility dimensions remain incomplete. No real AU-B3a defect was found. Overall verdict `PARTIAL` (review remediation round) — see "AU-B3a" below. |
-| `AU-E3` (base only) | G1 | `IMPLEMENTED_AWAITING_REVIEW` | [#898](https://github.com/lagebj/matchboard/pull/898) | Season Review evidence stories, base surface only (`GATE-E-W3-E03-SPARSE`, `GATE-E-W3-E03-RICH`). `ALREADY_CONFORMANT` for the real production Season Review route/selector/components. The season-over-season comparator half of E03 remains a separate, technically undesigned `NEW_CAPABILITY` and is **not** implemented here. Three real, disclosed-not-fixed source-data gaps found and filed as issues #896/#897/#899. Overall AU-E3 base verdict `PARTIAL` — see "AU-E3" below. |
+| `AU-E3` (base only) | G1 | `MERGED` | [#898](https://github.com/lagebj/matchboard/pull/898) @ `42a99f48cbd2cf4f5db4a19b94bc171272d46609` | Season Review evidence stories, base surface only (`GATE-E-W3-E03-SPARSE`, `GATE-E-W3-E03-RICH`). `ALREADY_CONFORMANT` for the real production Season Review route/selector/components. The season-over-season comparator half of E03 remains a separate, technically undesigned `NEW_CAPABILITY` and is **not** implemented here. Three real, disclosed-not-fixed source-data gaps found and filed as issues #896/#897/#899. Overall AU-E3 base verdict `PARTIAL` — see "AU-E3" below. |
+| `AU-E7` (base only) | G1 | `IMPLEMENTED_AWAITING_REVIEW` | PR not yet opened | Team Season Patterns / Team Detail Patterns tab conformance (`GATE-E-W3-E07-TWO-WINDOWS`, `GATE-E-W3-E07-INSUFFICIENT`). `ALREADY_CONFORMANT` for the real production Team Season Profile domain layer and Team Detail presentation. Corrected the Gate F target wording ("Season Review seasonal themes") against the real ownership chain — the production surface is Team Detail's own Patterns tab, not a Season Review tab. Found and fixed two real, previously-undetected navigation defects: an invalid/cross-organisation `periodId` crashed the route instead of falling back safely, and the Team Detail season-change redirect shim silently dropped its own query string. A third, identical defect in the sibling Teams-overview redirect shim was disclosed and filed as issue #900, not fixed here (out of this unit's named ownership). The per-window breakdown half remains a separate, technically undesigned `NEW_CAPABILITY`, **not** implemented here. Overall AU-E7 base verdict `PARTIAL` — see "AU-E7" below. |
 
 ## `AU-A2` — Round Board / Today decision anatomy
 
@@ -3062,7 +3063,7 @@ behavior is not upgraded merely because the database-backed tests succeeded.
 
 ## `AU-E3` — Season Review evidence stories (base surface only)
 
-**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#898](https://github.com/lagebj/matchboard/pull/898), not yet merged.
+**Status (2026-12-12 reconciliation, from AU-E7):** `MERGED` as [#898](https://github.com/lagebj/matchboard/pull/898) @ `42a99f48cbd2cf4f5db4a19b94bc171272d46609`, merged December 12, 2026. This line and the summary-table row previously read `IMPLEMENTED_AWAITING_REVIEW` because they were written in that same PR, before merge — this reconciliation only updates the status to reflect the merge that has since happened (mirroring the same correction already applied to `AU-A2`/`AU-D2`/`AU-D5`/`AU-B3a` above); it adds no new verification claim beyond what the PR's own record (below) already stated. Per that record's own final verdict (item 14 below), the overall AU-E3 base-surface verdict remains `PARTIAL` — merging does not upgrade it to `PASS`.
 
 **1. Gate F classification and scope split:** `ALREADY_CONFORMANT` (base) + `NEW_CAPABILITY`
 (comparator) (`PRODUCTION_ADOPTION_MATRIX.md`/`PRODUCTION_CONTRACTS.md` §`AU-E3`). This unit covers
@@ -3357,3 +3358,333 @@ data-assembly module rather than a function owned elsewhere. The **complete** E0
 comparator) remains `PARTIAL` for an additional, independent reason beyond this unit's own base
 verdict: the approved directional comparator is real UI Lab design work with no production
 implementation at all, and this PR does not change that.
+
+## `AU-E7` — Team Season Patterns conformance (base surface only)
+
+**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR not yet opened as of this record. This is the
+eleventh and final Slice G1 adoption unit; once this unit merges, Slice G1 (all 11 units) is
+complete **within its own scope**, retaining every deferred capability (the per-window breakdown
+here, the AU-E3 comparator, AU-B4's historical-pattern half) and every open correctness issue
+(#842, #849 resolved, #859, #860, #862, #865, #890, #894, #896, #897, #899, and this unit's own
+#900). Gate G as a whole is **not** complete — Slices G2–G13 remain.
+
+**1. Gate F classification and scope split:** `ALREADY_CONFORMANT` (base) + `NEW_CAPABILITY`
+(per-window breakdown) (`PRODUCTION_ADOPTION_MATRIX.md`/`PRODUCTION_CONTRACTS.md` §`AU-E7`). This
+unit covers **only the base surface**: deterministic Team Season Profile derivation (match-rhythm,
+tactical-theme, player-contribution, combination families), confidence/trajectory classification,
+Team Detail's compact summary and deep Patterns tab, season selection, and the two honest empty
+states. The per-window observation-count breakdown the `GATE-E-W3-E07-TWO-WINDOWS` UI Lab candidate
+demonstrates (`SeasonalWindowBreakdown`, `SeasonWindowBounds`) has **no production contract field
+at all** — `TeamSeasonPattern` (ADR-0156, `src/lib/team-season-profile/contracts.ts`) stores only
+`sample.matches`/`sample.recentMatches` (SUPPORTING counts) and an overall
+`firstObservedAt`/`lastObservedAt` span, never a per-window start/end date or an eligible-match
+total — and remains a separate, explicitly undesigned `NEW_CAPABILITY` per `PRODUCTION_CONTRACTS
+.md`'s own three-point design gap (window definition, breakdown shape, insufficient-data behavior)
+— **not resolved or implemented by this PR** (`BLK-E07-01`/`BLK-E07-02`).
+
+**2. Design authority status:** `OWNER_APPROVED*` (reconstructed) for both
+`GATE-E-W3-E07-TWO-WINDOWS` and `GATE-E-W3-E07-INSUFFICIENT` (`DESIGN_AUTHORITY_REGISTER.md`
+gate-e-w3 table) — reconstructed from PR #857 @ `e8cf746b` (unscoped approval) because
+`npm run visual-authority:status` reports `UNVERIFIABLE` for both (no `sourcePr` recorded on the
+candidate manifest entries, the same known `DR-8` tooling gap `AU-E3` disclosed). This PR does not
+treat that reconstruction as newly, independently re-verified approval, does not modify
+`candidate_manifest.json` or `capture-attestation.json`, and does not post
+`/visual-approve`/`/visual-reject`.
+
+**3. Production surface correction — Team Detail, not a Season Review tab.** Gate F's
+`PRODUCTION_ADOPTION_MATRIX.md` names the target as "Season Review Team Patterns tab," but the
+real, shipped `TeamPatternsTab` has never been mounted on the Season Review route
+(`/o/[orgSlug]/season`). Confirmed directly:
+
+```text
+Production route:          /o/[orgSlug]/teams/[teamId]?periodId=<leagueSeasonId>&tab=patterns
+Ownership:                  src/app/(app)/o/[orgSlug]/teams/[teamId]/page.tsx
+                               -> TeamDetail (src/components/team/team-detail.tsx)
+                                    -> TeamSeasonPatternSummary (compact, header area)
+                                    -> TeamPatternsTab (deep tab, activeTab === "patterns")
+
+Season Review route:       /o/[orgSlug]/season/page.tsx
+                               -> SeasonReviewOverview / SeasonReviewTeams / SeasonReviewDevelopment /
+                                  SeasonReviewOpportunity (its own, separate stories/compositions)
+```
+
+`src/app/(app)/o/[orgSlug]/season/season-review-teams.tsx` and `season-review-development.tsx`
+render `computeRecurringThemePhaseSummaries()` output (a distinct, qualitative-WORKING/PROBLEM
+deterministic owner, `src/lib/evidence/recurring-theme-facts.ts`) and
+`getDevelopmentCycleReviewAdvisorViewModel()` — neither imports `TeamPatternsTab`,
+`TeamSeasonPatternSummary`, or any `team-season-profile/*` module. `WAVE_SCOPE.md`'s own "What this
+wave does not prove" section already discloses this precisely: "It does not change or verify
+production `/season`... or `TeamPatternsTab`'s production page
+(`/o/{orgSlug}/teams/{teamId}`)" — the Gate E W3 UI Lab candidates reuse the real
+`TeamPatternsTab`/`presentPattern()` inside a directional Season Review *presentation*, which does
+not mean a Season Review Team Patterns tab exists in production. This record does not build one;
+it verifies the real Team Detail Patterns tab the production code actually ships, and names the
+mismatch explicitly rather than silently treating the Gate F wording as accurate.
+
+**4. Production ownership chain**, confirmed against the real source:
+
+```text
+Authenticated Team Detail route (requirePageActorContext + setTenantOrganisationId;
+  every read scoped by ...orgWhere / ctx.organisationId)
+  -> resolve selectedLeagueSeason from the tenant-scoped `leagueSeasons` array (fixed in this PR
+     -- see item 6)
+  -> getTeamSeasonProfile({ organisationId, teamId, leagueSeasonId, orgFilter })
+       (src/lib/team-season-profile/service.ts)
+       -> loadTeamSeasonProfileSources()  (src/lib/team-season-profile/load-profile-sources.ts;
+            the only I/O in this feature -- every family builder downstream is pure)
+            - eligible completed League matches: Match.status "SCHEDULED" (never CANCELLED) AND a
+              PostMatchReport in REPORTED/LOCKED -- the same combined-lifecycle interpretation
+              `match-phase-pattern-evidence.ts`/`opponent-replay.ts`/`get-player-match-history.ts`
+              etc. already use repository-wide (confirmed by direct grep, not assumed)
+            - recent window: latest 4 eligible completed matches in this exact season, never
+              crossing into another season (drawn only from `eligibleMatches`, already
+              season-scoped by `matchRound: { leagueSeasonId }`)
+       -> buildTeamSeasonProfile()  (src/lib/team-season-profile/build-profile.ts)
+            - buildMatchRhythmPatterns() / buildTacticalThemePatterns() / 
+              buildPlayerContributionPatterns() / buildCombinationPatterns()
+            - rankPatterns() / selectTopPatternKeys() (deterministic, family-diversity-aware)
+       -> versioned, Zod-validated TeamSeasonProfileV1, fingerprinted and cached
+          (`TeamSeasonProfile` Prisma model, one row per team/season)
+  -> presentPattern() / trajectoryLabel() / confidenceLabel()  (presentation.ts, pure, DB-free)
+  -> TeamDetail
+       -> TeamSeasonPatternSummary (compact, max 3, family-diversity-aware)
+       -> TeamPatternsTab (deep: strongest max 5, then one section per family)
+```
+
+Verified directly against the real files listed in the brief's §5 — no second pattern engine, no
+presentation-component-side re-derivation of evidence. `presentPattern()`/`TeamPatternsTab` are
+genuinely pure and DB-free; `TeamDetail`'s own `page.tsx` does every query and ranking call, then
+hands already-ranked, already-presented `PatternViewModel[]` down as props.
+
+**5. Match and league-season identity/eligibility — verified end to end against a real database**
+(new: `src/app/(app)/o/[orgSlug]/teams/[teamId]/__tests__/page.test.tsx`, 15 tests, real Prisma-
+backed route-function-plus-render, same pattern as `match-detail-page-identity.test.ts`/the AU-E3
+Season Review `page.test.tsx`):
+
+- The organisation owns the team (`db.team.findFirst` with `...orgWhere`) and the league season
+  (`leagueSeasons` is fetched with `...orgWhere`, so a foreign id can never appear in the array a
+  valid selection is resolved from).
+- Default selection with no `periodId`: the most recent league season by `startDate: "desc"` —
+  confirmed via the real `<select>`'s resolved value, not text presence alone (two seasons both
+  render their name in the dropdown).
+- An explicit, valid historical `periodId` selects that exact season.
+- No league season at all: no season selector renders at all (`data.selectedPeriodId` is `null`),
+  and the Patterns tab still renders its own honest zero-completed-matches state rather than
+  crashing on a null season.
+- `loadTeamSeasonProfileSources()`'s own tenant check (`db.leagueSeason.findFirst` with
+  `...orgFilter.filter`) already returns `null` safely for an unresolvable or cross-organisation
+  `leagueSeasonId` — re-confirmed directly, matching `service.test.ts`'s existing G.6-G.8 coverage.
+
+**6. Real defect found and fixed — invalid/cross-organisation `periodId` crashed the route.**
+Before this PR, `page.tsx` computed `selectedLeagueSeasonId = periodId ?? leagueSeasons[0]?.id ??
+null` — passing an unverified, possibly-foreign `periodId` straight through — then called
+`getTeamsResultsOverview(selectedLeagueSeasonId, ...)` for the header "Record" tile.
+`getTeamsResultsOverview()` **throws** (`Error("League season not found: ...")`) for an id that
+doesn't resolve under the tenant; this was never caught, so the whole route returned a 500 instead
+of falling back safely. Reproduced directly (a probe test against the real route, pre-fix, failed
+with exactly that uncaught error) before any fix was written. **Fixed** by resolving from the
+already tenant-scoped `leagueSeasons` array first, matching Season Review's own established
+fallback exactly (`(periodId ? leagueSeasons.find((s) => s.id === periodId) : undefined) ??
+leagueSeasons[0] ?? null`) — no URL canonicalization occurs, same disclosed behavior Season
+Review's own AU-E3 record established for the identical pattern. Regression-covered by the "falls
+back to the organisation's own default season for an unresolvable periodId" and "never resolves
+another organisation's league season id" tests in the new `page.test.tsx`. This is a Category A
+(AU-E7 base correctness) fix: small, self-contained, directly in the route this unit verifies, no
+shared-ownership blast radius.
+
+**7. Real defect found and fixed — the Team Detail season-change redirect shim dropped its own
+query string.** `TeamPeriodSelector`'s default basePath for Team Detail is `/teams/<teamId>`
+(`team-detail.tsx`: `basePath={`/teams/${data.teamId}`}`), which resolves through the legacy
+org-resolution shim `src/app/(app)/teams/[teamId]/page.tsx` (`redirectToOrgSlug(
+`/teams/${teamId}`)`, no `searchParams` even accepted) rather than reaching
+`/o/[orgSlug]/teams/[teamId]` directly. Before this PR, that shim dropped the entire query string,
+so changing the League season dropdown (`router.push("/teams/<id>?periodId=<new>&tab=patterns")`)
+silently lost both the new `periodId` and the `tab=patterns` the coach was already on — the
+org-scoped page re-rendered with the *previous* default season and tab instead. **Fixed** by
+forwarding the query string via `redirectToOrgSlugWithSearchParams`/
+`pageSearchParamsToUrlSearchParams`, the exact same pattern already used by all 15 `/insights/*`
+redirect shims — this route was simply never migrated to it. Regression-covered by a new,
+self-contained test (`src/app/(app)/teams/[teamId]/__tests__/page.test.ts`, 2 tests, mocks
+`next/navigation`'s `redirect` and `resolve-org-slug` to assert the exact forwarded redirect
+target) and by the `page.test.tsx` test that fires the real `<select>` change event and asserts
+the resulting `router.push()` call preserves `tab=patterns`. This is also a Category A fix: the
+shim is Team Detail's own navigation path, directly named in this unit's own §16 acceptance
+criteria ("Changing the selected season updates `periodId`"; "An existing `tab` parameter is
+preserved").
+
+**8. An identical, third defect disclosed but not fixed here — issue
+[#900](https://github.com/lagebj/matchboard/issues/900).** The Teams-overview page
+(`/o/[orgSlug]/teams`) uses the same `TeamPeriodSelector` with its own default `basePath="/teams"`,
+which resolves through the sibling shim `src/app/(app)/teams/page.tsx` — the exact same
+query-string-dropping defect, unfixed. **Not fixed here** because the Teams-overview surface (its
+compact per-team pattern chips, ADR-0156 Slice 4) is a different adoption unit, not named in
+`AU-E7`'s own owners (`team-season-profile/{contracts,presentation,qualitative-patterns,
+trajectory}.ts`, `team-patterns-tab.tsx`) — fixing it here would be a real, if small, scope
+expansion beyond this bounded unit. Issue #900 names the exact file, the exact one-line fix
+(identical to item 7's), and a suggested regression test.
+
+**9. Confidence — verified against the canonical classifier via real match/report/qualitative-
+evidence rows, not hand-built fixtures.** `classifyThemeConfidence()`
+(`src/lib/team-season-profile/qualitative-patterns.ts`): 0-1 distinct supporting matches
+`INSUFFICIENT`, 2-3 `EMERGING`, 4+ `ESTABLISHED` — unchanged, pre-existing, and already covered by
+`qualitative-patterns.test.ts`'s own pure-function tests. This PR's own real-database tests prove
+the *production boundary* reaches that classifier correctly end to end rather than assuming it:
+multiple theme observations recorded against the same match still count as one distinct match
+(seeded 1 observation per match in the new tests, matching the classifier's own distinct-`matchId`
+counting the pure tests already establish); a genuinely sparse real sample (2 real completed
+matches, 0 real qualitative-evidence rows) never reaches `ESTABLISHED`/`EMERGING` at the Patterns
+tab at all — it renders the honest insufficient-pattern empty state instead (item 12).
+
+**10. Trajectory — verified end to end via the real `GATE-E-W3-E07-TWO-WINDOWS` numbers,
+reproduced against a real database rather than trusted from the UI Lab fixture.**
+`classifyRateTrajectory()`/`classifyThemeTrajectory()`
+(`src/lib/team-season-profile/trajectory.ts`, `rate-comparison.ts`) are unchanged, pre-existing,
+and already covered by `trajectory.test.ts`. This PR seeded 10 real completed League matches (6
+earlier, 4 recent — the loader's own real "latest 4 eligible completed matches" rule, not an
+assumption) with real `QualitativeEvidenceObservation` rows reproducing the Gate E W3 fixture's own
+exact split (pressing/WORKING: 2 of 6 earlier, 4 of 4 recent; defensive transition/PROBLEM: 6 of 6
+earlier, 2 of 4 recent) and ran them through the real, unmodified production route end to end. The
+real Team Detail Patterns tab rendered: both patterns as `Established pattern` (never `Emerging
+pattern`), pressing as `Stronger recently`, defensive transition as `Less evident recently` — the
+same classification the Gate E W3 fixture's own independent re-derivation
+(`seasonal-themes-fixtures.test.ts`) established, now proven through the real production boundary
+rather than only through the fixture's own direct call to `buildTacticalThemePatterns()`. Switching
+to a second league season with its own, disjoint evidence (4 real matches, real pressing
+observations) proved the two seasons' patterns never blend: the second season showed its own real
+result (an honest insufficient-pattern state for a different, sparser season), with no trace of the
+first season's `Pressing` pattern.
+
+**11. E07-TWO-WINDOWS base verdict:** `PASS` for every base-surface assertion the brief's §11
+names — real confidence/trajectory, correct titles, `presentPattern()`-sourced evidence sentences,
+correct sample coverage, the working/problem distinction preserved, no causal language. The
+production surface correctly does **not** render the per-window breakdown
+(`SeasonalWindowBreakdown`/"N of M eligible matches") — confirmed absent, not merely unchecked —
+matching the brief's own instruction not to claim that capability is shipped.
+
+**12. E07-INSUFFICIENT base verdict: `PASS`, including the two-empty-states distinction.** A real
+database reproduction (2 real completed matches, 0 qualitative-evidence rows) renders the real
+`TeamPatternsTab` branch for "completed matches exist, no surfaceable pattern" — "Season patterns
+will appear as completed-match evidence builds." with the real completed-match count ("2 completed
+matches so far this season") — never `Established pattern`, `Emerging pattern`, a fabricated
+trajectory, or a fabricated percentage. **Separately verified and distinguished**: a team with
+**zero** completed matches at all renders the other real branch, "No completed matches in this
+season" — confirmed these never collapse into one generic empty state (two dedicated tests,
+`completedMatches === 0` vs `completedMatches > 0 && !hasAnyPattern`), matching the brief's own
+explicit instruction not to infer insufficiency solely from `completedMatches < 4`.
+
+**13. Cache and source-fingerprint behavior.** Not independently re-verified here beyond what
+`service.test.ts`'s existing G.1-G.9 coverage already establishes (builds-and-persists,
+cached-unchanged, rebuilds-on-change, fails-safe-on-invalid-JSON, tenant rejection) — no
+AU-E7-specific integration gap was found in the cache mechanism itself; this record's own new tests
+exercise the full route including the cache (every render is a real `getTeamSeasonProfile()` call)
+without needing to duplicate the service-level unit tests.
+
+**14. Compact summary and deep Patterns tab — consistent, real-data-backed.** Both read the exact
+same `rankedPatterns`/`presentPattern()` output `page.tsx` computes once; neither re-ranks or
+re-derives pattern copy independently (confirmed by direct read, matching ADR-0156 §07 §4/§8's own
+requirement). The compact summary's "View patterns →" link resolves to the exact real
+`?periodId=<id>&tab=patterns` URL (asserted on the actual rendered `href`, not the string-builder
+in isolation) and is correctly omitted entirely when no pattern is surfaceable (confirmed with a
+real sparse fixture, not assumed from the component's own conditional alone). The existing,
+previously-disclosed repeated-card behavior (a pattern can render in both "Strongest patterns" and
+its own family section) is unchanged and not treated as a new defect, per the brief's own §14
+instruction.
+
+**15. Assistant Coach excerpt — separate from deterministic patterns, verified against a real weekly
+review row.** A real `AiAdvisorReview`(`WEEKLY_TEAM_REVIEW`, `SUCCEEDED`) plus a real
+`AiAdvisorInsight` (`RECURRING_PATTERN`) renders the "Assistant Coach · Latest weekly review" card,
+separately labelled, alongside the deterministic patterns — confirmed the deterministic Pressing
+pattern still renders identically whether or not this card is present, and the review link
+preserves the real organisation/team identity (`/o/<orgSlug>/teams/<teamId>/review`). With no
+succeeded weekly review at all, the card is simply absent — no "AI unavailable" placeholder, no
+negative deterministic conclusion implied, matching ADR-0156 §06 §7/§8. Opening the Patterns tab
+makes zero AI provider calls in either case — confirmed by construction: `getTeamSeasonProfile()`/
+`buildTeamSeasonProfile()`/`presentPattern()` have no AI SDK import anywhere in their call chain,
+and the weekly-excerpt read is a plain `db.aiAdvisorInsight.findMany()` against already-persisted
+rows, never a new generation request.
+
+**16. Season selection and navigation — verified, including the two fixed defects above.**
+`TeamPeriodSelector`'s `onChange` handler (real `fireEvent.change` on the rendered `<select>`, not
+an assumed call) produces exactly `router.push("/teams/<teamId>?periodId=<newId>&tab=patterns")` —
+preserving the existing `tab` parameter via the existing `URLSearchParams` merge, now correctly
+surviving the redirect shim after item 7's fix. Direct URL `?tab=patterns` selects the Patterns tab
+on initial load (`initialTab` correctly seeds `TeamDetail`'s local `activeTab` state) — confirmed
+by asserting the Patterns tab's own content renders without any click, not merely that a tab button
+exists. Per the brief's own "important implementation detail": `TeamDetail` uses local `useState`
+for `activeTab` — a plain client-side tab click (e.g. Squad → Patterns) does **not** update the
+URL; only the initial server-rendered value and the season-selector's own navigation do. This
+record does not treat that as a defect — it is the same established pattern every other Team
+Detail tab already uses, not something AU-E7 introduced or is asked to change.
+
+**17. Cross-surface navigation — real links, no invented destination.** The real Team Detail →
+Teams overview link ("All teams"), Team Detail → Group link, and Team Detail ↔ previous/next team
+links are unchanged and real. No Season Review → Team Patterns link exists anywhere in the
+production navigation, and this record does not invent one — consistent with item 3's own
+ownership correction. Browser Back / full cross-route (Today, League → Team Detail) continuity was
+not exercised — no e2e spec exists for Team Detail (confirmed by inspection, `e2e/` has none) —
+recorded as `UNVERIFIED`, matching `AU-B3a`/`AU-E1`/`AU-E3`'s own precedent for this exact gap.
+
+**18. Responsive, accessibility, and authenticated browser verification: not performed by this PR,
+and not available as a local substitute — same reasoning as `AU-E3`/`AU-B3a`/`AU-E1`.** No deployed
+Test-slot preview exists for this PR's branch. This record distinguishes: (1) pure
+classifier/builder/presentation unit tests — `PASS` (pre-existing, unmodified); (2) the new
+real-database route-integration tests (items 5, 6, 7, 9-16 above) — `PASS`; (3) pre-existing
+component-level rendering tests (`team-patterns-tab.test.tsx`, `team-season-pattern-summary
+.test.tsx`), unmodified — `PASS`; (4) desktop/mobile/narrow viewport, dark/light theme, keyboard
+operability, and full accessibility-semantics verification of the *complete* Team Detail
+composition — not independently re-verified by this PR, `PARTIAL` (scoped to what the existing
+Touchline component suite already establishes); (5) actual authenticated production-route browser
+verification — `UNVERIFIED`, not claimed.
+
+**19. Visual Authority governance.** This PR touches two production route files
+(`src/app/(app)/o/[orgSlug]/teams/[teamId]/page.tsx`, `src/app/(app)/teams/[teamId]/page.tsx`)
+plus new tests and this documentation — it does not touch `team-patterns-tab.tsx` or any other
+file named in a Gate E W3 candidate's `componentOwners`, a UI Lab candidate route,
+`candidate_manifest.json`, or `capture-attestation.json`. Per ADR-0159, a PR touching none of
+these should report the gate's own `NOT_APPLICABLE` outcome — see the PR description for the
+actual recorded result on this PR's HEAD. This record does not self-approve and does not post
+`/visual-approve`/`/visual-reject`.
+
+**20. Final adoption-unit verdict:**
+
+| Dimension | Verdict |
+|---|---|
+| Production surface identified correctly (Team Detail, not Season Review) | `PASS` (corrected Gate F's own target wording) |
+| Team/league-season identity and tenant isolation | `PASS` |
+| Canonical completed-match eligibility (`SCHEDULED` status + `REPORTED`/`LOCKED` report) | `PASS` |
+| Recent/earlier window derivation (latest 4 eligible, never cross-season) | `PASS` |
+| Confidence classification (`classifyThemeConfidence()`, real DB path) | `PASS` |
+| Trajectory classification (`classifyRateTrajectory()`, real DB path, GATE-E-W3-E07-TWO-WINDOWS numbers reproduced) | `PASS` |
+| E07-TWO-WINDOWS base presentation | `PASS` |
+| E07-INSUFFICIENT empty state, distinct from zero-completed-matches | `PASS` |
+| Invalid/cross-organisation `periodId` safety | `FAIL` found, **fixed** in this PR |
+| Season-change navigation (Team Detail's own redirect shim) | `FAIL` found, **fixed** in this PR |
+| Identical navigation defect in the Teams-overview shim | `FAIL`, disclosed, not fixed — issue #900 |
+| Compact summary / deep Patterns tab consistency | `PASS` |
+| Assistant Coach excerpt separation, zero AI calls to render | `PASS` |
+| Cross-surface navigation (no invented Season Review destination) | `PASS` |
+| Full cross-route Back/continuity | `UNVERIFIED` — no e2e spec exists |
+| Responsive / full accessibility matrix (complete composition) | `PARTIAL` |
+| Authenticated production-route browser verification | `UNVERIFIED` — no deployed Test-slot preview existed for this PR's branch |
+| Per-window observation-count breakdown | out of scope — undesigned `NEW_CAPABILITY`, not implemented |
+| **Overall AU-E7 base-surface verdict** | **`PARTIAL`** |
+
+The `PARTIAL` verdict reflects two real defects this PR found **and fixed** (items 6-7), one
+identical real defect disclosed but left for a separately-owned surface (item 8, issue #900), and
+the same standard browser-verification/cross-route-continuity disclosure gaps already established
+as acceptable by `AU-E3`/`AU-B3a`/`AU-E1`'s own precedent. It does not mean the Team Season Profile
+domain layer itself is defective — the domain layer (confidence, trajectory, pattern families) was
+`ALREADY_CONFORMANT` and needed no correction; both fixed defects were in route-level navigation
+code, not in the ADR-0156 domain modules. The **complete** E07 scenario (base + per-window
+breakdown) remains `PARTIAL` for an additional, independent reason beyond this unit's own base
+verdict: the per-window breakdown is real UI Lab design work with no production contract field or
+implementation at all, and this PR does not change that.
+
+**21. Slice G1 completion note.** With this unit merged, all eleven Slice G1 adoption units
+(`AU-A1`, `AU-A2`, `AU-A8`, `AU-D1a`, `AU-D2`, `AU-D5`, `AU-D6a`, `AU-E1`, `AU-B3a`, `AU-E3` base,
+`AU-E7` base) have landed. Slice G1 is complete **within its own defined scope** — every deferred
+capability named above (the `AU-E7` per-window breakdown, the `AU-E3` comparator, `AU-B4`'s
+historical-pattern half) and every open correctness issue each unit disclosed (#842, #859, #860,
+#862, #865, #890, #894, #896, #897, #899, #900) remain open and are **not** resolved by Slice G1's
+completion. Gate G as a whole is **not** complete — Slices G2 (shared injection-seam prerequisite)
+through G13 remain. The next planned slice is G2.
