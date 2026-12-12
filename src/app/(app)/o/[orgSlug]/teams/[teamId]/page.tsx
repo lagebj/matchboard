@@ -94,8 +94,13 @@ export default async function TeamDetailPage({ params, searchParams }: TeamPageP
     orderBy: { startDate: "desc" },
     select: { id: true, name: true, startDate: true, endDate: true },
   });
-  const selectedLeagueSeasonId = periodId ?? leagueSeasons[0]?.id ?? null;
-  const selectedLeagueSeason = selectedLeagueSeasonId ? leagueSeasons.find((s) => s.id === selectedLeagueSeasonId) ?? null : null;
+  // An unresolvable or cross-organisation `periodId` must never be passed through as-is (Gate G
+  // AU-E7): `getTeamsResultsOverview()` throws for an id that doesn't resolve under this tenant,
+  // which previously crashed this route instead of falling back safely. Resolve from the
+  // already tenant-scoped `leagueSeasons` array first, matching Season Review's own established
+  // fallback (`src/app/(app)/o/[orgSlug]/season/page.tsx`) -- no URL canonicalization occurs.
+  const selectedLeagueSeason = (periodId ? leagueSeasons.find((s) => s.id === periodId) : undefined) ?? leagueSeasons[0] ?? null;
+  const selectedLeagueSeasonId = selectedLeagueSeason?.id ?? null;
 
   const teamRecord = selectedLeagueSeasonId
     ? (await getTeamsResultsOverview(selectedLeagueSeasonId, ctx.orgFilter)).rows.find((r) => r.teamId === team.id) ?? null
