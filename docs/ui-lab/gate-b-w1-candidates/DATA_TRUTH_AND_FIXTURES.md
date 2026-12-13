@@ -37,7 +37,12 @@ Gate B fixture or rendered page. Enforced by a case-insensitive substring test i
   Not fixture-injectable today — the same class of gap Gate A's W4 disclosed for
   `AssistantCoachHypothesisPanel` (W4-BLK-10). B01/B04 instead compose `TouchlinePlanningPitch`
   (read-only) directly, the same pattern Gate A's A07 already established for exactly this
-  reason.
+  reason. *Later status (Gate G Slice G2, 2026-12-13 — appended, the finding above is the
+  historical Gate B W1 condition and is left as written):* the production `MatchTacticsPanel` now
+  has a typed `injection` seam (`match-tactics-panel-injection.ts`) covering its reads, mutations
+  and nested controls, removing this technical blocker. B01/B04 have **not** been changed to mount
+  it — that adoption is later `AU-B1` work (`docs/architecture/experience-convergence/GATE_G_STATUS.md`
+  §Slice G2).
 - **`PlanVsRealityPanel`** — calls `getRotationVsActualAction(matchId, teamId)`, a real server
   action, on mount. No production equivalent exists that renders from a plain `RotationVsActualSummary`
   prop. Omitted from B04 rather than re-implemented with a parallel, divergent presentation.
