@@ -21,7 +21,7 @@ merges.
 | `AU-E3` (base only) | G1 | `MERGED` | [#898](https://github.com/lagebj/matchboard/pull/898) @ `42a99f48cbd2cf4f5db4a19b94bc171272d46609` | Season Review evidence stories, base surface only (`GATE-E-W3-E03-SPARSE`, `GATE-E-W3-E03-RICH`). `ALREADY_CONFORMANT` for the real production Season Review route/selector/components. The season-over-season comparator half of E03 remains a separate, technically undesigned `NEW_CAPABILITY` and is **not** implemented here. Three real, disclosed-not-fixed source-data gaps found and filed as issues #896/#897/#899. Overall AU-E3 base verdict `PARTIAL` — see "AU-E3" below. |
 | `AU-E7` (base only) | G1 | `MERGED` | [#901](https://github.com/lagebj/matchboard/pull/901) @ `05b94d0ebaf248617b456a0ef7743d833b359ebd` | Team Season Patterns / Team Detail Patterns tab conformance (`GATE-E-W3-E07-TWO-WINDOWS`, `GATE-E-W3-E07-INSUFFICIENT`). `ALREADY_CONFORMANT` for the real production Team Season Profile domain layer and Team Detail presentation. Corrected the Gate F target wording ("Season Review seasonal themes") against the real ownership chain — the production surface is Team Detail's own Patterns tab, not a Season Review tab. Found and fixed three real, previously-undetected navigation defects: an invalid/cross-organisation `periodId` crashed the route instead of falling back safely; the Team Detail season-change redirect shim silently dropped its own query string; and ordinary season selection used an organisation-unscoped path that redirected a coach with more than one eligible organisation membership to `/organisations` instead of preserving Team Detail's own already-known organisation context. A fourth, identical pair of defects in the sibling Teams-overview redirect/selector was disclosed and extended into issue #900, not fixed here (out of this unit's named ownership). The per-window breakdown half remains a separate, technically undesigned `NEW_CAPABILITY`, **not** implemented here. Overall AU-E7 base verdict `PARTIAL` — see "AU-E7" below. |
 | G2 / `MatchTacticsPanel` seam | G2 | `MERGED` | [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109` | First of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `MatchTacticsPanel` and its three nested controls (`AbsenceControl`, `AddPlayerDialog`, `FormationLibraryDrawer`); production behavior unchanged except one disclosed same-branch fix (failed initial load now reachable as an error + Retry state instead of an indefinite "Loading…"). Disclosed-not-fixed: issue [#902](https://github.com/lagebj/matchboard/issues/902). Merged 2026-12-13. See "Slice G2" below. |
-| G2 / `PlannedPlayingTimePanel` seam | G2 | `IMPLEMENTED_AWAITING_REVIEW` | this PR | Second of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `PlannedPlayingTimePanel`; production self-fetch behavior unchanged. See "Slice G2" below. |
+| G2 / `PlannedPlayingTimePanel` seam | G2 | `IMPLEMENTED_AWAITING_REVIEW` | [#904](https://github.com/lagebj/matchboard/pull/904) | Second of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `PlannedPlayingTimePanel`; production self-fetch behavior unchanged. See "Slice G2" below. |
 
 **Slice G1 reconciliation (2026-12-13):** PR #901 (`AU-E7` base) merged on 2026-12-12 as
 `05b94d0ebaf248617b456a0ef7743d833b359ebd`, overall `AU-E7` base verdict `PARTIAL` (unchanged —
@@ -3760,7 +3760,7 @@ Slice G2 is **not** complete until all seven have landed.
 | # | G2 work item (production owner) | Status | PR |
 |---|---|---|---|
 | 1 | `MatchTacticsPanel` (`src/components/matches/match-tactics-panel.tsx`) | `MERGED` | [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109` |
-| 2 | `PlannedPlayingTimePanel` (`src/components/matches/match-detail/planned-playing-time-panel.tsx`) | `IMPLEMENTED_AWAITING_REVIEW` | this PR |
+| 2 | `PlannedPlayingTimePanel` (`src/components/matches/match-detail/planned-playing-time-panel.tsx`) | `IMPLEMENTED_AWAITING_REVIEW` | [#904](https://github.com/lagebj/matchboard/pull/904) |
 | 3 | `CoachingIntentSelector` | `PENDING` | — |
 | 4 | `MatchFormatOverrideControls` | `PENDING` | — |
 | 5 | `CompletedMatchAdvisorPanel` | `PENDING` | — |
@@ -3938,7 +3938,7 @@ associated with its `<select>`.
 
 ### G2 / `PlannedPlayingTimePanel` — injection seam
 
-**Status:** `IMPLEMENTED_AWAITING_REVIEW` — this PR, not yet merged. Do not mark this item merged,
+**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#904](https://github.com/lagebj/matchboard/pull/904), not yet merged. Do not mark this item merged,
 `AU-B1` ready, or Slice G2 complete until it actually merges.
 
 **1. Exact scope.** Only the `PlannedPlayingTimePanel` seam. `PlannedPlayingTimePanel` has no
