@@ -16,7 +16,7 @@ import {
 
 type Tab = "player" | "guest";
 
-type PlayerCandidate = {
+export type PlayerCandidate = {
   playerId: string;
   firstName: string;
   lastName: string | null;
@@ -24,10 +24,45 @@ type PlayerCandidate = {
   currentRoundTeamName: string | null;
 };
 
-type GuestCandidate = {
+export type GuestCandidate = {
   guestPlayerId: string;
   name: string;
   sourceLabel: string | null;
+};
+
+type AddResult = { success: true; assignmentId: string } | { success: false; error: string };
+
+/**
+ * Gate G G2 injection seam: every operation this dialog performs, with the same parameters and
+ * result shapes as the production Server Actions it otherwise calls. All five are required
+ * together — supplying `operations` replaces the production path entirely (no per-operation
+ * fallback), so an injected dialog can never load real candidates or create a real Player/Guest
+ * record. Used by `MatchTacticsPanel`'s injected mode; omitted by every production call site.
+ */
+export type AddPlayerDialogOperations = {
+  /** Production: `getLeagueMatchHelperCandidatesAction`. */
+  getHelperCandidates: (matchId: string) => Promise<PlayerCandidate[]>;
+  /** Production: `getLeagueMatchGuestCandidatesAction`. */
+  getGuestCandidates: (matchId: string) => Promise<GuestCandidate[]>;
+  /** Production: `addLeagueMatchHelperAction` (always `provenance: "MATCH_DAY_ADDITION"` here). */
+  addHelper: (input: { matchId: string; playerId: string; provenance: "MATCH_DAY_ADDITION" }) => Promise<AddResult>;
+  /** Production: `addLeagueMatchGuestAction`. */
+  addGuest: (input: { matchId: string; guestPlayerId: string; skipRoundRegistration: boolean }) => Promise<AddResult>;
+  /** Production: `createAndAddMatchGuestAction`. */
+  createAndAddGuest: (input: {
+    matchId: string;
+    name: string;
+    sourceLabel: string | null;
+    note: string | null;
+  }) => Promise<{ success: true; assignmentId: string; guestPlayerId: string } | { success: false; error: string }>;
+};
+
+const PRODUCTION_OPERATIONS: AddPlayerDialogOperations = {
+  getHelperCandidates: (matchId) => getLeagueMatchHelperCandidatesAction(matchId),
+  getGuestCandidates: (matchId) => getLeagueMatchGuestCandidatesAction(matchId),
+  addHelper: (input) => addLeagueMatchHelperAction(input),
+  addGuest: (input) => addLeagueMatchGuestAction(input),
+  createAndAddGuest: (input) => createAndAddMatchGuestAction(input),
 };
 
 type AddPlayerDialogProps = {
@@ -35,9 +70,12 @@ type AddPlayerDialogProps = {
   isOpen: boolean;
   onClose: () => void;
   onAdded: () => void;
+  /** Optional injected operations (see `AddPlayerDialogOperations`). Absent = production Server Actions. */
+  operations?: AddPlayerDialogOperations;
 };
 
-export function AddPlayerDialog({ matchId, isOpen, onClose, onAdded }: AddPlayerDialogProps) {
+export function AddPlayerDialog({ matchId, isOpen, onClose, onAdded, operations }: AddPlayerDialogProps) {
+  const ops = operations ?? PRODUCTION_OPERATIONS;
   const [activeTab, setActiveTab] = useState<Tab>("player");
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -67,7 +105,7 @@ export function AddPlayerDialog({ matchId, isOpen, onClose, onAdded }: AddPlayer
     if (tab === "player" && playerCandidates === null) {
       setLoadingCandidates(true);
       startTransition(async () => {
-        const result = await getLeagueMatchHelperCandidatesAction(matchId);
+        const result = await ops.getHelperCandidates(matchId);
         setPlayerCandidates(result);
         setLoadingCandidates(false);
       });
@@ -75,7 +113,7 @@ export function AddPlayerDialog({ matchId, isOpen, onClose, onAdded }: AddPlayer
     if (tab === "guest" && guestCandidates === null) {
       setLoadingCandidates(true);
       startTransition(async () => {
-        const result = await getLeagueMatchGuestCandidatesAction(matchId);
+        const result = await ops.getGuestCandidates(matchId);
         setGuestCandidates(result);
         setLoadingCandidates(false);
       });
@@ -92,7 +130,7 @@ export function AddPlayerDialog({ matchId, isOpen, onClose, onAdded }: AddPlayer
   function handleAddPlayer(playerId: string) {
     setError(null);
     startTransition(async () => {
-      const result = await addLeagueMatchHelperAction({ matchId, playerId, provenance: "MATCH_DAY_ADDITION" });
+      const result = await ops.addHelper({ matchId, playerId, provenance: "MATCH_DAY_ADDITION" });
       if (!result.success) {
         setError(result.error);
         return;
@@ -105,7 +143,7 @@ export function AddPlayerDialog({ matchId, isOpen, onClose, onAdded }: AddPlayer
   function handleAddGuest(guestPlayerId: string) {
     setError(null);
     startTransition(async () => {
-      const result = await addLeagueMatchGuestAction({ matchId, guestPlayerId, skipRoundRegistration: true });
+      const result = await ops.addGuest({ matchId, guestPlayerId, skipRoundRegistration: true });
       if (!result.success) {
         setError(result.error);
         return;
@@ -123,7 +161,7 @@ export function AddPlayerDialog({ matchId, isOpen, onClose, onAdded }: AddPlayer
     }
     setError(null);
     startTransition(async () => {
-      const result = await createAndAddMatchGuestAction({
+      const result = await ops.createAndAddGuest({
         matchId,
         name: trimmed,
         sourceLabel: newGuestSource.trim() || null,

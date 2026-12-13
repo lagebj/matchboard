@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { MatchTacticsPanel } from "../match-tactics-panel";
+import * as lineupActions from "@/app/(app)/matches/lineup-actions";
+import * as suggestActions from "@/app/(app)/matches/suggest-actions";
+import * as teamConfigurationActions from "@/domain/team-configuration/actions";
+import * as matchInsightsActions from "@/app/(app)/matches/match-insights-actions";
 
 // Regression coverage: AbsenceControl (production consistency pass item #3, wired into the
 // Round Board via `AbsenceControl` since #362) was never re-mounted onto the Squad list after
@@ -269,5 +273,85 @@ describe("MatchTacticsPanel — real completed-match evidence (C06-B)", () => {
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => expect(within(dialog).getByText("Nora Dahl")).toBeInTheDocument());
     expect(within(dialog).getByText("Played here in 1 match (60 min)")).toBeInTheDocument();
+  });
+});
+
+// Gate G G2 (MatchTacticsPanel injection seam): with no `injection` prop — every real production
+// call site — the panel must still read and mutate through the real Server Action modules (mocked
+// here at the module boundary), refresh exactly as before, and surface their errors. The injected
+// path has its own suite (`match-tactics-panel-injected.test.tsx`).
+describe("MatchTacticsPanel — production mode (no injection) after the G2 seam", () => {
+  function productionSelections() {
+    return [
+      { playerId: "p1", playerName: "Emil Berg", role: "CORE", primaryPosition: "CM", secondaryPosition: null, coreTeamName: "Hvit", absenceReason: null as string | null, source: "planned" as const },
+      { playerId: "p3", playerName: "Ida Moe", role: "CORE", primaryPosition: "CM", secondaryPosition: null, coreTeamName: "Hvit", absenceReason: null as string | null, source: "planned" as const },
+    ];
+  }
+
+  function renderProductionPanel() {
+    return render(
+      <MatchTacticsPanel
+        matchId="m1"
+        teamId="t1"
+        teamName="Hvit"
+        gameFormat="SEVEN_A_SIDE"
+        planningEditable={true}
+        selections={productionSelections()}
+      />,
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getMatchLineupMock.mockImplementation(async () => lineupWithTwoSlots);
+  });
+
+  it("loads formation data, lineup, kit colour and Match Insights through the production Server Actions", async () => {
+    renderProductionPanel();
+
+    await screen.findByRole("button", { name: /Emil B\. — ST/i });
+    expect(suggestActions.getSuggestFormationData).toHaveBeenCalledWith("m1");
+    expect(getMatchLineupMock).toHaveBeenCalledWith("m1", "t1");
+    expect(teamConfigurationActions.fetchTeamConfiguration).toHaveBeenCalledWith("t1");
+    expect(matchInsightsActions.getMatchInsightsAction).toHaveBeenCalledWith("m1");
+  });
+
+  it("assigns a player through the production assignPlayerToSlot action, then re-reads the lineup and Match Insights", async () => {
+    renderProductionPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Empty slot: CM/i }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Ida Moe/ }));
+
+    await waitFor(() => expect(lineupActions.assignPlayerToSlot).toHaveBeenCalledWith("assignment-2", "p3"));
+    await waitFor(() => expect(getMatchLineupMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(matchInsightsActions.getMatchInsightsAction).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows a production mutation failure and keeps the current lineup on screen", async () => {
+    vi.mocked(lineupActions.assignPlayerToSlot).mockRejectedValueOnce(new Error("Planning is closed for this match."));
+    renderProductionPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Empty slot: CM/i }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Ida Moe/ }));
+
+    await screen.findByText("Planning is closed for this match.");
+    expect(screen.getByRole("button", { name: /Emil B\. — ST/i })).toBeInTheDocument();
+    // No refresh after a failed mutation.
+    expect(getMatchLineupMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a failed initial load with Retry (not an indefinite loading message), and Retry re-runs the production load", async () => {
+    vi.mocked(suggestActions.getSuggestFormationData).mockRejectedValueOnce(new Error("Match not found"));
+    renderProductionPanel();
+
+    await screen.findByText("Match not found");
+    expect(screen.queryByText(/Loading formation data/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await screen.findByRole("button", { name: /Emil B\. — ST/i });
+    expect(suggestActions.getSuggestFormationData).toHaveBeenCalledTimes(2);
   });
 });

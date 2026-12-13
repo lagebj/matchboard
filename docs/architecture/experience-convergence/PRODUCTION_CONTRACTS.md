@@ -175,6 +175,7 @@ stays conditional regardless of how approved its visual design is.
 - **Owners:** `src/components/matches/match-detail/*` (`match-identity-card.tsx`, `match-preparation-widget.tsx`), `src/components/touchline/pitch/touchline-planning-pitch.tsx`.
 - **Design authority:** `OWNER_APPROVED` (PR #790/#805/#808, PR_COMMENT).
 - **Current state:** real, unmodified production components already own this domain. `MatchTacticsPanel`, `PlannedPlayingTimePanel`, `CoachingIntentSelector`, `MatchFormatOverrideControls`, `CompletedMatchAdvisorPanel` are self-fetching/self-mutating and not fixture-injectable, so this wave could not demonstrate them directly.
+  - **Later status (Gate G Slice G2, 2026-12-13):** `MatchTacticsPanel` now has a typed, atomic `injection` seam (including its nested `AbsenceControl`/`AddPlayerDialog`/`FormationLibraryDrawer`) — the technical prerequisite only; PR #903 open, `IMPLEMENTED_AWAITING_REVIEW` (see `GATE_G_STATUS.md` §Slice G2). The other four panels named above are still self-fetching with no seam. No Gate B scenario has adopted the real panel yet — that remains `AU-B1` work.
 - **Target behavior:** no behavior change; adopt the approved composition.
 - **Domain contract:** unchanged.
 - **Classification:** `PRESENTATION_ADOPTION`.

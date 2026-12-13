@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, usePathname } from "next/navigation";
-import { useState, useTransition, useCallback, useEffect } from "react";
+import { useState, useTransition, useCallback, useEffect, useMemo, useRef } from "react";
 import { cn } from "@/lib/cn";
 import { PlayerPicker } from "@/components/formations/player-picker";
 import { TouchlineButton, TouchlinePlanningPitch, buildPlanningPitchSlotsFromFormationSlots, buildPlanningPitchAssignments } from "@/components/touchline";
@@ -25,37 +25,183 @@ import { AddPlayerDialog } from "@/components/matches/add-player-dialog";
 import { AbsenceControl } from "@/components/matches/absence-control";
 import { FormationLibraryDrawer } from "@/components/matches/formation-library-drawer";
 import type { GameFormat } from "@/generated/prisma/client";
+import type { FormationSuggestion } from "@/lib/formations/suggest";
+import {
+  assertMatchTacticsInjection,
+  type MatchTacticsFormationOption,
+  type MatchTacticsInjection,
+  type MatchTacticsLineup,
+  type MatchTacticsMutationOperations,
+  type MatchTacticsNestedControlOperations,
+  type MatchTacticsReadOperations,
+} from "@/components/matches/match-tactics-panel-injection";
 
-type LineupData = {
-  id: string;
-  status: string;
-  formationId: string | null;
-  formationSnapshot: unknown;
-  benchPlayerIds: string[];
-  notes: string | null;
-  formation: {
-    id: string;
-    name: string;
-    gameFormat: string;
-    slots: {
-      id: string;
-      gridX: number;
-      gridY: number;
-      label: string;
-      shortLabel: string;
-      roleType: string;
-      acceptedPositionIds: unknown;
-      sortOrder: number;
-    }[];
-  } | null;
-  assignments: {
-    id: string;
-    slotId: string;
-    playerId: string | null;
-    locked: boolean;
-    source: string;
-  }[];
+type LineupData = MatchTacticsLineup;
+
+// --- Production data/action source (Gate G G2) --------------------------------------------------
+// The panel's default source: the existing Server Actions, loaded lazily exactly as before. The
+// Server Actions remain the sole authority for authentication, organisation scope, planning
+// boundary, eligibility and persistence — nothing here re-implements any of it.
+
+/** A persisted lineup as the Server Actions return it (`benchPlayerIds` is a Prisma `Json`). */
+type PersistedLineup = Omit<MatchTacticsLineup, "benchPlayerIds"> & { benchPlayerIds: unknown };
+
+/** Normalizes a Server Action lineup result into the panel's single lineup representation. */
+function normalizeLineup(lineup: PersistedLineup): MatchTacticsLineup {
+  const benchPlayerIds = Array.isArray(lineup.benchPlayerIds)
+    ? lineup.benchPlayerIds.filter((id): id is string => typeof id === "string")
+    : [];
+  return { ...lineup, benchPlayerIds };
+}
+
+const PRODUCTION_READS: MatchTacticsReadOperations = {
+  async getSuggestFormationData(matchId) {
+    const { getSuggestFormationData } = await import("@/app/(app)/matches/suggest-actions");
+    const data = await getSuggestFormationData(matchId);
+    return { formations: data.formations, suggestion: data.suggestion };
+  },
+  async getMatchLineup(matchId, teamId) {
+    const { getMatchLineup } = await import("@/app/(app)/matches/lineup-actions");
+    const lineup = await getMatchLineup(matchId, teamId);
+    return lineup ? normalizeLineup(lineup) : null;
+  },
+  async getTeamKitColor(teamId) {
+    const { fetchTeamConfiguration } = await import("@/domain/team-configuration/actions");
+    const config = await fetchTeamConfiguration(teamId);
+    return config?.kitColor ?? null;
+  },
+  async getMatchInsights(matchId) {
+    const { getMatchInsightsAction } = await import("@/app/(app)/matches/match-insights-actions");
+    return getMatchInsightsAction(matchId);
+  },
+  async suggestLineupForMatch(matchId, formationId) {
+    const { suggestLineupForMatch } = await import("@/app/(app)/matches/suggest-actions");
+    return suggestLineupForMatch(matchId, formationId);
+  },
 };
+
+const PRODUCTION_ACTIONS: MatchTacticsMutationOperations = {
+  async createMatchLineup(data) {
+    const { createMatchLineup } = await import("@/app/(app)/matches/lineup-actions");
+    return normalizeLineup(await createMatchLineup(data));
+  },
+  async changeMatchLineupFormation(lineupId, formationId) {
+    const { changeMatchLineupFormation } = await import("@/app/(app)/matches/lineup-actions");
+    return normalizeLineup(await changeMatchLineupFormation(lineupId, formationId));
+  },
+  async assignPlayerToSlot(assignmentId, playerId) {
+    const { assignPlayerToSlot } = await import("@/app/(app)/matches/lineup-actions");
+    await assignPlayerToSlot(assignmentId, playerId);
+  },
+  async removePlayerFromSlot(assignmentId) {
+    const { removePlayerFromSlot } = await import("@/app/(app)/matches/lineup-actions");
+    await removePlayerFromSlot(assignmentId);
+  },
+  async applySuggestedLineup(matchId, formationId, assignments, benchPlayerIds) {
+    const { applySuggestedLineup } = await import("@/app/(app)/matches/suggest-actions");
+    await applySuggestedLineup(matchId, formationId, assignments, benchPlayerIds);
+  },
+  async clearSuggestedAssignments(lineupId) {
+    const { clearSuggestedAssignments } = await import("@/app/(app)/matches/suggest-actions");
+    await clearSuggestedAssignments(lineupId);
+  },
+  async fillEmptySlots(lineupId) {
+    const { fillEmptySlots } = await import("@/app/(app)/matches/suggest-actions");
+    await fillEmptySlots(lineupId);
+  },
+  async generateIntegratedMatchPlan(matchId, formationId) {
+    const { generateIntegratedMatchPlanAction } = await import("@/app/(app)/matches/integrated-match-plan-actions");
+    return generateIntegratedMatchPlanAction(matchId, formationId);
+  },
+  async copyBestLineupToMatch(teamId, matchId) {
+    const { copyBestLineupToMatchAction } = await import("@/app/(app)/o/[orgSlug]/teams/[teamId]/best-lineup-actions/actions");
+    return copyBestLineupToMatchAction(teamId, matchId);
+  },
+};
+
+/** Injected-mode source: every call delegates to the caller's *current* injection (read through
+ * `getInjection`), so the bound object — and every callback/effect depending on it — stays stable
+ * even if the caller passes a new `injection` object identity on each render. Never touches a
+ * production module. */
+function bindInjectedOperations(getInjection: () => MatchTacticsInjection): {
+  reads: MatchTacticsReadOperations;
+  actions: MatchTacticsMutationOperations;
+  controls: MatchTacticsNestedControlOperations;
+  onSquadChanged: () => void | Promise<void>;
+} {
+  const reads = () => getInjection().reads;
+  const actions = () => getInjection().actions;
+  const controls = () => getInjection().controls;
+  return {
+    reads: {
+      getSuggestFormationData: (...args) => reads().getSuggestFormationData(...args),
+      getMatchLineup: (...args) => reads().getMatchLineup(...args),
+      getTeamKitColor: (...args) => reads().getTeamKitColor(...args),
+      getMatchInsights: (...args) => reads().getMatchInsights(...args),
+      suggestLineupForMatch: (...args) => reads().suggestLineupForMatch(...args),
+    },
+    actions: {
+      createMatchLineup: (...args) => actions().createMatchLineup(...args),
+      changeMatchLineupFormation: (...args) => actions().changeMatchLineupFormation(...args),
+      assignPlayerToSlot: (...args) => actions().assignPlayerToSlot(...args),
+      removePlayerFromSlot: (...args) => actions().removePlayerFromSlot(...args),
+      applySuggestedLineup: (...args) => actions().applySuggestedLineup(...args),
+      clearSuggestedAssignments: (...args) => actions().clearSuggestedAssignments(...args),
+      fillEmptySlots: (...args) => actions().fillEmptySlots(...args),
+      generateIntegratedMatchPlan: (...args) => actions().generateIntegratedMatchPlan(...args),
+      copyBestLineupToMatch: (...args) => actions().copyBestLineupToMatch(...args),
+    },
+    controls: {
+      absence: {
+        markMatchAbsence: (...args) => controls().absence.markMatchAbsence(...args),
+        clearMatchAbsence: (...args) => controls().absence.clearMatchAbsence(...args),
+      },
+      matchDayAdditions: {
+        getHelperCandidates: (...args) => controls().matchDayAdditions.getHelperCandidates(...args),
+        getGuestCandidates: (...args) => controls().matchDayAdditions.getGuestCandidates(...args),
+        addHelper: (...args) => controls().matchDayAdditions.addHelper(...args),
+        addGuest: (...args) => controls().matchDayAdditions.addGuest(...args),
+        createAndAddGuest: (...args) => controls().matchDayAdditions.createAndAddGuest(...args),
+      },
+      formationLibrary: {
+        getFormationsForFormat: (...args) => controls().formationLibrary.getFormationsForFormat(...args),
+        duplicateFormation: (...args) => controls().formationLibrary.duplicateFormation(...args),
+        archiveFormation: (...args) => controls().formationLibrary.archiveFormation(...args),
+        openFormationCreator: (...args) => controls().formationLibrary.openFormationCreator(...args),
+        openFormationEditor: (...args) => controls().formationLibrary.openFormationEditor(...args),
+      },
+    },
+    onSquadChanged: () => getInjection().onSquadChanged(),
+  };
+}
+
+type FormationOptionView = {
+  id: string;
+  name: string;
+  source: string;
+  slots: { id: string; gridX: number; gridY: number; label: string; shortLabel: string; roleType: string; acceptedPositionIds: string[]; sortOrder: number }[];
+};
+
+function toFormationOptionViews(formations: MatchTacticsFormationOption[]): FormationOptionView[] {
+  return formations.map((f) => ({
+    ...f,
+    slots: f.slots.map((s) => ({ ...s, id: s.id ?? `${s.gridX}-${s.gridY}` })),
+  }));
+}
+
+type FormationSuggestionView = { formationId: string; formationName: string; confidence: string; reasons: string[]; warnings: string[] };
+
+function toFormationSuggestionView(suggestion: FormationSuggestion | null): FormationSuggestionView | null {
+  return suggestion
+    ? {
+        formationId: suggestion.formationId,
+        formationName: suggestion.formationName,
+        confidence: suggestion.confidence,
+        reasons: suggestion.reasons,
+        warnings: suggestion.warnings,
+      }
+    : null;
+}
 
 type MatchTacticsPanelProps = {
   matchId: string;
@@ -88,6 +234,15 @@ type MatchTacticsPanelProps = {
    * every evidence surface exactly as it rendered before this prop existed.
    */
   positionUsageByPlayerId?: Record<string, PlayerMatchPositionUsage[]>;
+  /**
+   * Gate G G2 injection seam (`match-tactics-panel-injection.ts`). Omitted by every production
+   * call site — the panel then uses the existing Server Actions exactly as before. When supplied,
+   * every read, mutation and nested-control operation goes through it instead, atomically: no
+   * production Server Action is called and the route is never `router.refresh()`ed. The mode is
+   * fixed at mount; adding or removing `injection` on a mounted panel throws rather than switching
+   * data sources mid-life.
+   */
+  injection?: MatchTacticsInjection;
 };
 
 export function MatchTacticsPanel({
@@ -98,21 +253,54 @@ export function MatchTacticsPanel({
   planningEditable,
   positionUsageByPlayerId = {},
   selections,
+  injection,
 }: MatchTacticsPanelProps) {
   const router = useRouter();
   const pathname = usePathname();
   const [isPending, startTransition] = useTransition();
+
+  // Gate G G2: the execution mode is decided exactly once, at mount, and validated fail-closed.
+  const [isInjected] = useState(() => {
+    if (injection === undefined) return false;
+    assertMatchTacticsInjection(injection);
+    return true;
+  });
+  if (isInjected !== (injection !== undefined)) {
+    throw new Error(
+      "MatchTacticsPanel cannot switch between production and injected mode after mount; remount it (e.g. with a new key) instead.",
+    );
+  }
+  const injectionRef = useRef(injection);
+  useEffect(() => {
+    if (injection) assertMatchTacticsInjection(injection);
+    injectionRef.current = injection;
+  }, [injection]);
+  const injected = useMemo(
+    () => (isInjected ? bindInjectedOperations(() => injectionRef.current as MatchTacticsInjection) : null),
+    [isInjected],
+  );
+  const reads = injected?.reads ?? PRODUCTION_READS;
+  const actions = injected?.actions ?? PRODUCTION_ACTIONS;
+  // Injected `initialData` is read once (mount-time seed); `loaded` seeds every piece of state the
+  // production load sequence would otherwise fetch.
+  const [initialData] = useState(() => injection?.initialData ?? null);
+  const seeded = initialData?.status === "loaded" ? initialData : null;
+
   // ADR-0157 slice C8: formation library reachable without leaving the match ("Formations in
   // Tactics"). `/formations` itself remains the create/edit canvas (returnTo brings the coach
   // back here) -- only the discovery/select/duplicate/archive jobs move into this drawer.
   const [showFormationLibrary, setShowFormationLibrary] = useState(false);
-  const [lineup, setLineup] = useState<LineupData | null>(null);
-  const [formations, setFormations] = useState<{ id: string; name: string; source: string; slots: { id: string; gridX: number; gridY: number; label: string; shortLabel: string; roleType: string; acceptedPositionIds: string[]; sortOrder: number }[] }[]>([]);
-  const [selectedFormationId, setSelectedFormationId] = useState<string | null>(null);
-  const [suggestion, setSuggestion] = useState<{ formationId: string; formationName: string; confidence: string; reasons: string[]; warnings: string[] } | null>(null);
+  const [lineup, setLineup] = useState<LineupData | null>(() => seeded?.lineup ?? null);
+  const [formations, setFormations] = useState<FormationOptionView[]>(() =>
+    seeded ? toFormationOptionViews(seeded.formationData.formations) : [],
+  );
+  const [selectedFormationId, setSelectedFormationId] = useState<string | null>(() => seeded?.lineup?.formationId ?? null);
+  const [suggestion, setSuggestion] = useState<FormationSuggestionView | null>(() =>
+    seeded ? toFormationSuggestionView(seeded.formationData.suggestion) : null,
+  );
   const [lineupSuggestion, setLineupSuggestion] = useState<{ assignments: { slotId: string; playerId: string; source: string; locked: boolean; reasons: string[]; confidence: string }[]; benchPlayerIds: string[]; warnings: string[]; unfilledSlotIds: string[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(() => (initialData?.status === "failed" ? initialData.error : null));
+  const [loaded, setLoaded] = useState(() => seeded !== null);
   const [pickerState, setPickerState] = useState<{ assignmentId: string | null; slotId: string; slotLabel: string; acceptedPositions: BroadPosition[] } | null>(null);
   /** Touchline Design Atlas (ADR-0136, Phase 5): the "selected-player inspector" target
    * (`08_ROUTE_COMPOSITION_PLANNING_TACTICS.md §C`). Set from the same slot-click signal that
@@ -122,7 +310,9 @@ export function MatchTacticsPanel({
   /** Atlas Follow-up (05_SHIRT_IDENTITY_AND_TEAM_KIT_COLOR.md): resolved kit-colour hex for
    * `PitchShirtToken`s on the canonical planning pitch. Reuses the existing
    * `fetchTeamConfiguration()` action (Team Settings) rather than a new query. */
-   const [teamKitColor, setTeamKitColor] = useState<string | null>(null);
+   const [teamKitColor, setTeamKitColor] = useState<string | null>(() =>
+     seeded ? resolveKitColorSwatch(seeded.kitColor)?.hex ?? null : null,
+   );
    const [showAddPlayer, setShowAddPlayer] = useState(false);
 
   /** Eligible players for tactical selection — absent/no-show players are excluded.
@@ -176,24 +366,42 @@ export function MatchTacticsPanel({
   // AI Advisor panel. Refetched on every plan mutation via `refreshLineup` below (which already
   // runs after every mutation handler in this component) so deterministic insights stay current
   // without a page reload; AI enrichment freshness is decided server-side by `getMatchInsights()`.
-  const [matchInsights, setMatchInsights] = useState<MatchInsightsViewModel | null>(null);
+  const [matchInsights, setMatchInsights] = useState<MatchInsightsViewModel | null>(() => seeded?.matchInsights ?? null);
 
   const refreshMatchInsights = useCallback(async () => {
-    const { getMatchInsightsAction } = await import("@/app/(app)/matches/match-insights-actions");
-    const result = await getMatchInsightsAction(matchId);
-    if (result.success) setMatchInsights(result.viewModel);
-  }, [matchId]);
+    try {
+      const result = await reads.getMatchInsights(matchId);
+      if (result.success) setMatchInsights(result.viewModel);
+    } catch {
+      // Same as a `{ success: false }` result: keep the last good insights and the lineup.
+    }
+  }, [matchId, reads]);
 
   const refreshLineup = useCallback(async () => {
-    const { getMatchLineup } = await import("@/app/(app)/matches/lineup-actions");
-    const updated = await getMatchLineup(matchId, teamId);
-    if (updated) setLineup(updated as unknown as LineupData);
+    const updated = await reads.getMatchLineup(matchId, teamId);
+    if (updated) setLineup(updated);
     refreshMatchInsights();
-  }, [matchId, teamId, refreshMatchInsights]);
+  }, [matchId, teamId, reads, refreshMatchInsights]);
 
+  // Mount-time Match Insights read. Skipped only when injected `loaded` initial data already
+  // seeded the insights (re-read after every lineup change via `refreshLineup` either way).
+  const [insightsSeeded] = useState(() => seeded !== null);
   useEffect(() => {
+    if (insightsSeeded) return;
     refreshMatchInsights();
-  }, [refreshMatchInsights]);
+  }, [insightsSeeded, refreshMatchInsights]);
+
+  /** `selections` is caller-owned (the page's server component in production), so picking up a
+   * new absence or a match-day addition means asking the owner to re-derive it: production
+   * re-runs the server component (`router.refresh()`); injected mode calls the caller's own
+   * `onSquadChanged` and never refreshes the authenticated route. */
+  const refreshSquad = useCallback(async () => {
+    if (injected) {
+      await injected.onSquadChanged();
+      return;
+    }
+    router.refresh();
+  }, [injected, router]);
 
   /** After a Squad-row `AbsenceControl` mark/clear resolves: `selections` is a server-provided
    * prop (this component doesn't own that data), so picking up the new absence state means
@@ -201,37 +409,23 @@ export function MatchTacticsPanel({
   const handleAbsenceChanged = useCallback(() => {
     startTransition(async () => {
       await refreshLineup();
-      router.refresh();
+      await refreshSquad();
     });
-  }, [refreshLineup, router]);
+  }, [refreshLineup, refreshSquad]);
 
   const handleLoad = useCallback(() => {
     startTransition(async () => {
       try {
         setError(null);
-        const { getSuggestFormationData } = await import("@/app/(app)/matches/suggest-actions");
-        const { getMatchLineup } = await import("@/app/(app)/matches/lineup-actions");
-        const { fetchTeamConfiguration } = await import("@/domain/team-configuration/actions");
-        fetchTeamConfiguration(teamId)
-          .then((config) => setTeamKitColor(resolveKitColorSwatch(config?.kitColor ?? null)?.hex ?? null))
+        reads.getTeamKitColor(teamId)
+          .then((kitColor) => setTeamKitColor(resolveKitColorSwatch(kitColor)?.hex ?? null))
           .catch(() => setTeamKitColor(null));
-        const data = await getSuggestFormationData(matchId);
-        setFormations(
-          data.formations.map((f) => ({
-            ...f,
-            slots: f.slots.map((s) => ({ ...s, id: s.id ?? `${s.gridX}-${s.gridY}` })),
-          })),
-        );
-        setSuggestion(data.suggestion ? {
-          formationId: data.suggestion.formationId,
-          formationName: data.suggestion.formationName,
-          confidence: data.suggestion.confidence,
-          reasons: data.suggestion.reasons,
-          warnings: data.suggestion.warnings,
-        } : null);
-        const lineupData = await getMatchLineup(matchId, teamId);
+        const data = await reads.getSuggestFormationData(matchId);
+        setFormations(toFormationOptionViews(data.formations));
+        setSuggestion(toFormationSuggestionView(data.suggestion));
+        const lineupData = await reads.getMatchLineup(matchId, teamId);
         if (lineupData) {
-          setLineup(lineupData as unknown as LineupData);
+          setLineup(lineupData);
           setSelectedFormationId(lineupData.formationId);
         }
         setLoaded(true);
@@ -239,59 +433,59 @@ export function MatchTacticsPanel({
         setError(e instanceof Error ? e.message : "Failed to load formation data");
       }
     });
-  }, [matchId, teamId]);
+  }, [matchId, teamId, reads]);
 
+  // Production (and injected `loading`) run the load sequence on mount. Injected `failed` initial
+  // data deliberately does not — it starts in the error state and waits for Retry.
+  const [autoLoad] = useState(() => initialData === null || initialData.status === "loading");
   useEffect(() => {
-    if (!loaded) {
+    if (!loaded && autoLoad) {
       handleLoad();
     }
-  }, [loaded, handleLoad]);
+  }, [loaded, autoLoad, handleLoad]);
 
   const handleCreateLineup = useCallback(() => {
     if (!selectedFormationId) return;
     startTransition(async () => {
       try {
         setError(null);
-        const { createMatchLineup } = await import("@/app/(app)/matches/lineup-actions");
-        const result = await createMatchLineup({ matchId, teamId, formationId: selectedFormationId });
-        setLineup(result as unknown as LineupData);
+        const result = await actions.createMatchLineup({ matchId, teamId, formationId: selectedFormationId });
+        setLineup(result);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Failed to create lineup");
       }
     });
-  }, [matchId, teamId, selectedFormationId]);
+  }, [matchId, teamId, selectedFormationId, actions]);
 
   const handleSuggestLineup = useCallback(async () => {
     const formationId = lineup?.formationId;
     if (!formationId) return;
     try {
       setError(null);
-      const { suggestLineupForMatch } = await import("@/app/(app)/matches/suggest-actions");
-      const result = await suggestLineupForMatch(matchId, formationId);
+      const result = await reads.suggestLineupForMatch(matchId, formationId);
       setLineupSuggestion(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to suggest lineup");
     }
-  }, [matchId, lineup]);
+  }, [matchId, lineup, reads]);
 
   const handleApplySuggestion = useCallback(async () => {
     const formationId = lineup?.formationId;
     if (!formationId || !lineupSuggestion) return;
     try {
       setError(null);
-      const { applySuggestedLineup } = await import("@/app/(app)/matches/suggest-actions");
       const assignments = lineupSuggestion.assignments.map((a) => ({
         slotId: a.slotId,
         playerId: a.playerId,
         source: a.source === "suggested" ? ("SUGGESTED" as const) : ("MANUAL" as const),
       }));
-      await applySuggestedLineup(matchId, formationId, assignments, lineupSuggestion.benchPlayerIds);
+      await actions.applySuggestedLineup(matchId, formationId, assignments, lineupSuggestion.benchPlayerIds);
       setLineupSuggestion(null);
       await refreshLineup();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to apply suggestion");
     }
-  }, [matchId, lineup, lineupSuggestion, refreshLineup]);
+  }, [matchId, lineup, lineupSuggestion, refreshLineup, actions]);
 
   const handleGenerateIntegrated = useCallback(() => {
     const formationId = lineup?.formationId;
@@ -299,8 +493,7 @@ export function MatchTacticsPanel({
     startTransition(async () => {
       try {
         setError(null);
-        const { generateIntegratedMatchPlanAction } = await import("@/app/(app)/matches/integrated-match-plan-actions");
-        const result = await generateIntegratedMatchPlanAction(matchId, formationId);
+        const result = await actions.generateIntegratedMatchPlan(matchId, formationId);
         if (!result.success) {
           setError(result.error);
           return;
@@ -310,43 +503,40 @@ export function MatchTacticsPanel({
         setError(e instanceof Error ? e.message : "Failed to generate the integrated match plan");
       }
     });
-  }, [matchId, lineup, refreshLineup]);
+  }, [matchId, lineup, refreshLineup, actions]);
 
   const handleClearSuggestions = useCallback(() => {
     if (!lineup) return;
     startTransition(async () => {
       try {
         setError(null);
-        const { clearSuggestedAssignments } = await import("@/app/(app)/matches/suggest-actions");
-        await clearSuggestedAssignments(lineup.id);
+        await actions.clearSuggestedAssignments(lineup.id);
         await refreshLineup();
       } catch (e) {
         setError(e instanceof Error ? e.message : "Failed to clear suggestions");
       }
     });
-  }, [lineup, refreshLineup]);
+  }, [lineup, refreshLineup, actions]);
 
   const handleFillEmpty = useCallback(() => {
     if (!lineup) return;
     startTransition(async () => {
       try {
         setError(null);
-        const { fillEmptySlots } = await import("@/app/(app)/matches/suggest-actions");
-        await fillEmptySlots(lineup.id);
+        await actions.fillEmptySlots(lineup.id);
         await refreshLineup();
       } catch (e) {
         setError(e instanceof Error ? e.message : "Failed to fill slots");
       }
     });
-  }, [lineup, refreshLineup]);
+  }, [lineup, refreshLineup, actions]);
 
   const handleUseBestLineup = useCallback(() => {
     if (!lineup) return;
     startTransition(async () => {
       try {
         setError(null);
-        const { copyBestLineupToMatchAction } = await import("@/app/(app)/o/[orgSlug]/teams/[teamId]/best-lineup-actions/actions");
-        const result = await copyBestLineupToMatchAction(teamId, matchId);
+        const result = await actions.copyBestLineupToMatch(teamId, matchId);
         if (result.skipped > 0) {
           setError(`Applied ${result.applied} player(s) from the team's recommended lineup. ${result.skipped} player(s) skipped: ${result.skippedReasons.map((r: { reason: string }) => r.reason).join(', ')}`);
         } else {
@@ -357,7 +547,7 @@ export function MatchTacticsPanel({
         setError(e instanceof Error ? e.message : "Failed to apply recommended lineup");
       }
     });
-  }, [teamId, matchId, lineup, refreshLineup]);
+  }, [teamId, matchId, lineup, refreshLineup, actions]);
 
   const slots = (lineup?.formation?.slots ?? []).map((s) => ({
     id: s.id,
@@ -399,13 +589,12 @@ export function MatchTacticsPanel({
     if (!pickerState || !lineup) return;
     startTransition(async () => {
       try {
-        const { assignPlayerToSlot } = await import("@/app/(app)/matches/lineup-actions");
         if (pickerState.assignmentId) {
-          await assignPlayerToSlot(pickerState.assignmentId, playerId);
+          await actions.assignPlayerToSlot(pickerState.assignmentId, playerId);
         } else {
           const emptyAssignment = lineup.assignments.find((a) => a.slotId === pickerState.slotId && !a.playerId);
           if (emptyAssignment) {
-            await assignPlayerToSlot(emptyAssignment.id, playerId);
+            await actions.assignPlayerToSlot(emptyAssignment.id, playerId);
           }
         }
         setPickerState(null);
@@ -414,35 +603,20 @@ export function MatchTacticsPanel({
         setError(e instanceof Error ? e.message : "Failed to assign player");
       }
     });
-  }, [pickerState, lineup, refreshLineup]);
+  }, [pickerState, lineup, refreshLineup, actions]);
 
   const handleRemovePlayer = useCallback(() => {
     if (!pickerState?.assignmentId || !lineup) return;
     startTransition(async () => {
       try {
-        const { removePlayerFromSlot } = await import("@/app/(app)/matches/lineup-actions");
-        await removePlayerFromSlot(pickerState.assignmentId!);
+        await actions.removePlayerFromSlot(pickerState.assignmentId!);
         setPickerState(null);
         await refreshLineup();
       } catch (e) {
         setError(e instanceof Error ? e.message : "Failed to remove player");
       }
     });
-  }, [pickerState, lineup, refreshLineup]);
-
-  const _handleToggleLock = useCallback(() => {
-    if (!pickerState?.assignmentId || !lineup) return;
-    startTransition(async () => {
-      try {
-        const { toggleSlotLock } = await import("@/app/(app)/matches/lineup-actions");
-        await toggleSlotLock(pickerState.assignmentId!);
-        setPickerState(null);
-        await refreshLineup();
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Failed to toggle lock");
-      }
-    });
-  }, [pickerState, lineup, refreshLineup]);
+  }, [pickerState, lineup, refreshLineup, actions]);
 
   const handleChangeFormation = useCallback((formationId: string) => {
     if (!lineup) return;
@@ -459,17 +633,16 @@ export function MatchTacticsPanel({
           if (!confirmed) return;
         }
 
-        const { changeMatchLineupFormation } = await import("@/app/(app)/matches/lineup-actions");
-        const newLineup = await changeMatchLineupFormation(lineup.id, formationId);
+        const newLineup = await actions.changeMatchLineupFormation(lineup.id, formationId);
 
         setSelectedFormationId(formationId);
-        setLineup(newLineup as unknown as LineupData);
+        setLineup(newLineup);
         setLineupSuggestion(null);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Failed to change formation");
       }
     });
-  }, [lineup]);
+  }, [lineup, actions]);
 
   const assignedPlayerIds = new Set(
     lineup?.assignments?.filter((a) => a.playerId).map((a) => a.playerId!) ?? []
@@ -478,7 +651,10 @@ export function MatchTacticsPanel({
   // PlayerPicker classifies exact positional fit and orders candidates itself (ADR-0129 §04).
   const pickerCompatiblePlayers = pickerState ? playerPool : [];
 
-  if (!loaded) {
+  // A failed initial load (no lineup yet) shows the error + Retry below rather than an
+  // indefinite "Loading…" message (Gate G G2 — the failed-load state was previously unreachable
+  // because this check came first and ignored `error`).
+  if (!loaded && !error) {
     return (
       <Surface padding="lg">
         <SectionHeader title="Tactics" description={`Formation and lineup planning for ${teamName}.`} />
@@ -563,6 +739,7 @@ export function MatchTacticsPanel({
           currentFormationId={selectedFormationId}
           onSelect={(formationId) => setSelectedFormationId(formationId)}
           returnTo={pathname}
+          operations={injected?.controls.formationLibrary}
         />
       </Surface>
     );
@@ -583,9 +760,6 @@ export function MatchTacticsPanel({
   const currentAssignedPlayerInfo = currentAssignedPlayerId && !isConfirmed
     ? (() => { const p = playerPool.find((p) => p.id === currentAssignedPlayerId); return p ? { id: p.id, firstName: p.firstName, lastName: p.lastName, primaryPosition: p.primaryPosition } : null; })()
     : null;
-  const _isPickerLocked = pickerState?.assignmentId
-    ? lineup.assignments.find((a) => a.id === pickerState.assignmentId)?.locked ?? false
-    : false;
 
   return (
     <div className="flex flex-col gap-4">
@@ -663,6 +837,7 @@ export function MatchTacticsPanel({
           currentFormationId={lineup.formationId}
           onSelect={(formationId) => handleChangeFormation(formationId)}
           returnTo={pathname}
+          operations={injected?.controls.formationLibrary}
         />
 
         {lineupSuggestion && (
@@ -795,6 +970,7 @@ export function MatchTacticsPanel({
                               currentReason={s.absenceReason}
                               isLocked={isConfirmed}
                               onChanged={handleAbsenceChanged}
+                              actions={injected?.controls.absence}
                             />
                           </span>
                         ) : (
@@ -891,9 +1067,10 @@ export function MatchTacticsPanel({
           onAdded={() => {
             startTransition(async () => {
               await refreshLineup();
-              router.refresh();
+              await refreshSquad();
             });
           }}
+          operations={injected?.controls.matchDayAdditions}
         />
       )}
     </div>

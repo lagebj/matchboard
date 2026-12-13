@@ -8,12 +8,38 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { formatGameFormatShort } from "@/lib/formations/types";
 import type { GameFormat } from "@/generated/prisma/client";
 
-type LibraryFormation = {
+export type LibraryFormation = {
   id: string;
   name: string;
   gameFormat: string;
   source: string;
   slots: { id: string }[];
+};
+
+/**
+ * Gate G G2 injection seam: every read, mutation and navigation this drawer performs. All five are
+ * required together — supplying `operations` replaces the production path entirely (no
+ * per-operation fallback), so an injected drawer never calls the real formation CRUD Server
+ * Actions.
+ *
+ * Navigation is part of the contract on purpose: in production, "Create new formation" and "Edit"
+ * are plain links into the full-page formation builder (`/formations/new`,
+ * `/formations/[id]/edit`). A synthetic (fixture) formation id must never become a real production
+ * edit target, so in injected mode those two controls become buttons that call
+ * `openFormationCreator`/`openFormationEditor` instead of navigating — the caller decides what (if
+ * anything) that means in its own context.
+ */
+export type FormationLibraryOperations = {
+  /** Production: `getFormationsForFormat` (`@/app/(app)/rules/formation-actions`). */
+  getFormationsForFormat: (gameFormat: GameFormat) => Promise<LibraryFormation[]>;
+  /** Production: `duplicateFormation`. */
+  duplicateFormation: (formationId: string) => Promise<void>;
+  /** Production: `archiveFormation`. */
+  archiveFormation: (formationId: string) => Promise<void>;
+  /** Production: link to `/formations/new?gameFormat=…&returnTo=…`. */
+  openFormationCreator: (gameFormat: GameFormat) => void;
+  /** Production: link to `/formations/[formationId]/edit?returnTo=…`. */
+  openFormationEditor: (formationId: string) => void;
 };
 
 type FormationLibraryDrawerProps = {
@@ -28,6 +54,8 @@ type FormationLibraryDrawerProps = {
    * can reasonably host), but `returnTo` already round-trips the coach back here, so the
    * legacy `/formations` destination is never surfaced as an independent discoverability target. */
   returnTo: string;
+  /** Optional injected operations (see `FormationLibraryOperations`). Absent = production Server Actions and links. */
+  operations?: FormationLibraryOperations;
 };
 
 /**
@@ -43,19 +71,21 @@ export function FormationLibraryDrawer({
   currentFormationId,
   onSelect,
   returnTo,
+  operations,
 }: FormationLibraryDrawerProps) {
   const [formations, setFormations] = useState<LibraryFormation[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    import("@/app/(app)/rules/formation-actions").then(({ getFormationsForFormat }) =>
-      getFormationsForFormat(gameFormat).then(
-        (data) => setFormations(data as LibraryFormation[]),
-        (e) => setError(e instanceof Error ? e.message : "Failed to load formations"),
-      ),
+    const request: Promise<LibraryFormation[]> = operations
+      ? operations.getFormationsForFormat(gameFormat)
+      : import("@/app/(app)/rules/formation-actions").then(({ getFormationsForFormat }) => getFormationsForFormat(gameFormat));
+    request.then(
+      (data) => setFormations(data),
+      (e) => setError(e instanceof Error ? e.message : "Failed to load formations"),
     );
-  }, [gameFormat]);
+  }, [gameFormat, operations]);
 
   useEffect(() => {
     if (isOpen) load();
@@ -64,25 +94,29 @@ export function FormationLibraryDrawer({
   const handleDuplicate = useCallback(
     (formationId: string) => {
       setPendingId(formationId);
-      import("@/app/(app)/rules/formation-actions")
-        .then(({ duplicateFormation }) => duplicateFormation(formationId))
+      const request = operations
+        ? operations.duplicateFormation(formationId)
+        : import("@/app/(app)/rules/formation-actions").then(({ duplicateFormation }) => duplicateFormation(formationId));
+      request
         .then(load)
         .catch((e) => setError(e instanceof Error ? e.message : "Failed to duplicate formation"))
         .finally(() => setPendingId(null));
     },
-    [load],
+    [load, operations],
   );
 
   const handleArchive = useCallback(
     (formationId: string) => {
       setPendingId(formationId);
-      import("@/app/(app)/rules/formation-actions")
-        .then(({ archiveFormation }) => archiveFormation(formationId))
+      const request = operations
+        ? operations.archiveFormation(formationId)
+        : import("@/app/(app)/rules/formation-actions").then(({ archiveFormation }) => archiveFormation(formationId));
+      request
         .then(load)
         .catch((e) => setError(e instanceof Error ? e.message : "Failed to archive formation"))
         .finally(() => setPendingId(null));
     },
-    [load],
+    [load, operations],
   );
 
   const editHref = (formationId: string) =>
@@ -97,9 +131,15 @@ export function FormationLibraryDrawer({
       description={`${formatGameFormatShort(gameFormat)} formations.`}
       size="lg"
       footer={
-        <TouchlineButton variant="secondary" size="sm" as="a" href={createHref}>
-          Create new formation
-        </TouchlineButton>
+        operations ? (
+          <TouchlineButton variant="secondary" size="sm" onClick={() => operations.openFormationCreator(gameFormat)}>
+            Create new formation
+          </TouchlineButton>
+        ) : (
+          <TouchlineButton variant="secondary" size="sm" as="a" href={createHref}>
+            Create new formation
+          </TouchlineButton>
+        )
       }
     >
       {error && <p className="text-xs text-[var(--danger)]">{error}</p>}
@@ -143,11 +183,16 @@ export function FormationLibraryDrawer({
                 >
                   Use
                 </TouchlineButton>
-                {f.source === "CUSTOM" && (
-                  <TouchlineButton variant="ghost" size="sm" as="a" href={editHref(f.id)}>
-                    Edit
-                  </TouchlineButton>
-                )}
+                {f.source === "CUSTOM" &&
+                  (operations ? (
+                    <TouchlineButton variant="ghost" size="sm" onClick={() => operations.openFormationEditor(f.id)}>
+                      Edit
+                    </TouchlineButton>
+                  ) : (
+                    <TouchlineButton variant="ghost" size="sm" as="a" href={editHref(f.id)}>
+                      Edit
+                    </TouchlineButton>
+                  ))}
                 <TouchlineButton
                   variant="ghost"
                   size="sm"

@@ -3,6 +3,20 @@
 import { useState, useTransition } from "react";
 import type { PlannedAbsenceReason } from "@/generated/prisma/client";
 
+/** `markMatchAbsenceAction`/`clearMatchAbsenceAction`'s own result shape. */
+export type AbsenceActionResult = { success: boolean; error?: string };
+
+/**
+ * Gate G G2 injection seam: caller-supplied replacements for the two production absence Server
+ * Actions, with the same parameters and result shape. Both are required together — supplying
+ * `actions` replaces the production path entirely (no per-action fallback). Used by
+ * `MatchTacticsPanel`'s injected mode; omitted by every production call site.
+ */
+export type AbsenceControlActions = {
+  markMatchAbsence: (matchId: string, playerId: string, reason: PlannedAbsenceReason) => Promise<AbsenceActionResult>;
+  clearMatchAbsence: (matchId: string, playerId: string) => Promise<AbsenceActionResult>;
+};
+
 type AbsenceControlProps = {
   matchId: string;
   playerId: string;
@@ -12,6 +26,8 @@ type AbsenceControlProps = {
    * selection (e.g. `MatchTacticsPanel`'s server-provided `selections` prop) can refetch and
    * pick up the new absence state. Optional — standalone/isolated usages don't need it. */
   onChanged?: () => void;
+  /** Optional injected actions (see `AbsenceControlActions`). Absent = production Server Actions. */
+  actions?: AbsenceControlActions;
 };
 
 const ABSENCE_REASON_LABELS: Record<string, string> = {
@@ -31,7 +47,7 @@ const ABSENCE_REASONS: PlannedAbsenceReason[] = ["AWAY", "SICK", "NO_SHOW", "DEC
  * (Selection row) is never touched. Available before or around kick-off, not only after the
  * match. Once the report is locked, use the existing post-match correction mechanism instead.
  */
-export function AbsenceControl({ matchId, playerId, currentReason, isLocked, onChanged }: AbsenceControlProps) {
+export function AbsenceControl({ matchId, playerId, currentReason, isLocked, onChanged, actions }: AbsenceControlProps) {
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -39,8 +55,9 @@ export function AbsenceControl({ matchId, playerId, currentReason, isLocked, onC
     setError(null);
     startTransition(async () => {
       if (!value) {
-        const { clearMatchAbsenceAction } = await import("@/app/(app)/matches/absence-actions");
-        const result = await clearMatchAbsenceAction(matchId, playerId);
+        const result = actions
+          ? await actions.clearMatchAbsence(matchId, playerId)
+          : await (await import("@/app/(app)/matches/absence-actions")).clearMatchAbsenceAction(matchId, playerId);
         if (!result.success) {
           setError(result.error ?? "Failed to clear absence.");
           return;
@@ -48,8 +65,10 @@ export function AbsenceControl({ matchId, playerId, currentReason, isLocked, onC
         onChanged?.();
         return;
       }
-      const { markMatchAbsenceAction } = await import("@/app/(app)/matches/absence-actions");
-      const result = await markMatchAbsenceAction(matchId, playerId, value as PlannedAbsenceReason);
+      const reason = value as PlannedAbsenceReason;
+      const result = actions
+        ? await actions.markMatchAbsence(matchId, playerId, reason)
+        : await (await import("@/app/(app)/matches/absence-actions")).markMatchAbsenceAction(matchId, playerId, reason);
       if (!result.success) {
         setError(result.error ?? "Failed to mark player absent.");
         return;
