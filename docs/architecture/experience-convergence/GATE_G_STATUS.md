@@ -21,7 +21,8 @@ merges.
 | `AU-E3` (base only) | G1 | `MERGED` | [#898](https://github.com/lagebj/matchboard/pull/898) @ `42a99f48cbd2cf4f5db4a19b94bc171272d46609` | Season Review evidence stories, base surface only (`GATE-E-W3-E03-SPARSE`, `GATE-E-W3-E03-RICH`). `ALREADY_CONFORMANT` for the real production Season Review route/selector/components. The season-over-season comparator half of E03 remains a separate, technically undesigned `NEW_CAPABILITY` and is **not** implemented here. Three real, disclosed-not-fixed source-data gaps found and filed as issues #896/#897/#899. Overall AU-E3 base verdict `PARTIAL` — see "AU-E3" below. |
 | `AU-E7` (base only) | G1 | `MERGED` | [#901](https://github.com/lagebj/matchboard/pull/901) @ `05b94d0ebaf248617b456a0ef7743d833b359ebd` | Team Season Patterns / Team Detail Patterns tab conformance (`GATE-E-W3-E07-TWO-WINDOWS`, `GATE-E-W3-E07-INSUFFICIENT`). `ALREADY_CONFORMANT` for the real production Team Season Profile domain layer and Team Detail presentation. Corrected the Gate F target wording ("Season Review seasonal themes") against the real ownership chain — the production surface is Team Detail's own Patterns tab, not a Season Review tab. Found and fixed three real, previously-undetected navigation defects: an invalid/cross-organisation `periodId` crashed the route instead of falling back safely; the Team Detail season-change redirect shim silently dropped its own query string; and ordinary season selection used an organisation-unscoped path that redirected a coach with more than one eligible organisation membership to `/organisations` instead of preserving Team Detail's own already-known organisation context. A fourth, identical pair of defects in the sibling Teams-overview redirect/selector was disclosed and extended into issue #900, not fixed here (out of this unit's named ownership). The per-window breakdown half remains a separate, technically undesigned `NEW_CAPABILITY`, **not** implemented here. Overall AU-E7 base verdict `PARTIAL` — see "AU-E7" below. |
 | G2 / `MatchTacticsPanel` seam | G2 | `MERGED` | [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109` | First of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `MatchTacticsPanel` and its three nested controls (`AbsenceControl`, `AddPlayerDialog`, `FormationLibraryDrawer`); production behavior unchanged except one disclosed same-branch fix (failed initial load now reachable as an error + Retry state instead of an indefinite "Loading…"). Disclosed-not-fixed: issue [#902](https://github.com/lagebj/matchboard/issues/902). Merged 2026-12-13. See "Slice G2" below. |
-| G2 / `PlannedPlayingTimePanel` seam | G2 | `IMPLEMENTED_AWAITING_REVIEW` | [#904](https://github.com/lagebj/matchboard/pull/904) | Second of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `PlannedPlayingTimePanel`; production self-fetch behavior unchanged. See "Slice G2" below. |
+| G2 / `PlannedPlayingTimePanel` seam | G2 | `MERGED` | [#904](https://github.com/lagebj/matchboard/pull/904) @ `99850924591d33822270eca297aa70b4a183115e` | Second of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `PlannedPlayingTimePanel`; production self-fetch behavior unchanged. Merged 2026-12-14. See "Slice G2" below. |
+| G2 / `CoachingIntentSelector` seam | G2 | `IMPLEMENTED_AWAITING_REVIEW` | this PR | Third of seven Slice G2 injection seams. Completes and hardens the existing Gate C W2 (P1-06) per-operation override pair into one atomic, typed `injection` contract; both legacy overrides remain accepted but only as a complete pair. Also fixes a pre-existing reliability gap: a failed/thrown set or remove previously still (or could still) appear saved. See "Slice G2" below. |
 
 **Slice G1 reconciliation (2026-12-13):** PR #901 (`AU-E7` base) merged on 2026-12-12 as
 `05b94d0ebaf248617b456a0ef7743d833b359ebd`, overall `AU-E7` base verdict `PARTIAL` (unchanged —
@@ -3760,8 +3761,8 @@ Slice G2 is **not** complete until all seven have landed.
 | # | G2 work item (production owner) | Status | PR |
 |---|---|---|---|
 | 1 | `MatchTacticsPanel` (`src/components/matches/match-tactics-panel.tsx`) | `MERGED` | [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109` |
-| 2 | `PlannedPlayingTimePanel` (`src/components/matches/match-detail/planned-playing-time-panel.tsx`) | `IMPLEMENTED_AWAITING_REVIEW` | [#904](https://github.com/lagebj/matchboard/pull/904) |
-| 3 | `CoachingIntentSelector` | `PENDING` | — |
+| 2 | `PlannedPlayingTimePanel` (`src/components/matches/match-detail/planned-playing-time-panel.tsx`) | `MERGED` | [#904](https://github.com/lagebj/matchboard/pull/904) @ `99850924591d33822270eca297aa70b4a183115e` |
+| 3 | `CoachingIntentSelector` (`src/components/matches/coaching-intent-selector.tsx`) | `IMPLEMENTED_AWAITING_REVIEW` | this PR |
 | 4 | `MatchFormatOverrideControls` | `PENDING` | — |
 | 5 | `CompletedMatchAdvisorPanel` | `PENDING` | — |
 | 6 | `EventMatchLineupPanel` | `PENDING` | — |
@@ -3938,8 +3939,11 @@ associated with its `<select>`.
 
 ### G2 / `PlannedPlayingTimePanel` — injection seam
 
-**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#904](https://github.com/lagebj/matchboard/pull/904), not yet merged. Do not mark this item merged,
-`AU-B1` ready, or Slice G2 complete until it actually merges.
+**Status:** `MERGED` — PR [#904](https://github.com/lagebj/matchboard/pull/904) @ `99850924591d33822270eca297aa70b4a183115e`,
+merged 2026-12-14. This status line and the table rows above are updated by the
+`CoachingIntentSelector` seam PR to reflect that merge; every finding below is unchanged from when
+it was written (no new verification claim is added by this reconciliation). `AU-B1` and Slice G2
+remain **not** ready/complete — four of the seven G2 work items are still `PENDING`.
 
 **1. Exact scope.** Only the `PlannedPlayingTimePanel` seam. `PlannedPlayingTimePanel` has no
 mutations and no nested self-mutating controls (unlike `MatchTacticsPanel`), so the contract is a
@@ -4041,9 +4045,9 @@ fixture-injectable is now **historically accurate but technically resolved**: th
 no Gate B scenario has adopted the real component yet. That adoption (fixture composition, scenario
 rewrite, visual re-approval) is `AU-B1` work and is not done here.
 
-**14. Remaining G2 components.** Five, all `PENDING`: `CoachingIntentSelector` (next),
-`MatchFormatOverrideControls`, `CompletedMatchAdvisorPanel`, `EventMatchLineupPanel`,
-`FollowLiveClient`.
+**14. Remaining G2 components.** Four, all `PENDING`: `MatchFormatOverrideControls`,
+`CompletedMatchAdvisorPanel`, `EventMatchLineupPanel`, `FollowLiveClient`. `CoachingIntentSelector`
+is the next unit — see "G2 / `CoachingIntentSelector` — injection seam" below.
 
 **15. Defects found and separately tracked.** None found in this unit beyond the disclosed
 reliability correction in item 7 (same-branch, not filed as an issue).
@@ -4062,4 +4066,151 @@ reliability correction in item 7 (same-branch, not filed as an issue).
 | Authenticated production-route browser verification | `UNVERIFIED` — not run |
 | Gate B scenario adoption (`AU-B1`) | Deferred, not started — item 13 |
 
-| **Overall G2 / `PlannedPlayingTimePanel` seam verdict** | **`IMPLEMENTED_AWAITING_REVIEW`** |
+| **Overall G2 / `PlannedPlayingTimePanel` seam verdict** | **`MERGED`** (verdict content unchanged by the merge-reconciliation above) |
+
+### G2 / `CoachingIntentSelector` — injection seam
+
+**Status:** `IMPLEMENTED_AWAITING_REVIEW` — this PR, not yet merged. Do not mark this item merged,
+`AU-B1` ready, or Slice G2 complete until it actually merges.
+
+**1. Exact scope.** Only the `CoachingIntentSelector` seam, plus the minimum compatibility work to
+retire its existing per-operation fallback risk. Not in scope and not done: the other four G2
+components, `AU-B1` adoption, any new coaching-intent category/domain model/inheritance rule, and
+any change to `setCoachingIntentAction`/`removeCoachingIntentAction` themselves.
+
+**2. Existing Gate C W2 (P1-06) mechanism and its gap.** The selector already accepted
+`setCoachingIntentCommand`/`removeCoachingIntentCommand`, two independently optional per-operation
+overrides introduced so `RoundBoard` fixtures could avoid the selector's own dynamic import of its
+real Server Actions. Because the two overrides were independent, a caller supplying only one (e.g.
+a `RoundBoardCommands` object with `setCoachingIntent` but not `removeCoachingIntent` — both fields
+are independently optional on that type) left the component able to use the supplied fixture for
+one operation and silently fall back to the real, authenticated Server Action for the other. This
+was a real, reachable residual boundary, not a hypothetical: `MatchColumn` forwards the whole
+`coachingIntentCommands` object straight through as the two props, with no completeness check at
+either boundary.
+
+**3. New atomic injection contract.** `coaching-intent-selector-injection.ts` adds
+`CoachingIntentInjection = { actions: { setCoachingIntent, removeCoachingIntent } }`, mirroring the
+two Server Actions' own parameters and result shape one-for-one. No `Partial<…>` anywhere;
+`assertCoachingIntentInjection()` fails closed, naming any missing operation.
+
+**4. Legacy override compatibility, made atomic.** The selector keeps accepting
+`setCoachingIntentCommand`/`removeCoachingIntentCommand` for the existing `RoundBoard` caller, but
+`resolveCoachingIntentMode()` (in `coaching-intent-selector.tsx`) now normalizes all three possible
+input combinations into one decision and throws for every invalid one: both overrides supplied
+together is accepted (normalized into one atomic injected action source); exactly one supplied
+throws (`"...must both be supplied together..."`); `injection` together with either legacy prop
+throws (`"...supply either \`injection\` or the legacy...not both"`); neither supplied is
+production mode, unchanged. `RoundBoardCommands`/`MatchColumn`'s existing forwarding
+(`coachingIntentCommands?.setCoachingIntent`/`removeCoachingIntent`) is untouched — the hardening
+is entirely inside the selector, so a fixture harness supplying both (the existing
+`round-board-fixture-harness.tsx` does) is unaffected, and a fixture supplying only one now fails
+closed instead of reaching the real action for the other.
+
+**5. Round Board integration boundary (verified, not just the selector's own unit tests).** New
+cases in `round-board.test.tsx`: production `RoundBoard` (no `commands`, or `commands` that omits
+both coaching-intent fields) still calls the real `setCoachingIntentAction`; a complete injected
+pair (`commands={{ setCoachingIntent, removeCoachingIntent }}`) never calls either real action; an
+incomplete pair (`commands={{ setCoachingIntent }}` only) fails closed at render, before any
+mutation, asserted through an error boundary (`CaptureError`) exactly as the selector's own
+fail-closed tests do.
+
+**6. Production mode and Match Details compatibility.** `before-match-overview.tsx` (not modified)
+calls the selector with neither `injection` nor either legacy override; production behavior is
+unchanged — same two Server Actions, same arguments, same self-managed local selection state.
+`before-match-overview.test.tsx` (which already mocks the whole selector module) passes unmodified.
+
+**7. Mutation result and error-handling correction (same in both modes).** The prior `handleSet()`
+updated the displayed selection unconditionally, even when the mutation reported failure — a
+rejected `set` could still render as saved. The corrected behavior (both modes, same code path):
+the displayed selection updates only after a *successful* result; a failure (returned or thrown)
+preserves the previous committed selection and shows the error; both `set` and `remove` are now
+wrapped in `try`/`catch` so a thrown/rejected injected handler is handled exactly like a returned
+`{ success: false }` result, with no unhandled rejection and no production fallback.
+
+**8. Scope-identity safety.** A mounted selector's local selection is authoritative for its current
+scope (it already reflects the outcome of the coach's own last mutation) — `currentIntent`/
+`currentIntentId` changing on their own, with the scope unchanged, do not reset it. A genuine scope
+change (`scopeType`/`scopeId` identity) does reset the displayed selection to the new scope's
+`currentIntent`, using React's render-phase state-adjustment pattern rather than an extra effect
+tick. A pending set/remove whose scope has since changed discards its result instead of applying it
+to the new scope — this is the one new behavior beyond the pre-existing contract, added because
+`MatchColumn`/`MatchLane` nest the selector without a `key` tied to `match.matchId` at the selector
+level itself (only the enclosing `MatchLane` is keyed).
+
+**9. Persisted-identity limitation (disclosed, not fixed here).** `removeCoachingIntentAction`
+requires a real persisted `CoachingIntent.id`; `setCoachingIntentAction` does not return one. A
+coach who sets a new intent and then tries to remove it in the same mount, before any surrounding
+page refresh updates `currentIntentId`, cannot do so from this component — `currentIntentId` is
+simply absent, and the component correctly declines to fabricate one (verified by Test O in the
+injected suite and the equivalent production test). In practice this is substantially mitigated
+already: `setCoachingIntentAction`/`removeCoachingIntentAction` both call `revalidatePath()` for
+every route that renders a coaching-intent value, and `RoundBoard`/Match Details are both
+server-rendered pages, so a coach's next navigation (or the Round Board's own post-mutation
+refresh) picks up the new `currentIntentId` from the server. The in-mount window is real but
+narrow, and is the same limitation the pre-existing component already had — this PR does not widen
+or narrow it, and does not change the Server Action response contract or add a new read to close it
+here. **Not filed as a new issue**: it is identical to the component's pre-existing behavior, not a
+regression introduced by this seam, and the Server Action maintainers may reasonably choose to
+close it (e.g. by returning the created id) as part of a future, separately-scoped change.
+
+**10. Security and authority preservation.** `src/app/(app)/matches/[matchId]/coaching-actions/
+actions.ts` is unmodified. Authentication, organisation scope, scope-ownership lookup, and
+team-group access (`requireTeamGroupAccess` for a `TEAM`-scoped intent) all remain exactly where
+they were. Client-side injection is not an authorization mechanism; no synthetic fixture id is ever
+passed to a real Server Action as an implicit fallback for a missing handler.
+
+**11. Visual Authority.** `coaching-intent-selector.tsx` and the new
+`coaching-intent-selector-injection.ts` both live under `src/components/matches/` directly, not
+under any of the classifier's three configured shared prefixes (`src/components/touchline/`,
+`src/components/matches/match-detail/`, `src/components/matches/match-insights/` —
+`scripts/visual-authority/classify.mjs`). No UI Lab scenario file, candidate manifest, or capture
+attestation is touched by this PR. The gate's actual recorded result on this PR's final head is
+reported in the PR description; this record does not self-approve and does not post
+`/visual-approve`/`/visual-reject`.
+
+**12. No-production-call verification.** `coaching-intent-selector-injected.test.tsx` mocks both
+`setCoachingIntentAction` and `removeCoachingIntentAction` with throwing spies and asserts neither
+is ever called across every injected case (initial selected/empty, successful/rejected/thrown set,
+successful/rejected/thrown remove, set-only/remove-only legacy partial, incomplete new-style
+injection, mode-switch in both directions, pending/disabled, since-changed-scope, inherited-intent
+non-fabrication, stable-identity no-spurious-call, legacy-pair compatibility, and the
+injection-plus-legacy ambiguous combination). `round-board.test.tsx` adds the integration-boundary
+proof described in item 5.
+
+**13. Test results.** New `coaching-intent-selector.test.tsx` (production mode, 8 cases — initial
+state, successful/failed/thrown set, successful/failed remove, pending/disabled, inherited-intent
+non-fabrication). New `coaching-intent-selector-injected.test.tsx` (19 cases, letters A-Q plus the
+mode-switch split into L1/L2 and the ambiguous-combination case). `round-board.test.tsx`: 3 new
+cases in a "CoachingIntentSelector boundary (Gate G G2)" describe block, 54/54 passing overall.
+`before-match-overview.test.tsx`: 8/8 passing, unmodified. Full local run: `npx vitest run
+--config vitest.config.components.ts` against all four files — 89/89 passing. Full-suite `npm run
+validate` results are recorded in the PR description against the exact final HEAD.
+
+**14. Gate B adoption remains deferred.** No Gate B UI Lab scenario is touched by this PR.
+
+**15. Remaining G2 components.** Four, all `PENDING`: `MatchFormatOverrideControls`,
+`CompletedMatchAdvisorPanel`, `EventMatchLineupPanel`, `FollowLiveClient`.
+
+**16. Defects found and separately tracked.** None beyond the disclosed, not-fixed-here
+persisted-identity limitation in item 9 (deliberately not filed as a new issue — see that item for
+why).
+
+**17. Overall work-item verdict:**
+
+| Dimension | Verdict |
+|---|---|
+| Typed, atomic injected mode on the real component (no copy, no new selector) | `PASS` |
+| Legacy override pair accepted only atomically; partial pair fails closed | `PASS` |
+| Ambiguous `injection` + legacy combination fails closed | `PASS` |
+| Production callers unmodified; production path unchanged by default | `PASS` |
+| No production Server Action call in injected mode (spy-verified) | `PASS` |
+| Round Board integration boundary verified, not just selector unit tests | `PASS` |
+| Mutation-result truthfulness (failure never reads as saved) | `PASS` |
+| Scope-identity safety (no cross-scope result application) | `PASS` |
+| Server-side authority preserved; no fabricated ids | `PASS` |
+| Component/integration tests | `PASS` (89/89, see PR for full-suite results) |
+| Authenticated production-route browser verification | `UNVERIFIED` — not run |
+| Gate B scenario adoption (`AU-B1`) | Deferred, not started |
+
+| **Overall G2 / `CoachingIntentSelector` seam verdict** | **`IMPLEMENTED_AWAITING_REVIEW`** |

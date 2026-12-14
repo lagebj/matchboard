@@ -1,3 +1,4 @@
+import { Component, type ReactNode } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -27,6 +28,31 @@ vi.mock("@/app/(app)/matches/emergency-repair-actions", () => ({
     options: [],
   })),
 }));
+
+const { setCoachingIntentActionMock, removeCoachingIntentActionMock } = vi.hoisted(() => ({
+  setCoachingIntentActionMock: vi.fn(async (..._args: unknown[]): Promise<{ success: boolean; error?: string }> => ({
+    success: true,
+  })),
+  removeCoachingIntentActionMock: vi.fn(
+    async (..._args: unknown[]): Promise<{ success: boolean; error?: string }> => ({ success: true }),
+  ),
+}));
+vi.mock("@/app/(app)/matches/[matchId]/coaching-actions/actions", () => ({
+  setCoachingIntentAction: (...args: unknown[]) => setCoachingIntentActionMock(...args),
+  removeCoachingIntentAction: (...args: unknown[]) => removeCoachingIntentActionMock(...args),
+}));
+
+// Mirrors `coaching-intent-selector-injected.test.tsx`'s `CaptureError`: a fail-closed render-time
+// throw (an incomplete coaching-intent command pair) is asserted through an error boundary.
+class CaptureError extends Component<{ children: ReactNode }, { message: string | null }> {
+  state = { message: null as string | null };
+  static getDerivedStateFromError(error: Error) {
+    return { message: error.message };
+  }
+  render() {
+    return this.state.message ? <p role="alert">{this.state.message}</p> : this.props.children;
+  }
+}
 
 const { addPlayerToMatchAction, removePlayerFromMatchAction } = vi.mocked(
   await import("@/app/(app)/rounds/[matchRoundId]/draft-selection-actions"),
@@ -538,6 +564,61 @@ describe("RoundBoard — command boundary (Gate C W2)", () => {
     await user.click(screen.getByRole("button", { name: /remove alice/i }));
 
     await waitFor(() => expect(removePlayerFromMatchAction).toHaveBeenCalledOnce());
+  });
+});
+
+// Gate G G2: `CoachingIntentSelector` is a hardened injection seam, not a second mutation path —
+// `RoundBoardCommands.setCoachingIntent`/`removeCoachingIntent` are forwarded to it verbatim as
+// the legacy override pair (P1-06). This proves the integration boundary itself, not just the
+// selector's own isolated unit tests: a production board is unaffected, a board with BOTH
+// coaching-intent commands injected never calls the real actions, and a board with only one of
+// the two fails closed instead of silently completing the pair from production.
+describe("RoundBoard — CoachingIntentSelector boundary (Gate G G2)", () => {
+  beforeEach(() => {
+    setCoachingIntentActionMock.mockClear();
+    removeCoachingIntentActionMock.mockClear();
+  });
+
+  it("falls back to the real coaching-intent actions when `commands` omits them (zero production behavior change)", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<RoundBoard {...baseProps()} commands={{ removePlayerFromMatch: vi.fn() }} />);
+
+    const blueColumn = container.querySelector('[data-drop-match="m-blue"]') as HTMLElement;
+    await user.selectOptions(within(blueColumn).getByRole("combobox"), "RESET_AFTER_ERROR");
+
+    await waitFor(() => expect(setCoachingIntentActionMock).toHaveBeenCalledWith("MATCH", "m-blue", "RESET_AFTER_ERROR", null));
+  });
+
+  it("routes both coaching-intent operations through a complete injected pair and never calls the real actions", async () => {
+    const user = userEvent.setup();
+    const fixtureSet = vi.fn(async () => ({ success: true }));
+    const fixtureRemove = vi.fn(async () => ({ success: true }));
+    const { container } = render(
+      <RoundBoard {...baseProps()} commands={{ setCoachingIntent: fixtureSet, removeCoachingIntent: fixtureRemove }} />,
+    );
+
+    const blueColumn = container.querySelector('[data-drop-match="m-blue"]') as HTMLElement;
+    await user.selectOptions(within(blueColumn).getByRole("combobox"), "RESET_AFTER_ERROR");
+
+    await waitFor(() => expect(fixtureSet).toHaveBeenCalledWith("MATCH", "m-blue", "RESET_AFTER_ERROR", null));
+    expect(setCoachingIntentActionMock).not.toHaveBeenCalled();
+    expect(removeCoachingIntentActionMock).not.toHaveBeenCalled();
+  });
+
+  it("fails closed, before any mutation can occur, when `commands` supplies only one of the two coaching-intent operations", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const fixtureSet = vi.fn(async () => ({ success: true }));
+
+    render(
+      <CaptureError>
+        <RoundBoard {...baseProps()} commands={{ setCoachingIntent: fixtureSet }} />
+      </CaptureError>,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/must both be supplied together/i);
+    expect(fixtureSet).not.toHaveBeenCalled();
+    expect(setCoachingIntentActionMock).not.toHaveBeenCalled();
+    vi.mocked(console.error).mockRestore();
   });
 });
 
