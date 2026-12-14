@@ -20,7 +20,8 @@ merges.
 | `AU-B3a` | G1 | `MERGED` | [#895](https://github.com/lagebj/matchboard/pull/895) @ `720efdea3f2274eb657e8f44912124da2338d6c4` | League Match Details conformance (`B06-LEAGUE-BEFORE`, `B06-LEAGUE-AFTER`). `ALREADY_CONFORMANT` for the real production Match Details route/view-model/components — the design authority itself classifies both League candidates as `CONFIRMS_SHIPPED_BASELINE`, not a design proposal. Verified the production route's canonical data and lifecycle behavior, with component-level interaction coverage (tab navigation, workspace-link destinations) added where none existed before. Authenticated browser verification and some responsive/accessibility dimensions remain incomplete. No real AU-B3a defect was found. Overall verdict `PARTIAL` (review remediation round) — see "AU-B3a" below. |
 | `AU-E3` (base only) | G1 | `MERGED` | [#898](https://github.com/lagebj/matchboard/pull/898) @ `42a99f48cbd2cf4f5db4a19b94bc171272d46609` | Season Review evidence stories, base surface only (`GATE-E-W3-E03-SPARSE`, `GATE-E-W3-E03-RICH`). `ALREADY_CONFORMANT` for the real production Season Review route/selector/components. The season-over-season comparator half of E03 remains a separate, technically undesigned `NEW_CAPABILITY` and is **not** implemented here. Three real, disclosed-not-fixed source-data gaps found and filed as issues #896/#897/#899. Overall AU-E3 base verdict `PARTIAL` — see "AU-E3" below. |
 | `AU-E7` (base only) | G1 | `MERGED` | [#901](https://github.com/lagebj/matchboard/pull/901) @ `05b94d0ebaf248617b456a0ef7743d833b359ebd` | Team Season Patterns / Team Detail Patterns tab conformance (`GATE-E-W3-E07-TWO-WINDOWS`, `GATE-E-W3-E07-INSUFFICIENT`). `ALREADY_CONFORMANT` for the real production Team Season Profile domain layer and Team Detail presentation. Corrected the Gate F target wording ("Season Review seasonal themes") against the real ownership chain — the production surface is Team Detail's own Patterns tab, not a Season Review tab. Found and fixed three real, previously-undetected navigation defects: an invalid/cross-organisation `periodId` crashed the route instead of falling back safely; the Team Detail season-change redirect shim silently dropped its own query string; and ordinary season selection used an organisation-unscoped path that redirected a coach with more than one eligible organisation membership to `/organisations` instead of preserving Team Detail's own already-known organisation context. A fourth, identical pair of defects in the sibling Teams-overview redirect/selector was disclosed and extended into issue #900, not fixed here (out of this unit's named ownership). The per-window breakdown half remains a separate, technically undesigned `NEW_CAPABILITY`, **not** implemented here. Overall AU-E7 base verdict `PARTIAL` — see "AU-E7" below. |
-| G2 / `MatchTacticsPanel` seam | G2 | `IMPLEMENTED_AWAITING_REVIEW` | [#903](https://github.com/lagebj/matchboard/pull/903) | First of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `MatchTacticsPanel` and its three nested controls (`AbsenceControl`, `AddPlayerDialog`, `FormationLibraryDrawer`); production behavior unchanged except one disclosed same-branch fix (failed initial load now reachable as an error + Retry state instead of an indefinite "Loading…"). Disclosed-not-fixed: issue [#902](https://github.com/lagebj/matchboard/issues/902). See "Slice G2" below. |
+| G2 / `MatchTacticsPanel` seam | G2 | `MERGED` | [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109` | First of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `MatchTacticsPanel` and its three nested controls (`AbsenceControl`, `AddPlayerDialog`, `FormationLibraryDrawer`); production behavior unchanged except one disclosed same-branch fix (failed initial load now reachable as an error + Retry state instead of an indefinite "Loading…"). Disclosed-not-fixed: issue [#902](https://github.com/lagebj/matchboard/issues/902). Merged 2026-12-13. See "Slice G2" below. |
+| G2 / `PlannedPlayingTimePanel` seam | G2 | `IMPLEMENTED_AWAITING_REVIEW` | [#904](https://github.com/lagebj/matchboard/pull/904) | Second of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `PlannedPlayingTimePanel`; production self-fetch behavior unchanged. See "Slice G2" below. |
 
 **Slice G1 reconciliation (2026-12-13):** PR #901 (`AU-E7` base) merged on 2026-12-12 as
 `05b94d0ebaf248617b456a0ef7743d833b359ebd`, overall `AU-E7` base verdict `PARTIAL` (unchanged —
@@ -3758,8 +3759,8 @@ Slice G2 is **not** complete until all seven have landed.
 
 | # | G2 work item (production owner) | Status | PR |
 |---|---|---|---|
-| 1 | `MatchTacticsPanel` (`src/components/matches/match-tactics-panel.tsx`) | `IMPLEMENTED_AWAITING_REVIEW` | [#903](https://github.com/lagebj/matchboard/pull/903) |
-| 2 | `PlannedPlayingTimePanel` | `PENDING` | — |
+| 1 | `MatchTacticsPanel` (`src/components/matches/match-tactics-panel.tsx`) | `MERGED` | [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109` |
+| 2 | `PlannedPlayingTimePanel` (`src/components/matches/match-detail/planned-playing-time-panel.tsx`) | `IMPLEMENTED_AWAITING_REVIEW` | [#904](https://github.com/lagebj/matchboard/pull/904) |
 | 3 | `CoachingIntentSelector` | `PENDING` | — |
 | 4 | `MatchFormatOverrideControls` | `PENDING` | — |
 | 5 | `CompletedMatchAdvisorPanel` | `PENDING` | — |
@@ -3773,8 +3774,11 @@ Slice G2 is **not** complete until all seven have landed.
 
 ### G2 / `MatchTacticsPanel` — injection seam
 
-**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#903](https://github.com/lagebj/matchboard/pull/903), not yet merged. Do not mark this item merged,
-`AU-B1` ready, or Slice G2 complete until it actually merges.
+**Status:** `MERGED` — PR [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109`,
+merged 2026-12-13. This status line and the table rows above are updated by the
+`PlannedPlayingTimePanel` seam PR to reflect that merge; every finding below is unchanged from when
+it was written (no new verification claim is added by this reconciliation). `AU-B1` and Slice G2
+remain **not** ready/complete — five of the seven G2 work items are still `PENDING`.
 
 **1. G1 merge reconciliation.** Done in this same PR (see "Slice G1 reconciliation" under the
 summary table and the "AU-E7" status line): #901 `MERGED` 2026-12-12 @ `05b94d0eb…`, verdict
@@ -3930,4 +3934,132 @@ associated with its `<select>`.
 | Server-side authority preserved | `PASS` (pre-existing gap disclosed as #902) |
 | Component/unit tests | `PASS` (see PR for full-suite results) |
 | Authenticated production-route browser verification | `UNVERIFIED` — not run |
-| **Overall G2 / `MatchTacticsPanel` seam verdict** | **`IMPLEMENTED_AWAITING_REVIEW`** |
+| **Overall G2 / `MatchTacticsPanel` seam verdict** | **`MERGED`** (verdict content unchanged by the merge-reconciliation above) |
+
+### G2 / `PlannedPlayingTimePanel` — injection seam
+
+**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#904](https://github.com/lagebj/matchboard/pull/904), not yet merged. Do not mark this item merged,
+`AU-B1` ready, or Slice G2 complete until it actually merges.
+
+**1. Exact scope.** Only the `PlannedPlayingTimePanel` seam. `PlannedPlayingTimePanel` has no
+mutations and no nested self-mutating controls (unlike `MatchTacticsPanel`), so the contract is a
+single typed read function plus a mount-time initial-data seed — not a reproduction of the first
+seam's full interface. Not in scope and not done: the other five G2 components, `AU-B1` adoption,
+any Gate B UI Lab scenario (`b01-planned-ready`/`b02-planned-incomplete` untouched, no
+`candidate_manifest.json`/`capture-attestation.json` change), the canonical planned-minutes
+calculation, rotation-plan persistence/mutation, schema changes.
+
+**2. Existing production data and action ownership (unchanged).** Production caller chain:
+`BeforeMatchOverview` (`src/components/matches/match-detail/before-match-overview.tsx`, **not
+modified**) → `PlannedPlayingTimePanel` with `matchId`, `teamId`, `squadPlayers` → the existing
+`getPlannedPlayingTimeAction(matchId, teamId)` Server Action
+(`src/app/(app)/matches/planned-rotation-actions.ts`) → the canonical
+`getPlannedMinutesProjectionForMatch()` (`src/lib/planned-rotation/planned-rotation.ts`, itself
+calling `projectPlannedMinutesForSquad`/`projectPlannedMinutes`, **not modified**). The panel
+continues to self-fetch on mount in production — intentionally preserved so a coach returning from
+the separate Rotations tab always sees the current persisted projection, never page-load-time data.
+
+**3. Canonical result contract.** Reused exactly, via a type-only derivation rather than a
+redeclaration: `PlannedPlayingTimeResult = Awaited<ReturnType<typeof getPlannedPlayingTimeAction>>`
+(`planned-playing-time-panel-injection.ts`). `hasLineup` stays a strict discriminated-union
+boolean — never broadened to nullable/optional — so "no lineup" and "lineup exists but every row
+reads zero minutes" remain the two distinct conditions the production domain layer already
+distinguishes.
+
+**4. Injected-state contract.** `PlannedPlayingTimeInitialData`, read once at mount: `{ status:
+"loading" }` runs the normal load sequence through the injected `read`; `{ status: "resolved",
+result }` seeds the rendered state immediately and never calls `read` for this mount. A resolved
+seed is explicitly frozen for the life of the mount — a later `matchId`/`teamId` change does not
+re-trigger a read in that case; a different match/team requires a keyed remount, which is
+documented in the injection file's own doc comment rather than left as an implicit assumption.
+
+**5. Injected-read contract.** `PlannedPlayingTimeInjection = { initial, read }` — one function,
+mirroring the production Server Action's own parameters and result shape one-for-one. Atomic: both
+members are required (no `Partial<…>`), and `assertPlannedPlayingTimeInjection()` fails closed at
+mount (and on every new injection object) naming any missing piece. The mode is decided once at
+mount (`useState`); adding/removing `injection` later throws instead of switching data sources,
+exactly as `MatchTacticsPanel` does. `read` is bound through a ref (`getInjection()`), so a caller
+passing a new `injection` object identity on every render changes neither the mode nor
+re-triggers a fetch.
+
+**6. Production backward compatibility.** `BeforeMatchOverview` and its existing test
+(`before-match-overview.test.tsx`, which already mocks the whole panel module) compile and run
+unmodified; no wrapper or prop change was needed at that call site. Without `injection`, the same
+Server Action is called with the same two arguments on the same mount/identity-change schedule as
+before.
+
+**7. A small, disclosed reliability correction (not a behavior change in practice).** The prior
+component awaited `getPlannedPlayingTimeAction()` with no surrounding `try`/`catch`; that was safe
+only because the action itself never throws (it already wraps its own body in `try`/`catch` and
+resolves to `{ success: false, error }`). The new single read path (`read()`) used by both modes is
+now wrapped in one `try`/`catch` in the component's effect, so an injected `read` that throws or
+returns a rejected promise gets the same controlled error rendering a `{ success: false }` result
+already got — regression-tested by Test E in the new injected-mode suite. No production-observable
+change results from this, since production's own action never throws.
+
+**8. Server-side authority and permission preservation.** Unchanged: authentication, organisation
+scope, match lookup, and the lineup/rotation-plan resolution all remain in
+`getPlannedPlayingTimeAction()` and `getPlannedMinutesProjectionForMatch()`. Client-side injection
+is not an authorization mechanism; a fixture result is not a persisted projection, and no synthetic
+id is ever passed into the production Server Action as an implicit fallback.
+
+**9. No-production-call verification.** The new `planned-playing-time-panel-injected.test.tsx`
+mocks `getPlannedPlayingTimeAction` with a spy and asserts it is never called across every injected
+test case (resolved, loading, no-lineup, explicit failure, thrown failure, cancellation, identity
+change, stable-injection-identity, incomplete-injection). As a control, the incomplete-injection
+test (`I`) also proves the fail-closed guard runs *before* any read is attempted.
+
+**10. Loading, error, no-lineup and cancellation behavior.** Preserved: loading text, the existing
+no-lineup message, the existing error-wording convention, row ordering, rounded minutes, position
+summary collapsing (`formatPlannedPositionSummary`, unchanged), and the zero-minutes/no-lineup
+distinction. Stale-response protection (an effect-local `cancelled` flag) is preserved unchanged for
+the `loading`-initial-data case; the `resolved`-initial-data case is protected instead by never
+issuing a second read at all (item 4).
+
+**11. Test results.** Existing `planned-playing-time-panel.test.tsx` (8 cases: position-summary
+formatting ×4, loading/no-lineup/error/ready production-path states) pass unmodified. New
+`planned-playing-time-panel-injected.test.tsx`: 11 cases (A resolved-no-read, B injected-loading, C
+no-lineup, D explicit failure, E thrown failure, F unmount-before-resolve, G older-match
+non-overwrite, H stable-injection-identity no-refetch, I incomplete-injection fail-closed, J
+production-path compatibility, K real-shaped projection rendering). `before-match-overview.test.tsx`
+passes unmodified (3 cases). Full local run: `npx vitest run --config vitest.config.components.ts`
+against all three files — 27/27 passing. Full-suite `npm run validate` results are recorded in the
+PR description against the exact final HEAD.
+
+**12. Visual Authority.** Unlike the `MatchTacticsPanel` seam, this PR's production files
+(`src/components/matches/match-detail/planned-playing-time-panel.tsx` and the new
+`planned-playing-time-panel-injection.ts`) **are** inside the gate's `src/components/matches/
+match-detail/` applicability prefix, so the Visual Authority Gate applies to this PR even though no
+rendered JSX changed. The gate's actual recorded result on this PR's final head is reported in the
+PR description; this record does not self-approve and does not post `/visual-approve`/
+`/visual-reject`.
+
+**13. Gate B adoption remains deferred.** `b01-planned-ready`/`b02-planned-incomplete`
+(`src/app/dev/ui-lab/gate-b/`) are untouched — their approved candidate manifests and capture
+attestations are not modified. The Gate B W1 finding that `PlannedPlayingTimePanel` was not
+fixture-injectable is now **historically accurate but technically resolved**: the seam exists, but
+no Gate B scenario has adopted the real component yet. That adoption (fixture composition, scenario
+rewrite, visual re-approval) is `AU-B1` work and is not done here.
+
+**14. Remaining G2 components.** Five, all `PENDING`: `CoachingIntentSelector` (next),
+`MatchFormatOverrideControls`, `CompletedMatchAdvisorPanel`, `EventMatchLineupPanel`,
+`FollowLiveClient`.
+
+**15. Defects found and separately tracked.** None found in this unit beyond the disclosed
+reliability correction in item 7 (same-branch, not filed as an issue).
+
+**16. Overall work-item verdict:**
+
+| Dimension | Verdict |
+|---|---|
+| Typed, atomic injected mode on the real component (no copy) | `PASS` |
+| Production callers unmodified; production self-fetch path unchanged by default | `PASS` |
+| No production read in injected mode (spy-verified) | `PASS` |
+| No-lineup vs. zero-minutes distinction preserved | `PASS` |
+| Canonical planned-minutes engine untouched | `PASS` |
+| Server-side authority preserved | `PASS` |
+| Component/unit tests | `PASS` (27/27, see PR for full-suite results) |
+| Authenticated production-route browser verification | `UNVERIFIED` — not run |
+| Gate B scenario adoption (`AU-B1`) | Deferred, not started — item 13 |
+
+| **Overall G2 / `PlannedPlayingTimePanel` seam verdict** | **`IMPLEMENTED_AWAITING_REVIEW`** |
