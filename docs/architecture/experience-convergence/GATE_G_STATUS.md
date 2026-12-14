@@ -4073,6 +4073,29 @@ reliability correction in item 7 (same-branch, not filed as an issue).
 **Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#905](https://github.com/lagebj/matchboard/pull/905), not yet merged. Do not mark this item merged,
 `AU-B1` ready, or Slice G2 complete until it actually merges.
 
+**Review remediation round (same PR, before merge).** An independent review of this PR's original
+HEAD (`5bf385b82acda4b01f6ab969449f4ebff30e73b5`) found two real findings, both fixed in this same
+branch — no new PR was opened:
+
+- **Finding 1 (merge blocker):** `RoundBoard` forwarded its whole `commands` object straight
+  through to `CoachingIntentSelector` as the legacy override pair. A board clearly using injected
+  `commands` for *other* operations (e.g. `commands={{ removePlayerFromMatch: fixtureRemove }}`,
+  or even a bare `commands={{}}`) but omitting both coaching-intent fields left both selector
+  overrides `undefined` — which the selector correctly reads as "no override supplied at all",
+  i.e. production mode. The new `round-board.test.tsx` coverage this PR originally shipped with
+  had actually encoded this as the *expected* behavior (a test literally asserting the production
+  fallback it should have been proving didn't happen). See item 5 below for the fix.
+- **Finding 2 (contract inconsistency):** the selector's own mode-stability check tracked only
+  `"production" | "injected"`, so a selector mounted with the legacy override pair could switch to
+  the new `injection` prop (or vice versa) without remounting and without tripping the check —
+  both collapsed to the same `"injected"` mode, even though the component's own doc comment
+  already promised the mutation source is fixed at mount. See item 4 below for the fix.
+
+No regression to the already-accepted behavior from the original review (truthful mutation
+results, scope-identity safety, atomic legacy-pair/injection validation, production-path
+preservation, inherited-intent non-fabrication) — both fixes are additive narrowing of what
+counts as a valid, stable source, not a change to any of that.
+
 **1. Exact scope.** Only the `CoachingIntentSelector` seam, plus the minimum compatibility work to
 retire its existing per-operation fallback risk. Not in scope and not done: the other four G2
 components, `AU-B1` adoption, any new coaching-intent category/domain model/inheritance rule, and
@@ -4094,26 +4117,43 @@ either boundary.
 two Server Actions' own parameters and result shape one-for-one. No `Partial<…>` anywhere;
 `assertCoachingIntentInjection()` fails closed, naming any missing operation.
 
-**4. Legacy override compatibility, made atomic.** The selector keeps accepting
-`setCoachingIntentCommand`/`removeCoachingIntentCommand` for the existing `RoundBoard` caller, but
-`resolveCoachingIntentMode()` (in `coaching-intent-selector.tsx`) now normalizes all three possible
-input combinations into one decision and throws for every invalid one: both overrides supplied
-together is accepted (normalized into one atomic injected action source); exactly one supplied
-throws (`"...must both be supplied together..."`); `injection` together with either legacy prop
-throws (`"...supply either \`injection\` or the legacy...not both"`); neither supplied is
-production mode, unchanged. `RoundBoardCommands`/`MatchColumn`'s existing forwarding
+**4. Legacy override compatibility, made atomic — and source-kind-stable (review finding 2,
+fixed).** The selector keeps accepting `setCoachingIntentCommand`/`removeCoachingIntentCommand`
+for the existing `RoundBoard` caller, and `resolveCoachingIntentSource()` (in
+`coaching-intent-selector.tsx`, renamed from `resolveCoachingIntentMode()` during remediation)
+normalizes all three possible input combinations into one decision and throws for every invalid
+one: both overrides supplied together is accepted (normalized into one atomic injected action
+source); exactly one supplied throws (`"...must both be supplied together..."`); `injection`
+together with either legacy prop throws (`"...supply either \`injection\` or the legacy...not
+both"`); neither supplied is production mode, unchanged. The resolved value is now a *source kind*
+— `"production" | "legacy" | "injection"` — not merely "production vs. injected", and that kind
+(not just whether it's injected) is what's fixed at mount and re-compared every render: switching
+from the legacy pair to `injection`, or from `injection` to the legacy pair, on an already-mounted
+selector now throws exactly like a production↔injected switch does, instead of silently
+succeeding because both used to collapse into the same `"injected"` mode. Re-rendering with a new
+object/new function identities *within* the same source kind remains valid and causes no mutation,
+reset, or remount (Tests L5 and P). `RoundBoardCommands`/`MatchColumn`'s existing forwarding
 (`coachingIntentCommands?.setCoachingIntent`/`removeCoachingIntent`) is untouched — the hardening
 is entirely inside the selector, so a fixture harness supplying both (the existing
 `round-board-fixture-harness.tsx` does) is unaffected, and a fixture supplying only one now fails
 closed instead of reaching the real action for the other.
 
-**5. Round Board integration boundary (verified, not just the selector's own unit tests).** New
-cases in `round-board.test.tsx`: production `RoundBoard` (no `commands`, or `commands` that omits
-both coaching-intent fields) still calls the real `setCoachingIntentAction`; a complete injected
-pair (`commands={{ setCoachingIntent, removeCoachingIntent }}`) never calls either real action; an
-incomplete pair (`commands={{ setCoachingIntent }}` only) fails closed at render, before any
-mutation, asserted through an error boundary (`CaptureError`) exactly as the selector's own
-fail-closed tests do.
+**5. Round Board integration boundary (verified, not just the selector's own unit tests;
+review finding 1, fixed).** The original version of this PR forwarded `commands` straight through
+to `CoachingIntentSelector` as `coachingIntentCommands`, which meant a board using `commands` for
+other operations but omitting both coaching-intent fields silently used the real
+`setCoachingIntentAction`/`removeCoachingIntentAction` — reachable, not hypothetical, and the
+original `round-board.test.tsx` coverage had encoded that fallback as the expected behavior. Fixed
+by `resolveRoundBoardCoachingIntentOverrides()` in `round-board.tsx`, called once per render before
+any match renders: `commands` entirely omitted still resolves to `undefined` (true production,
+unchanged); `commands` supplied with a complete coaching-intent pair passes it through unchanged
+(the existing Gate C fixture behavior); any other shape — exactly one of the two, or `commands`
+present but covering neither (including a bare `commands={{}}`) — throws before any match's
+selector renders. `round-board.test.tsx`'s "CoachingIntentSelector boundary (Gate G G2)" describe
+block now covers all five rows of the required table: `commands` omitted (production), a complete
+pair (injected, no real-action calls), set-only, remove-only, and "exists but covers neither"
+(including the bare-`{}` case) — the last three all fail closed via an error boundary
+(`CaptureError`), asserted to never call either real action.
 
 **6. Production mode and Match Details compatibility.** `before-match-overview.tsx` (not modified)
 calls the selector with neither `injection` nor either legacy override; production behavior is
@@ -4173,28 +4213,37 @@ reported in the PR description; this record does not self-approve and does not p
 `setCoachingIntentAction` and `removeCoachingIntentAction` with throwing spies and asserts neither
 is ever called across every injected case (initial selected/empty, successful/rejected/thrown set,
 successful/rejected/thrown remove, set-only/remove-only legacy partial, incomplete new-style
-injection, mode-switch in both directions, pending/disabled, since-changed-scope, inherited-intent
-non-fabrication, stable-identity no-spurious-call, legacy-pair compatibility, and the
-injection-plus-legacy ambiguous combination). `round-board.test.tsx` adds the integration-boundary
-proof described in item 5.
+injection, production↔injected mode-switch in both directions (L1/L2), legacy↔injection
+source-kind-switch in both directions (L3/L4), same-source-kind-with-new-handlers remaining valid
+(L5), pending/disabled, since-changed-scope, inherited-intent non-fabrication, stable-identity
+no-spurious-call, legacy-pair compatibility, and the injection-plus-legacy ambiguous combination).
+`round-board.test.tsx` adds the integration-boundary proof described in item 5, covering all five
+rows of the required Round Board table with throwing spies for both real actions.
 
 **13. Test results.** New `coaching-intent-selector.test.tsx` (production mode, 8 cases — initial
 state, successful/failed/thrown set, successful/failed remove, pending/disabled, inherited-intent
-non-fabrication). New `coaching-intent-selector-injected.test.tsx` (19 cases, letters A-Q plus the
-mode-switch split into L1/L2 and the ambiguous-combination case). `round-board.test.tsx`: 3 new
-cases in a "CoachingIntentSelector boundary (Gate G G2)" describe block, 54/54 passing overall.
+non-fabrication). `coaching-intent-selector-injected.test.tsx` (22 cases: the original 19 — letters
+A-Q plus the ambiguous-combination case — plus 3 added during remediation: L3/L4
+legacy↔injection source-kind-switch, L5 same-kind-with-new-handlers). `round-board.test.tsx`:
+the "CoachingIntentSelector boundary (Gate G G2)" describe block grew from 3 to 6 cases during
+remediation (production-no-`commands`, complete pair, set-only, remove-only, `commands` covering
+neither field, and a bare `commands={{}}`), 57/57 passing overall for the file.
 `before-match-overview.test.tsx`: 8/8 passing, unmodified. Full local run: `npx vitest run
---config vitest.config.components.ts` against all four files — 89/89 passing. Full-suite `npm run
-validate` results are recorded in the PR description against the exact final HEAD.
+--config vitest.config.components.ts` against all four files — 95/95 passing. Full-suite `npm run
+validate`/`npm test` results are recorded in the PR description against the exact final HEAD.
 
 **14. Gate B adoption remains deferred.** No Gate B UI Lab scenario is touched by this PR.
 
 **15. Remaining G2 components.** Four, all `PENDING`: `MatchFormatOverrideControls`,
 `CompletedMatchAdvisorPanel`, `EventMatchLineupPanel`, `FollowLiveClient`.
 
-**16. Defects found and separately tracked.** None beyond the disclosed, not-fixed-here
-persisted-identity limitation in item 9 (deliberately not filed as a new issue — see that item for
-why).
+**16. Defects found and separately tracked.** The two review-remediation findings above (Round
+Board production fallback on an incomplete/absent coaching-intent pair; legacy↔injection
+source-kind switching without remounting) were both found during independent review of this PR's
+own original HEAD and fixed in this same branch before merge — not filed as separate issues, since
+they are corrections to this PR's own not-yet-merged implementation, not pre-existing production
+defects. No other defect found beyond the disclosed, not-fixed-here persisted-identity limitation
+in item 9 (deliberately not filed as a new issue — see that item for why).
 
 **17. Overall work-item verdict:**
 
@@ -4203,13 +4252,14 @@ why).
 | Typed, atomic injected mode on the real component (no copy, no new selector) | `PASS` |
 | Legacy override pair accepted only atomically; partial pair fails closed | `PASS` |
 | Ambiguous `injection` + legacy combination fails closed | `PASS` |
+| Mutation source *kind* (not just production-vs-injected) fixed at mount | `PASS` (review finding 2, fixed) |
 | Production callers unmodified; production path unchanged by default | `PASS` |
 | No production Server Action call in injected mode (spy-verified) | `PASS` |
-| Round Board integration boundary verified, not just selector unit tests | `PASS` |
+| Round Board integration boundary never grants production access on an incomplete/absent pair | `PASS` (review finding 1, fixed) |
 | Mutation-result truthfulness (failure never reads as saved) | `PASS` |
 | Scope-identity safety (no cross-scope result application) | `PASS` |
 | Server-side authority preserved; no fabricated ids | `PASS` |
-| Component/integration tests | `PASS` (89/89, see PR for full-suite results) |
+| Component/integration tests | `PASS` (95/95, see PR for full-suite results) |
 | Authenticated production-route browser verification | `UNVERIFIED` — not run |
 | Gate B scenario adoption (`AU-B1`) | Deferred, not started |
 

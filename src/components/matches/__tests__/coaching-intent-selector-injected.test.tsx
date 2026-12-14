@@ -382,7 +382,9 @@ describe("CoachingIntentSelector — fail-closed validation (Gate G G2)", () => 
       </CaptureError>,
     );
 
-    expect(screen.getByRole("alert")).toHaveTextContent(/cannot switch between production and injected mode/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/cannot switch mutation source after mount/i);
+    expect(setCoachingIntentActionMock).not.toHaveBeenCalled();
+    expect(removeCoachingIntentActionMock).not.toHaveBeenCalled();
   });
 
   it("L2: adding `injection` to a mounted production selector throws rather than switching to injected", () => {
@@ -399,7 +401,94 @@ describe("CoachingIntentSelector — fail-closed validation (Gate G G2)", () => 
       </CaptureError>,
     );
 
-    expect(screen.getByRole("alert")).toHaveTextContent(/cannot switch between production and injected mode/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/cannot switch mutation source after mount/i);
+    expect(setCoachingIntentActionMock).not.toHaveBeenCalled();
+    expect(removeCoachingIntentActionMock).not.toHaveBeenCalled();
+  });
+
+  it("L3: switching from the legacy override pair to the new `injection` prop (without remounting) throws", () => {
+    const legacySet = vi.fn(async () => ({ success: true }));
+    const legacyRemove = vi.fn(async () => ({ success: true }));
+    const { rerender } = render(
+      <CaptureError>
+        <CoachingIntentSelector
+          scopeType="MATCH"
+          scopeId="match-3"
+          setCoachingIntentCommand={legacySet}
+          removeCoachingIntentCommand={legacyRemove}
+        />
+      </CaptureError>,
+    );
+    expect(screen.getByRole("combobox")).toBeInTheDocument();
+
+    rerender(
+      <CaptureError>
+        <CoachingIntentSelector scopeType="MATCH" scopeId="match-3" injection={injectionOf()} />
+      </CaptureError>,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/cannot switch mutation source after mount/i);
+    expect(setCoachingIntentActionMock).not.toHaveBeenCalled();
+    expect(removeCoachingIntentActionMock).not.toHaveBeenCalled();
+  });
+
+  it("L4: switching from the new `injection` prop to the legacy override pair (without remounting) throws", () => {
+    const { rerender } = render(
+      <CaptureError>
+        <CoachingIntentSelector scopeType="MATCH" scopeId="match-4" injection={injectionOf()} />
+      </CaptureError>,
+    );
+    expect(screen.getByRole("combobox")).toBeInTheDocument();
+
+    rerender(
+      <CaptureError>
+        <CoachingIntentSelector
+          scopeType="MATCH"
+          scopeId="match-4"
+          setCoachingIntentCommand={vi.fn(async () => ({ success: true }))}
+          removeCoachingIntentCommand={vi.fn(async () => ({ success: true }))}
+        />
+      </CaptureError>,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/cannot switch mutation source after mount/i);
+    expect(setCoachingIntentActionMock).not.toHaveBeenCalled();
+    expect(removeCoachingIntentActionMock).not.toHaveBeenCalled();
+  });
+
+  it("L5: re-rendering the legacy pair with newly allocated handler functions remains valid (same source kind)", async () => {
+    const user = userEvent.setup();
+    const legacySetA = vi.fn(async () => ({ success: true }));
+    const legacyRemoveA = vi.fn(async () => ({ success: true }));
+    const { rerender } = render(
+      <CoachingIntentSelector
+        scopeType="MATCH"
+        scopeId="match-5"
+        setCoachingIntentCommand={legacySetA}
+        removeCoachingIntentCommand={legacyRemoveA}
+      />,
+    );
+
+    const legacySetB = vi.fn(async () => ({ success: true }));
+    const legacyRemoveB = vi.fn(async () => ({ success: true }));
+    rerender(
+      <CoachingIntentSelector
+        scopeType="MATCH"
+        scopeId="match-5"
+        setCoachingIntentCommand={legacySetB}
+        removeCoachingIntentCommand={legacyRemoveB}
+      />,
+    );
+
+    // The rerender itself (new function identities) triggers nothing.
+    expect(legacySetA).not.toHaveBeenCalled();
+    expect(legacySetB).not.toHaveBeenCalled();
+
+    await user.selectOptions(screen.getByRole("combobox"), "RESET_AFTER_ERROR");
+
+    await waitFor(() => expect(legacySetB).toHaveBeenCalledWith("MATCH", "match-5", "RESET_AFTER_ERROR", null));
+    expect(legacySetA).not.toHaveBeenCalled();
+    expect(setCoachingIntentActionMock).not.toHaveBeenCalled();
   });
 
   it("rejects supplying both `injection` and a legacy override as an ambiguous combination", () => {

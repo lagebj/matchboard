@@ -19,9 +19,11 @@ type CoachingIntentSelectorProps = {
    * production call site that doesn't also supply the legacy overrides below — the selector then
    * uses the real `setCoachingIntentAction`/`removeCoachingIntentAction` Server Actions exactly as
    * before. When supplied, both mutations go through `injection.actions` instead, atomically: the
-   * production Server Actions are never called. The mode is fixed at mount; changing which source
-   * (none, `injection`, or the legacy overrides) is supplied on a mounted selector throws rather
-   * than switching data sources mid-life.
+   * production Server Actions are never called. The mutation source (production, the legacy
+   * override pair, or `injection`) is fixed at mount; switching to a *different* source kind on a
+   * mounted selector throws rather than silently changing data sources mid-life. This includes
+   * legacy <-> `injection` — both route through the real selector, but they are distinct source
+   * kinds, not one interchangeable "injected" mode.
    */
   injection?: CoachingIntentInjection;
   /**
@@ -39,7 +41,20 @@ type CoachingIntentSelectorProps = {
   removeCoachingIntentCommand?: (intentId: string) => Promise<{ success: boolean; error?: string }>;
 };
 
-type CoachingIntentMode = { mode: "production" } | { mode: "injected"; actions: CoachingIntentActions };
+/**
+ * The *kind* of mutation source, not just whether one is injected. PR #905 review remediation
+ * (finding 2): fixing only `"production" | "injected"` at mount let a selector mounted with the
+ * legacy override pair switch to the new `injection` prop (or vice versa) without remounting —
+ * both collapsed to the same `"injected"` mode, so the mode-stability check never caught it, even
+ * though the doc comment above already promised the source is fixed at mount. Fixing the actual
+ * source kind closes that gap: legacy and injection are tracked as distinct, and only a same-kind
+ * transition (legacy → legacy, injection → injection, or no source at all) is allowed.
+ */
+type CoachingIntentSource = "production" | "legacy" | "injection";
+type CoachingIntentResolution =
+  | { source: "production" }
+  | { source: "legacy"; actions: CoachingIntentActions }
+  | { source: "injection"; actions: CoachingIntentActions };
 
 /**
  * Normalizes the three possible mutation sources (`injection`, the legacy override pair, or
@@ -47,11 +62,11 @@ type CoachingIntentMode = { mode: "production" } | { mode: "injected"; actions: 
  * the inputs are ambiguous or incomplete, so an invalid combination can never reach a render that
  * might call a production Server Action for only half of a pair.
  */
-function resolveCoachingIntentMode(input: {
+function resolveCoachingIntentSource(input: {
   injection?: CoachingIntentInjection;
   setCoachingIntentCommand?: CoachingIntentSelectorProps["setCoachingIntentCommand"];
   removeCoachingIntentCommand?: CoachingIntentSelectorProps["removeCoachingIntentCommand"];
-}): CoachingIntentMode {
+}): CoachingIntentResolution {
   const hasInjection = input.injection !== undefined;
   const hasLegacySet = input.setCoachingIntentCommand !== undefined;
   const hasLegacyRemove = input.removeCoachingIntentCommand !== undefined;
@@ -64,7 +79,7 @@ function resolveCoachingIntentMode(input: {
   }
   if (hasInjection) {
     assertCoachingIntentInjection(input.injection as CoachingIntentInjection);
-    return { mode: "injected", actions: (input.injection as CoachingIntentInjection).actions };
+    return { source: "injection", actions: (input.injection as CoachingIntentInjection).actions };
   }
   if (hasAnyLegacy) {
     if (!(hasLegacySet && hasLegacyRemove)) {
@@ -73,7 +88,7 @@ function resolveCoachingIntentMode(input: {
       );
     }
     return {
-      mode: "injected",
+      source: "legacy",
       actions: {
         setCoachingIntent: input.setCoachingIntentCommand as NonNullable<CoachingIntentSelectorProps["setCoachingIntentCommand"]>,
         removeCoachingIntent: input.removeCoachingIntentCommand as NonNullable<
@@ -82,7 +97,7 @@ function resolveCoachingIntentMode(input: {
       },
     };
   }
-  return { mode: "production" };
+  return { source: "production" };
 }
 
 export function CoachingIntentSelector({
@@ -99,14 +114,15 @@ export function CoachingIntentSelector({
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string>(currentIntent ?? "");
 
-  // Gate G G2: the execution mode is decided exactly once, at mount, and validated fail-closed —
-  // re-validated (and re-compared against the fixed mode) on every render so neither an ambiguous
-  // combination nor a mode switch after mount can slip through.
-  const resolved = resolveCoachingIntentMode({ injection, setCoachingIntentCommand, removeCoachingIntentCommand });
-  const [fixedMode] = useState(() => resolved.mode);
-  if (fixedMode !== resolved.mode) {
+  // Gate G G2: the execution *source* (not merely "production vs. injected") is decided exactly
+  // once, at mount, and validated fail-closed — re-validated (and re-compared against the fixed
+  // source) on every render so neither an ambiguous combination nor a source switch after mount
+  // (including legacy <-> injection, which both count as "injected") can slip through.
+  const resolved = resolveCoachingIntentSource({ injection, setCoachingIntentCommand, removeCoachingIntentCommand });
+  const [fixedSource] = useState<CoachingIntentSource>(() => resolved.source);
+  if (fixedSource !== resolved.source) {
     throw new Error(
-      "CoachingIntentSelector cannot switch between production and injected mode after mount; remount it (e.g. with a new key) instead.",
+      `CoachingIntentSelector cannot switch mutation source after mount (mounted as "${fixedSource}", now "${resolved.source}"); remount it (e.g. with a new key) instead.`,
     );
   }
 
@@ -114,9 +130,9 @@ export function CoachingIntentSelector({
   // must not itself trigger a mutation or reset any state — only a user interaction does that. The
   // ref keeps the latest closures available to `handleSet`/`handleRemove` without making them (or
   // any effect) depend on an object that's never reference-stable across renders.
-  const actionsRef = useRef<CoachingIntentActions | undefined>(resolved.mode === "injected" ? resolved.actions : undefined);
+  const actionsRef = useRef<CoachingIntentActions | undefined>(resolved.source !== "production" ? resolved.actions : undefined);
   useEffect(() => {
-    if (resolved.mode === "injected") actionsRef.current = resolved.actions;
+    if (resolved.source !== "production") actionsRef.current = resolved.actions;
   });
 
   // Scope identity (not `currentIntent`/`currentIntentId` alone) is what resets the displayed
@@ -136,7 +152,7 @@ export function CoachingIntentSelector({
   }
 
   async function runSet(category: string): Promise<{ success: boolean; error?: string }> {
-    if (fixedMode === "injected") {
+    if (fixedSource !== "production") {
       return (actionsRef.current as CoachingIntentActions).setCoachingIntent(scopeType, scopeId, category, null);
     }
     const { setCoachingIntentAction } = await import("@/app/(app)/matches/[matchId]/coaching-actions/actions");
@@ -144,7 +160,7 @@ export function CoachingIntentSelector({
   }
 
   async function runRemove(intentId: string): Promise<{ success: boolean; error?: string }> {
-    if (fixedMode === "injected") {
+    if (fixedSource !== "production") {
       return (actionsRef.current as CoachingIntentActions).removeCoachingIntent(intentId);
     }
     const { removeCoachingIntentAction } = await import("@/app/(app)/matches/[matchId]/coaching-actions/actions");
