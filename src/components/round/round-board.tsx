@@ -152,6 +152,39 @@ export type RoundBoardCommands = {
   removeCoachingIntent?: (intentId: string) => Promise<{ success: boolean; error?: string }>;
 };
 
+/**
+ * PR #905 review remediation (finding 1): forwarding `commands` straight through as
+ * `coachingIntentCommands` let a board that is clearly using injected commands (any `commands`
+ * object, even one that only covers e.g. `removePlayerFromMatch`) fall through to BOTH
+ * coaching-intent overrides being `undefined` — which `CoachingIntentSelector` correctly reads as
+ * "no override at all", i.e. production mode. A fixture-injected board must never reach the real
+ * coaching-intent actions just because its own `commands` object happened to omit them.
+ *
+ * This resolves the coaching-intent half of `commands` on its own, once, before any match
+ * renders: `commands` entirely omitted (the real production caller) still means production;
+ * `commands` supplied with a complete pair passes it through unchanged (existing Gate C fixture
+ * behavior); any other shape (present but missing one or both) fails closed here, at the
+ * integration boundary, rather than ever reaching a render with a usable-but-wrong override pair.
+ */
+function resolveRoundBoardCoachingIntentOverrides(
+  commands: RoundBoardCommands | undefined,
+): Pick<RoundBoardCommands, "setCoachingIntent" | "removeCoachingIntent"> | undefined {
+  if (commands === undefined) return undefined;
+  const hasSet = commands.setCoachingIntent !== undefined;
+  const hasRemove = commands.removeCoachingIntent !== undefined;
+  if (hasSet && hasRemove) {
+    return { setCoachingIntent: commands.setCoachingIntent, removeCoachingIntent: commands.removeCoachingIntent };
+  }
+  if (!hasSet && !hasRemove) {
+    throw new Error(
+      "RoundBoard: `commands` was supplied without a coaching-intent handler pair. A board using injected commands must supply both `commands.setCoachingIntent` and `commands.removeCoachingIntent` — CoachingIntentSelector never falls back to the real action just because RoundBoard's own `commands` omitted them.",
+    );
+  }
+  throw new Error(
+    "RoundBoard: `commands.setCoachingIntent` and `commands.removeCoachingIntent` must both be supplied together. A partial pair is rejected — injected mode never falls back to the real action for a missing handler.",
+  );
+}
+
 /** The truthful result of a single move/assignment attempt (P1-03/P1-05) — never a bare
  * void that lets a caller assume success. */
 type MoveOutcome =
@@ -618,6 +651,9 @@ export function RoundBoard({
     commands?.generateEmergencyRepairOptions ?? generateEmergencyRepairOptionsAction;
   const clearRoundDraft = commands?.clearRoundDraft ?? clearRoundDraftAction;
   const regenerateRound = commands?.regenerateRound ?? regenerateRoundAction;
+  // Validated once, before any match renders — see the function's own doc comment (PR #905
+  // review remediation, finding 1).
+  const coachingIntentOverrides = resolveRoundBoardCoachingIntentOverrides(commands);
   const [showClearRoundDialog, setShowClearRoundDialog] = useState(false);
   const [overrideReason] = useState("");
   // Gate C W2 remediation (P1-05): the one shared, truthful feedback surface for a rejected or
@@ -1733,7 +1769,7 @@ export function RoundBoard({
                 handleOpenRepair(matchId, playerId, playerName)
               }
               onSelectPlayer={handleSelectPlayer}
-              coachingIntentCommands={commands}
+              coachingIntentCommands={coachingIntentOverrides}
               onTouchStartPlayer={(playerId, fromMatchId, currentRole) => {
                 touchDragRef.current = {
                   playerId,
@@ -1893,7 +1929,7 @@ export function RoundBoard({
                 handleOpenRepair(matchId, playerId, playerName)
               }
               onSelectPlayer={handleSelectPlayer}
-              coachingIntentCommands={commands}
+              coachingIntentCommands={coachingIntentOverrides}
               onTouchStartPlayer={(playerId, fromMatchId, currentRole) => {
                 touchDragRef.current = {
                   playerId,
