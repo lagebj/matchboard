@@ -3765,7 +3765,7 @@ Slice G2 is **not** complete until all seven have landed.
 | 2 | `PlannedPlayingTimePanel` (`src/components/matches/match-detail/planned-playing-time-panel.tsx`) | `MERGED` | [#904](https://github.com/lagebj/matchboard/pull/904) @ `99850924591d33822270eca297aa70b4a183115e` |
 | 3 | `CoachingIntentSelector` (`src/components/matches/coaching-intent-selector.tsx`) | `MERGED` | [#905](https://github.com/lagebj/matchboard/pull/905) @ `fab3120a651d9d7cd9f847256e421bdf0c1090e2` |
 | 4 | `MatchFormatOverrideControls` | `MERGED` | [#908](https://github.com/lagebj/matchboard/pull/908) @ `21f283853462ec31c0dabbfce0e19dbd05bc533d` |
-| 5 | `CompletedMatchAdvisorPanel` | `PENDING` | — |
+| 5 | `CompletedMatchAdvisorPanel` | `IMPLEMENTED_AWAITING_REVIEW` | [#910](https://github.com/lagebj/matchboard/pull/910) |
 | 6 | `EventMatchLineupPanel` | `PENDING` | — |
 | 7 | `FollowLiveClient` | `PENDING` | — |
 
@@ -4404,3 +4404,217 @@ work items are still `PENDING`: `CompletedMatchAdvisorPanel`, `EventMatchLineupP
 | Component tests | `PASS` (58/58, see PR for full-suite results) |
 
 | **Overall G2 / `MatchFormatOverrideControls` seam verdict, after remediation** | **`MERGED`** — PR #908 @ `21f283853462ec31c0dabbfce0e19dbd05bc533d`, merged 2026-12-15 (verdict content unchanged by this merge-reconciliation; AU-B1/Slice G2 still not ready/complete) |
+
+### G2 / `CompletedMatchAdvisorPanel` — injection seam
+
+**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#910](https://github.com/lagebj/matchboard/pull/910), not yet merged.
+`AU-B1` and Slice G2 remain **not** ready/complete — two of the seven G2 work items are still
+`PENDING`: `EventMatchLineupPanel`, `FollowLiveClient`.
+
+**1. Exact implementation scope.** Only the `CompletedMatchAdvisorPanel` seam. Like
+`MatchFormatOverrideControls`, this component already receives its complete read-side state as a
+prop (`viewModel: Extract<CompletedMatchAdvisorViewModel, { status: "fresh" | "stale" }>`,
+server-built by `getCompletedMatchAdvisorViewModel()`) — it never self-fetches, so there is no
+initial-data/read contract to add, only the three mutation operations it performs. Not in scope
+and not done: the other two G2 components (`EventMatchLineupPanel`, `FollowLiveClient`), `AU-B1`
+adoption, any Gate B UI Lab scenario (`b03-completed-sparse`/`b04-completed-rich` untouched, no
+`candidate_manifest.json`/`capture-attestation.json` change), the AI Advisor domain model,
+review-generation, insight ranking/grouping, freshness rules, or the development-thread
+persistence model.
+
+**2. Existing production data and action ownership (unchanged).** Production caller chain:
+`src/app/(app)/o/[orgSlug]/matches/[matchId]/page.tsx` calls
+`getCompletedMatchAdvisorViewModel({ organisationId, matchId })` only for the AFTER-match surface,
+and the result passes through `MatchDetailShell` → `AfterMatchOverview`
+(`src/components/matches/match-detail/after-match-overview.tsx`, **not modified**) into
+`CompletedMatchAdvisorPanel` only for `fresh`/`stale` view models; `reviewing`/`unavailable`/`null`
+stay handled by the parent's existing presentation branches, also unmodified. The view-model
+builder (`src/lib/ai/presentation/completed-match-advisor.ts`) is untouched — it remains the sole
+authority for AI capability gating, freshness, evidence-source labelling, insight grouping, and
+clarification/suggestion projection. Mutations: `answerAiInsightClarificationAction`,
+`confirmAiDevelopmentSuggestionAction`, `dismissAiInsightAction`
+(`src/app/(app)/o/[orgSlug]/matches/[matchId]/ai-insight-actions.ts`), none of which were changed.
+
+**3. Why no read-side injection is needed.** Unlike `MatchTacticsPanel`/`PlannedPlayingTimePanel`,
+the panel has never self-fetched anything — the server resolves and prepares the complete
+`viewModel` before the panel renders, in both modes. The seam therefore only replaces the three
+mutation operations.
+
+**4. Typed, atomic injection contract**
+(`src/components/ai/completed-match-advisor-panel-injection.ts`):
+`CompletedMatchAdvisorInjection = { orgSlug: string; actions: CompletedMatchAdvisorActions }`,
+where `CompletedMatchAdvisorActions` mirrors the three production Server Actions one-for-one (same
+parameters, same `AiInsightActionResult` result shape, reused via `typeof`, never reinvented). No
+`Partial<...>` anywhere in the shape; a compile-time exhaustiveness check keeps the runtime key
+list (`ACTION_KEYS`) from falling behind the type, matching the `MatchFormatOverrideControls`/
+`CoachingIntentSelector` pattern.
+
+**5. Runtime completeness validation.** `assertCompletedMatchAdvisorInjection()` fails closed
+before any interactive card can execute a mutation, naming every missing handler and rejecting a
+missing or empty `orgSlug` — the fixture execution context is validated with the same rigor as the
+handlers, never implicitly trusted. It is invoked at the top of `CompletedMatchAdvisorPanel`
+itself (before branching into either mode's content), so an incomplete or invalid injection throws
+during render rather than later at the moment a handler would have been missing.
+
+**6. Production/injected mode selection and stability.** The mode (`injectedAtMount`) is decided
+once via `useState` at the top of `CompletedMatchAdvisorPanel` and re-compared every render; adding
+or removing `injection` on a mounted instance throws rather than silently switching mutation
+sources (the same pattern as every prior G2 seam). The injected handlers are read through a ref
+updated after each commit, so a caller passing a new-but-equivalent `injection` object on every
+render changes neither the mode nor the mutation source, and triggers no mutation, state reset, or
+render loop.
+
+**7. Organisation-context handling (brief §8 — new for this seam).** The component is split into
+three small pieces: `CompletedMatchAdvisorPanel` (the mode dispatcher — no hooks beyond the mode
+`useState`), `ProductionCompletedMatchAdvisorPanel` (calls `useOrgSlug()` unconditionally — only
+ever rendered in production mode), and `InjectedCompletedMatchAdvisorPanel` (never calls
+`useOrgSlug()` — only ever rendered in injected mode). Both wrappers render the same
+`CompletedMatchAdvisorPanelContent` and the same nested `ClarifyCard`/`DevelopmentSuggestionCard`
+— there is exactly one copy of the presentation JSX. No React hook is called conditionally within
+one component body; the hook that requires a real organisation context is isolated to the
+component that is only ever mounted in production mode. This lets a UI Lab fixture mount the real
+panel in injected mode with no `OrgSlugProvider` at all (proved by `I1` in the injected test file).
+
+**8. Clarification semantics, preserved.** `ClarifyCard` still supports a predefined-option choice,
+free text, or both, submitting `{ selectedOption: selectedOption ?? undefined, answerText:
+answerText.trim() || undefined }` to whichever `answerClarification` handler the current mode
+selected, with the same `orgSlug`/`clarification.insightId` argument order as before. Only a
+`{ success: true }` result moves the card into its answered state; a returned failure or a thrown
+exception (now wrapped in `try`/`catch` — see item 11) preserves the card and its input and shows
+the error. Injected mode never falls back to the production action on any outcome.
+
+**9. Development-suggestion confirmation semantics, preserved.** "Confirm as development
+observation" still routes exclusively through the mode-selected `confirmDevelopmentSuggestion`
+handler with the same `orgSlug`/`suggestion.insightId` arguments. The card hides only after a
+`{ success: true }` result; a failure or thrown exception preserves the card, shows the error, and
+allows another attempt. The seam performs no canonical write itself in either mode — in production
+the real Server Action still owns `createThread()`/`addObservation()`; in injected mode the
+fixture handler may simulate an outcome but creates nothing real. This preserves ADR-0152's
+"confirmation is the only path to canonical development evidence" invariant in both modes.
+
+**10. Dismissal semantics, preserved.** "Dismiss" routes exclusively through the mode-selected
+`dismissInsight` handler with the same arguments; a successful result hides the card, a failure or
+thrown exception preserves it and shows the error. Dismissal never creates development evidence in
+either mode — the distinction between "dismissed" and "confirmed" stays exactly where the
+production Server Actions draw it.
+
+**11. Thrown/rejected handler handling — new, same-branch reliability correction.** The original
+component had no `try`/`catch` around any of its three `await` calls; a thrown/rejected action
+would have surfaced as an unhandled rejection inside the `useTransition` callback rather than a
+card-level error. All three card handlers (`ClarifyCard`'s submit, and
+`DevelopmentSuggestionCard`'s confirm and dismiss) now wrap their call in `try`/`catch` and render
+the caught error through the existing inline error presentation — identical in both modes, and
+exercised by `P13`/`P13b`/`P13c` (production) and `I7`/`I10`/`I13` (injected). No production
+Server Action actually throws today, so this is a disclosed hardening with no currently-observable
+production behavior change — the same category of fix `MatchFormatOverrideControls` made for its
+one mutation (`GATE_G_STATUS.md`'s item 8 for that seam).
+
+**12. Card identity correction (brief §16 — the one narrow correctness fix).** The clarification
+card was rendered unconditionally (`{viewModel.clarification && <ClarifyCard ... />}`) with no
+`key`, so a new clarification replacing an answered one at the same tree position would have
+inherited the previous card's local `answered`/`selectedOption`/`answerText`/`error` state and
+silently stayed hidden. `ClarifyCard` is now rendered with `key={viewModel.clarification.insightId}`
+— the same "key resets local state on identity change" idiom React already uses for a single
+conditionally-rendered child, not only for list items. `DevelopmentSuggestionCard` was already
+correctly keyed by `suggestion.insightId` and is unchanged. Regression-tested by `I22` (new
+clarification identity) and `I23` (new suggestion identity after a completed action on the
+previous one).
+
+**13. Multiple-card independence, preserved.** Each `DevelopmentSuggestionCard` instance keeps its
+own `isPending`/`outcome`/`error` state; an action on one suggestion never touches another's state,
+in either mode (`P14`, `I14`).
+
+**14. No-production-action evidence.** Both new test files mock all three
+`ai-insight-actions.ts` exports; the injected test file's mocks throw if called, and every
+injected-mode test case implicitly or explicitly asserts they are never invoked (`expectNoProductionCalls()`
+helper, called in every test that exercises a mutation path, a fail-closed path, or a mode-switch
+rejection).
+
+**15. Production-mode tests
+(`src/components/ai/__tests__/completed-match-advisor-panel.test.tsx`).** 17 cases: fresh review
+rendering with no mutation during render (P1), stale-review warning (P2), five-insight default
+(P3), Show all (P4), evidence labels (P5), no clarification/suggestion card when absent (P6),
+successful clarification with exact arguments (P7), failed clarification preserves the card (P8),
+successful suggestion confirmation hides only that card (P9), failed confirmation preserves the
+card (P10), successful dismissal (P11), failed dismissal preserves the card (P12), thrown
+clarification/confirmation/dismissal each produce a controlled error (P13/P13b/P13c), per-card
+pending-state isolation (P14), plus a combined selected-option-and-free-text payload case.
+
+**16. Injected-mode tests
+(`src/components/ai/__tests__/completed-match-advisor-panel-injected.test.tsx`).** 26 cases
+(I1-I26 per the brief): standalone rendering with no `OrgSlugProvider` (I1), no mutation on mount
+or rerender (I2), successful/free-text/combined clarification argument shapes (I3-I5), failed and
+thrown clarification (I6-I7), successful/failed/thrown confirmation (I8-I10), successful/failed/
+thrown dismissal (I11-I13), multiple-suggestion independence (I14), fail-closed on each of the
+three missing handlers (I15-I17), an invalid empty fixture `orgSlug` (I18), both mode-switch
+rejections — injected→production and production→injected (I19-I20, each asserted through a
+`CaptureError` boundary that wraps *both* the initial render and the rerender, so the DOM tree
+shape — and therefore the panel's own component identity and local mode state — is unchanged
+across the transition, the same requirement the `MatchFormatOverrideControls`/`CoachingIntentSelector`
+suites already satisfy), a newly-allocated-but-equivalent injection object triggering no reset
+(I21), new clarification/suggestion identity getting fresh state (I22-I23), a pending mutation
+surviving an equivalent-injection rerender without duplicating the call (I24), full presentation
+parity with production (I25), and no mutation on an injected suggestion until the coach explicitly
+acts (I26).
+
+**17. Existing view-model and Server Action tests, untouched and still green.**
+`completed-match-advisor.test.ts` and `ai-insight-actions.test.ts` were not modified and still
+pass unmodified (19 tests between the two, run against the real test database).
+
+**18. Match Details compatibility.** `after-match-overview.tsx` and `match-detail-shell.tsx` are
+unmodified; their existing tests (which already mock the whole `completed-match-advisor-panel`
+module) pass unmodified.
+
+**19. Server-side authority and security preservation.** Authentication, tenant scope, match-group
+access, persisted insight lookup, insight-state transitions, the canonical
+`createThread()`/`addObservation()` write, and security audit logging all remain exactly where
+they were — in the three Server Actions and the domain services they call. Client-side injection
+is not an authorization mechanism; the injected `orgSlug` is a fixture execution context only and
+is never passed to a real Server Action, since injected mode never invokes one.
+
+**20. Visual Authority outcome.** `src/components/ai/completed-match-advisor-panel.tsx`,
+`completed-match-advisor-panel-injection.ts`, and their new test files live under
+`src/components/ai/`, outside the gate's configured applicability prefixes
+(`src/app/dev/ui-lab/`, `src/components/touchline/`, `src/components/matches/match-detail/`,
+`src/components/matches/match-insights/` — `scripts/visual-authority/classify.mjs`). No UI Lab
+scenario, candidate manifest, or capture attestation is touched by this PR. The gate's actual
+recorded result on this PR's final head is reported in the PR description; this record does not
+self-approve and does not post `/visual-approve`/`/visual-reject`.
+
+**21. Browser-verification status.** `UNVERIFIED` — not run. No authenticated production-route
+browser session was exercised for this PR.
+
+**22. Defects found and separately tracked.** None beyond the disclosed, same-branch corrections in
+items 11-12 above (both are corrections to this component's own pre-existing behavior, not new
+defects introduced by this seam, and both are fixed in this same branch — not filed as separate
+issues).
+
+**23. Remaining G2 work items.** Two, both `PENDING`: `EventMatchLineupPanel`, `FollowLiveClient`.
+
+**24. Overall work-item verdict:**
+
+| Dimension | Verdict |
+|---|---|
+| Typed, atomic injected mode on the real component (no copy) | `PASS` |
+| All three mutation handlers mandatory in injected mode; missing handler fails closed | `PASS` |
+| Invalid/empty fixture `orgSlug` fails closed | `PASS` |
+| Production callers unmodified; production path unchanged by default except disclosed try/catch hardening | `PASS` (item 11) |
+| No production Server Action call in injected mode (spy-verified) | `PASS` |
+| Injected mode mounts without a real `OrgSlugProvider` | `PASS` (I1) |
+| Execution mode cannot silently switch after mount | `PASS` (I19, I20) |
+| Server-owned view model unchanged; no new read/AI-generation operation | `PASS` |
+| Five-insight default, Show all, evidence labels, fresh/stale presentation unchanged in both modes | `PASS` (P1-P6, I25) |
+| Clarification payload shape preserved | `PASS` (P7, I3-I5) |
+| Development-suggestion confirmation requires explicit coach action; no automatic canonical promotion | `PASS` (I26) |
+| Dismissal never creates canonical evidence | `PASS` |
+| Failed/thrown actions preserve the relevant card in both modes | `PASS` (P8/P10/P12/P13*, I6/I9/I12/I7/I10/I13) |
+| Multiple suggestions retain independent state | `PASS` (P14, I14) |
+| New clarification/suggestion identity cannot inherit prior local state | `PASS` (I22, I23) — fixed defect, item 12 |
+| Pending controls cannot submit duplicate mutations | `PASS` (I24) |
+| Server-side authority preserved | `PASS` |
+| Existing view-model/Server Action/Match Details tests | `PASS` (unmodified, still green) |
+| Component tests | `PASS` (43/43 new — 17 production + 26 injected — see PR for full-suite results) |
+| Authenticated production-route browser verification | `UNVERIFIED` — not run |
+| Gate B scenario adoption (`AU-B1`) | Deferred, not started |
+
+| **Overall G2 / `CompletedMatchAdvisorPanel` seam verdict** | **`IMPLEMENTED_AWAITING_REVIEW`** — PR [#910](https://github.com/lagebj/matchboard/pull/910), not yet merged |
