@@ -23,6 +23,7 @@ merges.
 | G2 / `MatchTacticsPanel` seam | G2 | `MERGED` | [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109` | First of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `MatchTacticsPanel` and its three nested controls (`AbsenceControl`, `AddPlayerDialog`, `FormationLibraryDrawer`); production behavior unchanged except one disclosed same-branch fix (failed initial load now reachable as an error + Retry state instead of an indefinite "Loading…"). Disclosed-not-fixed: issue [#902](https://github.com/lagebj/matchboard/issues/902). Merged 2026-12-13. See "Slice G2" below. |
 | G2 / `PlannedPlayingTimePanel` seam | G2 | `MERGED` | [#904](https://github.com/lagebj/matchboard/pull/904) @ `99850924591d33822270eca297aa70b4a183115e` | Second of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `PlannedPlayingTimePanel`; production self-fetch behavior unchanged. Merged 2026-12-14. See "Slice G2" below. |
 | G2 / `CoachingIntentSelector` seam | G2 | `MERGED` | [#905](https://github.com/lagebj/matchboard/pull/905) @ `fab3120a651d9d7cd9f847256e421bdf0c1090e2` | Third of seven Slice G2 injection seams. Completes and hardens the existing Gate C W2 (P1-06) per-operation override pair into one atomic, typed `injection` contract; both legacy overrides remain accepted but only as a complete pair. Also fixes a pre-existing reliability gap: a failed/thrown set or remove previously still (or could still) appear saved. One review-remediation round (same PR, before merge) fixed two further findings: a Round Board integration-boundary gap (an incomplete/absent coaching-intent command pair could still reach production) and a source-kind-switching gap (legacy override pair <-> `injection` could swap without remounting). Merged 2026-12-14. See "Slice G2" below. |
+| G2 / `MatchFormatOverrideControls` seam | G2 | `MERGED` | [#908](https://github.com/lagebj/matchboard/pull/908) @ `21f283853462ec31c0dabbfce0e19dbd05bc533d` | Fourth of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `MatchFormatOverrideControls`'s single mutation; production self-fetch-free, prop-driven behavior unchanged except one disclosed same-branch fix (a thrown/rejected mutation now produces a controlled error via `try`/`catch`, previously unguarded). One review-remediation round (same PR, before merge) fixed a further real finding: the component never reconciled a changed authoritative `matchOverride`/`inheritedFormat` for the *same* match (only a `matchId` change was handled), so an external override removal/replacement by another coach went unreflected while the page stayed open; fixed with a structural-equality reconciliation pass and a locally-confirmed-mutation acknowledgement mechanism that also resists stale server-prop reverts. Disclosed-not-fixed: issue [#907](https://github.com/lagebj/matchboard/issues/907) (ADR-0146's freeze point is not honoured once a `LiveMatchSession` ends, since the lookup filters on `status: "ACTIVE"` only). Merged 2026-12-15. See "Slice G2" below. |
 
 **Slice G1 reconciliation (2026-12-13):** PR #901 (`AU-E7` base) merged on 2026-12-12 as
 `05b94d0ebaf248617b456a0ef7743d833b359ebd`, overall `AU-E7` base verdict `PARTIAL` (unchanged —
@@ -3763,7 +3764,7 @@ Slice G2 is **not** complete until all seven have landed.
 | 1 | `MatchTacticsPanel` (`src/components/matches/match-tactics-panel.tsx`) | `MERGED` | [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109` |
 | 2 | `PlannedPlayingTimePanel` (`src/components/matches/match-detail/planned-playing-time-panel.tsx`) | `MERGED` | [#904](https://github.com/lagebj/matchboard/pull/904) @ `99850924591d33822270eca297aa70b4a183115e` |
 | 3 | `CoachingIntentSelector` (`src/components/matches/coaching-intent-selector.tsx`) | `MERGED` | [#905](https://github.com/lagebj/matchboard/pull/905) @ `fab3120a651d9d7cd9f847256e421bdf0c1090e2` |
-| 4 | `MatchFormatOverrideControls` | `IMPLEMENTED_AWAITING_REVIEW` | [#908](https://github.com/lagebj/matchboard/pull/908) |
+| 4 | `MatchFormatOverrideControls` | `MERGED` | [#908](https://github.com/lagebj/matchboard/pull/908) @ `21f283853462ec31c0dabbfce0e19dbd05bc533d` |
 | 5 | `CompletedMatchAdvisorPanel` | `PENDING` | — |
 | 6 | `EventMatchLineupPanel` | `PENDING` | — |
 | 7 | `FollowLiveClient` | `PENDING` | — |
@@ -4270,7 +4271,13 @@ in item 9 (deliberately not filed as a new issue — see that item for why).
 
 ### G2 / `MatchFormatOverrideControls` — injection seam
 
-**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#908](https://github.com/lagebj/matchboard/pull/908), not yet merged. Three of the seven G2 work items remain `PENDING`: `CompletedMatchAdvisorPanel`, `EventMatchLineupPanel`, `FollowLiveClient`. `AU-B1` and Slice G2 remain not ready/complete.
+**Status:** `MERGED` — PR [#908](https://github.com/lagebj/matchboard/pull/908) @ `21f283853462ec31c0dabbfce0e19dbd05bc533d`,
+merged 2026-12-15. This status line, the table rows above, and the verdict tables below are
+updated by this reconciliation to reflect that merge; every finding below (including the
+remediation round) is unchanged from when it was written — no new verification claim is added by
+this reconciliation. `AU-B1` and Slice G2 remain **not** ready/complete — three of the seven G2
+work items are still `PENDING`: `CompletedMatchAdvisorPanel`, `EventMatchLineupPanel`,
+`FollowLiveClient`.
 
 **1. Exact implementation scope.** Only the `MatchFormatOverrideControls` seam. Unlike `MatchTacticsPanel`/`PlannedPlayingTimePanel`, this component already receives every read-side value as props (`matchOverride`, `inheritedFormat`, `liveReportingStarted`, `frozenFormat`) — it never self-fetches, so there is no initial-data/read contract to add, only the single mutation. Not in scope and not done: the other three G2 components, `AU-B1` adoption, any Gate B UI Lab scenario, the match-format domain model, inheritance rules, Live Reporting lifecycle, or the Match Details layout.
 
@@ -4336,7 +4343,7 @@ in item 9 (deliberately not filed as a new issue — see that item for why).
 | Separately identified domain defect (ADR-0146 `ACTIVE`-only lookup) | Disclosed as issue #907, not fixed here |
 | Gate B scenario adoption (`AU-B1`) | Deferred, not started |
 
-| **Overall G2 / `MatchFormatOverrideControls` seam verdict** | **`IMPLEMENTED_AWAITING_REVIEW`** |
+| **Overall G2 / `MatchFormatOverrideControls` seam verdict** | **`MERGED`** (verdict content unchanged by the merge-reconciliation below) |
 
 #### Remediation round (same PR, before merge) — same-match state synchronization
 
@@ -4396,4 +4403,4 @@ in item 9 (deliberately not filed as a new issue — see that item for why).
 | Injection-documentation wording corrected | `PASS` |
 | Component tests | `PASS` (58/58, see PR for full-suite results) |
 
-| **Overall G2 / `MatchFormatOverrideControls` seam verdict, after remediation** | **`IMPLEMENTED_AWAITING_REVIEW`** (unchanged — still not merged; AU-B1/Slice G2 still not ready/complete) |
+| **Overall G2 / `MatchFormatOverrideControls` seam verdict, after remediation** | **`MERGED`** — PR #908 @ `21f283853462ec31c0dabbfce0e19dbd05bc533d`, merged 2026-12-15 (verdict content unchanged by this merge-reconciliation; AU-B1/Slice G2 still not ready/complete) |
