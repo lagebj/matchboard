@@ -3763,7 +3763,7 @@ Slice G2 is **not** complete until all seven have landed.
 | 1 | `MatchTacticsPanel` (`src/components/matches/match-tactics-panel.tsx`) | `MERGED` | [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109` |
 | 2 | `PlannedPlayingTimePanel` (`src/components/matches/match-detail/planned-playing-time-panel.tsx`) | `MERGED` | [#904](https://github.com/lagebj/matchboard/pull/904) @ `99850924591d33822270eca297aa70b4a183115e` |
 | 3 | `CoachingIntentSelector` (`src/components/matches/coaching-intent-selector.tsx`) | `MERGED` | [#905](https://github.com/lagebj/matchboard/pull/905) @ `fab3120a651d9d7cd9f847256e421bdf0c1090e2` |
-| 4 | `MatchFormatOverrideControls` | `PENDING` | — |
+| 4 | `MatchFormatOverrideControls` | `IMPLEMENTED_AWAITING_REVIEW` | [#908](https://github.com/lagebj/matchboard/pull/908) |
 | 5 | `CompletedMatchAdvisorPanel` | `PENDING` | — |
 | 6 | `EventMatchLineupPanel` | `PENDING` | — |
 | 7 | `FollowLiveClient` | `PENDING` | — |
@@ -4267,3 +4267,73 @@ in item 9 (deliberately not filed as a new issue — see that item for why).
 | Gate B scenario adoption (`AU-B1`) | Deferred, not started |
 
 | **Overall G2 / `CoachingIntentSelector` seam verdict** | **`MERGED`** (verdict content unchanged by this merge-reconciliation) |
+
+### G2 / `MatchFormatOverrideControls` — injection seam
+
+**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#908](https://github.com/lagebj/matchboard/pull/908), not yet merged. Three of the seven G2 work items remain `PENDING`: `CompletedMatchAdvisorPanel`, `EventMatchLineupPanel`, `FollowLiveClient`. `AU-B1` and Slice G2 remain not ready/complete.
+
+**1. Exact implementation scope.** Only the `MatchFormatOverrideControls` seam. Unlike `MatchTacticsPanel`/`PlannedPlayingTimePanel`, this component already receives every read-side value as props (`matchOverride`, `inheritedFormat`, `liveReportingStarted`, `frozenFormat`) — it never self-fetches, so there is no initial-data/read contract to add, only the single mutation. Not in scope and not done: the other three G2 components, `AU-B1` adoption, any Gate B UI Lab scenario, the match-format domain model, inheritance rules, Live Reporting lifecycle, or the Match Details layout.
+
+**2. Production component and caller.** `src/components/matches/match-format-override-controls.tsx`, mounted unmodified by `BeforeMatchOverview` (`src/components/matches/match-detail/before-match-overview.tsx`, **not modified**) with `matchId`, `matchOverride`, `inheritedFormat`, `liveReportingStarted`, `frozenFormat` — the same five props as before plus the new optional `injection`.
+
+**3. Existing Server Action and domain ownership (unchanged).** `updateMatchFormatOverrideAction` (`src/app/(app)/matches/actions.ts`) resolves the actor, sets tenant context, requires mutation role and match-group access, then delegates to `updateMatchFormatOverride()`/`getMatchFormatOverrideState()` (`src/lib/matches/match-format-override.ts`), which own validation (`validateMatchFormatDefinition`, `src/lib/live-match/match-format.ts`), the Match > Team > LeagueSeason precedence walk, and the Live Reporting freeze check. None of these were changed by this PR.
+
+**4. Typed injection contract.** `src/components/matches/match-format-override-controls-injection.ts` adds `MatchFormatOverrideInjection = { update: (matchId, format: MatchFormatDefinition | null) => Promise<MatchFormatOverrideResult> }`, where `MatchFormatOverrideResult = Awaited<ReturnType<typeof updateMatchFormatOverrideAction>>` — the exact production result type, reused rather than reinvented. No `Partial<...>`; a compile-time exhaustiveness check keeps the runtime key list (`ACTION_KEYS`) from falling behind the type.
+
+**5. Runtime injection validation.** `assertMatchFormatOverrideInjection()` fails closed when `injection.update` is missing or not a function, naming the problem, before any mutation can occur (regression-tested).
+
+**6. Execution-mode stability.** The mode (`injectedAtMount`) is decided once via `useState`, re-compared every render; adding or removing `injection` on a mounted instance throws rather than silently switching mutation sources (same pattern as `MatchTacticsPanel`/`CoachingIntentSelector`). The injected `update` handler itself is held in a ref updated after each commit, so a new-but-equivalent `injection` object on every render changes neither the mode nor triggers a mutation.
+
+**7. Existing prop-driven initial state, preserved.** `current`/`savedOverride`/`isEditing`/`error`/`isPending` (`useTransition`) are unchanged in shape and meaning. No second read path, no self-fetch, no polling was introduced.
+
+**8. Complete-format save behavior, preserved and hardened.** "Use this match format" always sends the full three-field draft to `runUpdate()` (production action or `injection.update`, chosen by mode). The displayed override updates only after a successful result; a failure (returned or thrown) preserves the previous saved override and shows the error — both the synchronous return-value and the thrown-exception paths are now wrapped in one `try`/`catch` (the original production code had no exception handling at all; this is the one disclosed, same-branch reliability correction, exercised by test P8/I7/I8, with no production-observable behavior change since the real Server Action never throws).
+
+**9. Clear-to-inherit behavior, preserved.** "Use inherited format" always sends `null`, never the inherited values as a new override — verified by both the production and injected test suites (P6/I3/I4).
+
+**10. Legacy unconfigured behavior, preserved.** With neither a match override nor an inherited format, the display-mode branch renders "Not configured"; the editor's `DEFAULT_DRAFT` convenience value is never shown as persisted configuration outside the open editor (P3).
+
+**11. Frozen Live Reporting behavior, preserved and hardened for stale async results.** The `liveReportingStarted` early-return branch is unchanged: it renders the frozen snapshot (or the legacy "Not configured (legacy live session)" message when no snapshot exists) with no editable controls, in both modes. New: a `frozenRef` mirrors `liveReportingStarted` on every render; `handleSave`'s continuation discards its result (success, failure, or thrown) whenever `frozenRef.current` is true by the time it resolves — so a mutation already in flight when Live Reporting starts cannot apply a misleading editable/saved result after the transition (I17/I18).
+
+**12. Error and pending-state handling, preserved.** `useTransition` still gates "Use this match format"/"Use inherited format"/"Cancel" while pending. A returned failure and a thrown exception now produce the identical error-rendering path (item 8).
+
+**13. Match identity and stale-result handling — new.** A `matchId` change (not an equivalent-object-identity change of `matchOverride`/`inheritedFormat` for the *same* match, which intentionally leaves local state untouched) resets `isEditing`/`error`/`current`/`savedOverride` to the new match's server-provided state during render (the same "adjust state during render" pattern `CoachingIntentSelector` uses for scope identity). A `matchIdRef` guards `handleSave`'s continuation the same way `frozenRef` does: a pending mutation started for match A is discarded if the component's `matchId` has since changed, so a slow mutation can never apply to the wrong match (I14).
+
+**14. No-production-action evidence.** Both new test files mock `updateMatchFormatOverrideAction` with a throwing spy; every injected-mode test case asserts it is never called, including the fail-closed/mode-stability cases.
+
+**15. Production-mode tests.** `match-format-override-controls.test.tsx`, 11 cases: match-specific override, inherited format, unconfigured (never the editor's fallback draft), opening the editor with existing values, successful save (exact args + display), successful clear (exact args + display), failed update (error shown, prior override kept), thrown action (controlled error), pending-state button disabling, frozen configured match, frozen legacy match.
+
+**16. Injected-mode tests.** `match-format-override-controls-injected.test.tsx`, 19 cases: no call on mount; successful save/clear with exact args; clear-to-unconfigured; rejected save/clear; thrown save/clear; pending operation; stale match identity (I14); frozen configured/legacy match with no injected calls; editable-to-frozen transition (I17); a pending result resolving after a freeze transition (I18); existing periods/duration input bounds (I20); plus a fail-closed/mode-stability describe block (incomplete injection, injection removed after mount, injection added after mount, a new-but-equivalent injection object triggering no mutation and not disturbing an in-progress edit).
+
+**17. Existing domain regression tests, untouched and still green.** `match-format-override.test.ts`, `match-format.test.ts`, `format-snapshot.test.ts` — all pass unmodified; none of `src/app/(app)/matches/actions.ts`, `src/lib/matches/match-format-override.ts`, `src/lib/live-match/match-format.ts` were changed.
+
+**18. Match Details compatibility.** `before-match-overview.tsx` is unmodified; `before-match-overview.test.tsx` (which already mocks the whole `match-format-override-controls` module) passes unmodified.
+
+**19. Server-side authority preservation.** Authentication, tenant scope, match-group access, canonical validation, the precedence walk, and the Live Reporting freeze check all remain exactly where they were — in the Server Action and domain module. Client-side injection is not an authorization mechanism; no synthetic fixture id is ever passed to the real Server Action as an implicit fallback.
+
+**20. Visual Authority outcome.** `src/components/matches/match-format-override-controls.tsx` and the new `match-format-override-controls-injection.ts` live directly under `src/components/matches/`, outside the gate's configured `src/components/touchline/`, `src/components/matches/match-detail/`, `src/components/matches/match-insights/`, and UI Lab prefixes (`scripts/visual-authority/classify.mjs`). No UI Lab scenario, candidate manifest, or capture attestation is touched by this PR. The gate's actual recorded result on this PR's final head is reported in the PR description; this record does not self-approve and does not post `/visual-approve`/`/visual-reject`.
+
+**21. Browser-verification status.** `UNVERIFIED` — not run. No authenticated production-route browser session was exercised for this PR.
+
+**22. Separately identified domain defect — disclosed, not fixed here.** Both `getMatchFormatOverrideState()` and `updateMatchFormatOverride()` (`src/lib/matches/match-format-override.ts`) look up the match's live session with `status: "ACTIVE"` only. Once a `LiveMatchSession` transitions to `ENDED` (Live Reporting finishes), both functions report `liveReportingStarted: false` again and allow a fresh match-level override to be written — even though ADR-0146 §1's freeze point says a later change "never reinterprets an already-live or completed match." This re-opens the editor and the mutation for a match whose Live Reporting has already finished. Filed as issue [#907](https://github.com/lagebj/matchboard/issues/907) with a reproduction/regression-test shape; not fixed in this PR since it is a Server Action/domain-authority change, out of this seam's scope (brief §24).
+
+**23. Remaining G2 work items.** Three, all `PENDING`: `CompletedMatchAdvisorPanel`, `EventMatchLineupPanel`, `FollowLiveClient`.
+
+**24. Overall work-item verdict:**
+
+| Dimension | Verdict |
+|---|---|
+| Typed, atomic injected mode on the real component (no copy) | `PASS` |
+| Production callers unmodified; production path unchanged by default | `PASS` (one disclosed try/catch reliability correction, item 8) |
+| No production Server Action call in injected mode (spy-verified) | `PASS` |
+| Complete-or-inherit contract (save sends complete format, clear sends `null`) | `PASS` |
+| Frozen Live Reporting behavior preserved, including stale-async-result protection | `PASS` |
+| Match identity change cannot apply a stale mutation result | `PASS` |
+| Mutation-result truthfulness (failure/thrown never reads as saved) | `PASS` |
+| Server-side authority preserved | `PASS` |
+| Existing domain regression tests | `PASS` (unmodified, still green) |
+| Component tests | `PASS` (30/30 new, 38/38 including `before-match-overview.test.tsx`, see PR for full-suite results) |
+| Authenticated production-route browser verification | `UNVERIFIED` — not run |
+| Separately identified domain defect (ADR-0146 `ACTIVE`-only lookup) | Disclosed as issue #907, not fixed here |
+| Gate B scenario adoption (`AU-B1`) | Deferred, not started |
+
+| **Overall G2 / `MatchFormatOverrideControls` seam verdict** | **`IMPLEMENTED_AWAITING_REVIEW`** |
