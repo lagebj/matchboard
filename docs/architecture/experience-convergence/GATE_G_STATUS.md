@@ -4337,3 +4337,63 @@ in item 9 (deliberately not filed as a new issue — see that item for why).
 | Gate B scenario adoption (`AU-B1`) | Deferred, not started |
 
 | **Overall G2 / `MatchFormatOverrideControls` seam verdict** | **`IMPLEMENTED_AWAITING_REVIEW`** |
+
+#### Remediation round (same PR, before merge) — same-match state synchronization
+
+**Finding (independent review of PR #908's original HEAD `3e1b721ee2923c01c27baac9bc8759bdcc772560`).** Items 1–24 above are unchanged and still hold. The review found one further real defect: PR #908's `matchId`-change reset correctly handled a *different* match, but when `matchId` stayed the same, the component never reconciled a changed authoritative `matchOverride`/`inheritedFormat` — e.g. a second coach removing a match-specific override while the first coach's page was open kept showing the removed override indefinitely once the parent's props refreshed. This is fixed in this same branch; no new PR was opened.
+
+1. **State ownership, made explicit.** Three distinct kinds of state are now named and kept separate: authoritative server props (`matchOverride`/`inheritedFormat`/`liveReportingStarted`/`frozenFormat`), local editing state (`isEditing`/`current`/`error`/`isPending`), and a new, narrow concept — a locally confirmed mutation result still awaiting the server's props to catch up (`pendingAckRef`, below). None of these were conflated into one state variable.
+
+2. **Structural format comparison.** A new `sameFormat(a, b)` helper (`match-format-override-controls.tsx`) compares the three fields by value, never by object identity — `JSON.stringify` and a generic deep-equality utility were both deliberately avoided per the brief.
+
+3. **External `matchOverride` updates, reconciled for the same match.** A render-phase block (same "adjust state during render" idiom the existing `matchId`-change reset already used) compares the current `matchOverride` prop against `observedMatchOverrideRef` (the last value reconciled against) using `sameFormat`. A genuinely changed value — replacement, removal (→ `null`), or creation (`null` → a value) — is adopted into `savedOverride`, the committed non-editing display value. An equivalent-but-newly-allocated prop object (same field values, new reference) never reaches this branch at all, so it can never disturb anything, including an open draft.
+
+4. **External `inheritedFormat` updates.** No separate reconciliation state was needed: the read-only display already reads the `inheritedFormat` prop directly every render (never cached), so a changed inherited format is reflected immediately with no code change. The one real gap was the *next* edit's starting draft, which used to be computed once and then held in `current` indefinitely across edit sessions — fixed by recomputing it at the moment the editor opens (see item 6, "Edit"/"Cancel" below), not by adding a second inherited-format cache.
+
+5. **Active unsaved edits, protected.** The reconciliation block in item 3 only ever updates `savedOverride`; it never touches `current` (the open draft). Combined with the structural (not identity) comparison in item 2, this means: an equivalent-object rerender never resets a draft (regression `R5`), and a genuine external change while editing leaves the open draft alone until the coach explicitly saves or cancels (regression `R6`) — exactly the two required-and-distinct cases the brief names in its §7.
+
+6. **`Edit`/`Cancel` now reseed the draft from current values.** Two small handlers, `openEditor()` and `closeEditorWithoutSaving()`, replace the inline `setIsEditing(true)`/`setIsEditing(false)` calls on those two buttons. Both recompute `current` via `draftFor(savedOverride, inheritedFormat)` using the *latest* reconciled override and the *latest* inherited-format prop — so the next edit (after either an external update or a cancel) always starts from current committed values, never an abandoned or stale draft (regressions `R4`/`R7`/`R16`). `Cancel` additionally clears any transient editing error. No confirmation dialog was added; the existing button, styling, and placement are unchanged.
+
+7. **Successful local mutations protected from server-prop lag — the central case.** A new `PendingAck = { matchId, previousServerOverride, expectedOverride }`, held in `pendingAckRef`, is recorded by `handleSave()` immediately after a successful result (both the real save and the real clear — `expectedOverride` is `null` for a clear, read via its own presence, never a truthiness check on the format). While a pending ack exists for the current match, the reconciliation block in item 3 branches three ways when the prop changes:
+   - the prop now matches `expectedOverride` → the server has caught up; acknowledge (clear the ack) and adopt it (a no-op on `savedOverride`, which already shows it);
+   - the prop still matches `previousServerOverride` (the known pre-mutation value) → the parent simply hasn't refreshed yet; keep showing the locally confirmed result, do not revert;
+   - neither → a genuinely different authoritative value arrived while the local result was unacknowledged. Documented limitation (brief §8's own required disclosure): without a server revision/timestamp on this contract, this case cannot be told apart with certainty from "the server is still relaying an even older intermediate state." The chosen, documented policy is to never silently discard a newer-looking authoritative value — it is adopted, and the stale local acknowledgement is dropped. No database revision, polling, or new concurrency protocol was added; the Server Action's own validation remains the actual persistence authority.
+
+8. **Cancel behavior, corrected.** Previously `Cancel` only closed the editor, leaving the just-abandoned draft in `current` for the next `Edit` click to show. `closeEditorWithoutSaving()` (item 6) now also resets the draft and clears the error, so the next `Edit` always starts clean.
+
+9. **Match identity and frozen-state safety, retained and extended.** The existing `matchId`-change reset now also clears `observedMatchOverrideRef` and `pendingAckRef` (a pending ack belongs to the match it was issued for, never a different one). The existing frozen-snapshot precedence (the `liveReportingStarted` early-return, and `frozenRef`'s guard on `handleSave`'s continuation) is unchanged and untouched by any of the above — a pending ack can exist in memory while frozen, but it is never read for display, since the frozen branch returns before `savedOverride` is ever rendered.
+
+10. **No new mutation path.** Reconciliation only ever calls `setSavedOverride`; it never calls `runUpdate()`, the production Server Action, or the injected handler. The component still performs exactly one logical mutation (save: complete format; clear: `null`), in both modes.
+
+11. **Injection-documentation wording correction (brief §14).** `match-format-override-controls-injection.ts`'s header comment previously said "the production Server Action is never imported or called" in injected mode — inaccurate, since the component has (and keeps) a static top-level import of `updateMatchFormatOverrideAction` regardless of mode. Corrected to the accurate, narrower guarantee: injected mode never *invokes* the production Server Action. No dynamic import was introduced solely to make the old wording literally true, per the brief's explicit instruction not to.
+
+12. **Regression tests added.** Both component test files gained a new describe block:
+    - `match-format-override-controls.test.tsx` — "same-match state reconciliation (Gate G G2 remediation)", 14 cases: `R1`–`R13` and `R16` (R8 and R15 are combined into one case, asserting both the no-revert behavior and that the prop-only rerender never calls the Server Action again).
+    - `match-format-override-controls-injected.test.tsx` — "same-match state reconciliation, injected mode (Gate G G2 remediation)", 6 cases mirroring `R1`/`R6`/`R8`/`R9`/`R12` in injected mode plus a dedicated `R14` case, every one asserting the injected handler and `updateMatchFormatOverrideAction` are both never called by reconciliation itself.
+    - Full local run: `npx vitest run --config vitest.config.components.ts` against `match-format-override-controls.test.tsx` (25/25), `match-format-override-controls-injected.test.tsx` (25/25), `before-match-overview.test.tsx` (8/8) — 58/58 passing. The pre-remediation 38/38 are a strict subset, unmodified.
+
+13. **Existing domain regression tests, still untouched and green.** `match-format-override.test.ts`, `match-format.test.ts`, `format-snapshot.test.ts` — no change to any of `src/app/(app)/matches/actions.ts`, `src/lib/matches/match-format-override.ts`, `src/lib/live-match/match-format.ts` in this remediation round either.
+
+14. **Version.** Not incremented again — this remediation is within the same logical PR/change set that already bumped `0.169.34 → 0.169.35`.
+
+15. **Final CI, Security, and Visual Authority results; final HEAD SHA.** Recorded in the PR description against this remediation round's actual final HEAD, not asserted here in advance.
+
+**Remediation verdict:**
+
+| Dimension | Verdict |
+|---|---|
+| Same-match external override replacement/removal/creation reconciled | `PASS` (R1–R3) |
+| Inherited-format change reflected in display and next-edit default | `PASS` (R4) |
+| Equivalent-object rerender never resets an open draft | `PASS` (R5) |
+| Genuine external change while editing preserves the open draft | `PASS` (R6) |
+| Cancel discards the draft and reseeds from current committed values | `PASS` (R7) |
+| Successful local save/clear not reverted by stale server props | `PASS` (R8, R10) |
+| Server acknowledgement resumes normal sync; later external change adopted | `PASS` (R9) |
+| A concurrent external change while unacknowledged is adopted, not discarded | `PASS` (R11), with the absent-revision-metadata limitation explicitly documented |
+| Match identity protection, frozen-state precedence | `PASS`, retained (R12, R13) |
+| Reconciliation never triggers a mutation, in either mode | `PASS` (R14, R15) |
+| Editing after reconciliation submits the current, not stale, draft | `PASS` (R16) |
+| Injection-documentation wording corrected | `PASS` |
+| Component tests | `PASS` (58/58, see PR for full-suite results) |
+
+| **Overall G2 / `MatchFormatOverrideControls` seam verdict, after remediation** | **`IMPLEMENTED_AWAITING_REVIEW`** (unchanged — still not merged; AU-B1/Slice G2 still not ready/complete) |

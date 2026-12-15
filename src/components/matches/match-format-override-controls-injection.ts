@@ -11,8 +11,10 @@
  *   (`src/lib/matches/match-format-override.ts`). Nothing in this file participates in
  *   production mode.
  * - **Injected mode** (`injection` supplied): the one mutation this component performs goes
- *   through `injection.update` instead. The production Server Action is never imported or
- *   called in this mode.
+ *   through `injection.update` instead. The component keeps its static top-level import of
+ *   `updateMatchFormatOverrideAction` regardless of mode (dynamic-importing it would not make
+ *   the guarantee below any stronger) — the actual guarantee is narrower and exact: injected
+ *   mode never *invokes* the production Server Action.
  *
  * Unlike `MatchTacticsPanel`/`PlannedPlayingTimePanel`, this component already receives every
  * read-side value it needs as props (`matchOverride`, `inheritedFormat`, `liveReportingStarted`,

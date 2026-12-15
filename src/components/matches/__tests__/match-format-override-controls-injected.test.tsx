@@ -563,3 +563,225 @@ describe("MatchFormatOverrideControls — fail-closed validation and mode stabil
     expect(screen.getAllByRole("spinbutton")[0]).toHaveValue(33);
   });
 });
+
+/**
+ * Gate G G2 remediation — same-match state synchronization, injected mode (PR #908 follow-up).
+ * Mirrors `match-format-override-controls.test.tsx`'s reconciliation describe block, proving the
+ * same guarantees hold when the mutation source is `injection` rather than production, and that
+ * reconciliation itself never reaches the injected handler (R14) or the production action.
+ */
+describe("MatchFormatOverrideControls — same-match state reconciliation, injected mode (Gate G G2 remediation)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const REPLACEMENT = { numberOfPeriods: 2, periodDurationMinutes: 25, breakDurationMinutes: 10 };
+  const CONCURRENT = { numberOfPeriods: 1, periodDurationMinutes: 45, breakDurationMinutes: 0 };
+
+  it("R1 (injected): a replaced match-specific override for the same match is adopted with no injected or production call", () => {
+    const update = vi.fn();
+    const { rerender } = render(
+      <MatchFormatOverrideControls
+        matchId="fixture-match-1"
+        matchOverride={MATCH_OVERRIDE}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injectionOf(update)}
+      />,
+    );
+
+    rerender(
+      <MatchFormatOverrideControls
+        matchId="fixture-match-1"
+        matchOverride={REPLACEMENT}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injectionOf(update)}
+      />,
+    );
+    expect(screen.getByText(/2 × 25 min, 10 min break/)).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+    expect(updateMatchFormatOverrideActionMock).not.toHaveBeenCalled();
+  });
+
+  it("R6 (injected): a genuine external change while editing preserves the open draft", () => {
+    const { rerender } = render(
+      <MatchFormatOverrideControls
+        matchId="fixture-match-1"
+        matchOverride={null}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injectionOf()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value: "99" } });
+
+    rerender(
+      <MatchFormatOverrideControls
+        matchId="fixture-match-1"
+        matchOverride={MATCH_OVERRIDE}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injectionOf()}
+      />,
+    );
+
+    expect(screen.getAllByRole("spinbutton")[0]).toHaveValue(99);
+  });
+
+  it("R8/R14 (injected): a successful local save is not reverted by stale props, and the prop-only rerender calls neither the injected handler nor production", async () => {
+    const user = userEvent.setup();
+    const update = vi.fn(
+      async (_m: string, format: unknown): Promise<MatchFormatOverrideResult> => ({ success: true, format: format as typeof REPLACEMENT }),
+    );
+    const { rerender } = render(
+      <MatchFormatOverrideControls
+        matchId="fixture-match-1"
+        matchOverride={MATCH_OVERRIDE}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injectionOf(update)}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.selectOptions(screen.getByRole("combobox"), "2");
+    const spinbuttons = screen.getAllByRole("spinbutton");
+    fireEvent.change(spinbuttons[0], { target: { value: "25" } });
+    fireEvent.change(spinbuttons[1], { target: { value: "10" } });
+    await user.click(screen.getByRole("button", { name: "Use this match format" }));
+    await waitFor(() => expect(screen.getByText(/2 × 25 min, 10 min break/)).toBeInTheDocument());
+    expect(update).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <MatchFormatOverrideControls
+        matchId="fixture-match-1"
+        matchOverride={MATCH_OVERRIDE}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injectionOf(update)}
+      />,
+    );
+    expect(screen.getByText(/2 × 25 min, 10 min break/)).toBeInTheDocument();
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(updateMatchFormatOverrideActionMock).not.toHaveBeenCalled();
+  });
+
+  it("R9 (injected): the server catching up acknowledges the local result, and a further external change is adopted", async () => {
+    const user = userEvent.setup();
+    const update = vi.fn(async (): Promise<MatchFormatOverrideResult> => ({ success: true, format: REPLACEMENT }));
+    const { rerender } = render(
+      <MatchFormatOverrideControls
+        matchId="fixture-match-1"
+        matchOverride={MATCH_OVERRIDE}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injectionOf(update)}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Use this match format" }));
+    await waitFor(() => expect(screen.getByText(/2 × 25 min, 10 min break/)).toBeInTheDocument());
+
+    rerender(
+      <MatchFormatOverrideControls
+        matchId="fixture-match-1"
+        matchOverride={REPLACEMENT}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injectionOf(update)}
+      />,
+    );
+    expect(screen.getByText(/2 × 25 min, 10 min break/)).toBeInTheDocument();
+
+    rerender(
+      <MatchFormatOverrideControls
+        matchId="fixture-match-1"
+        matchOverride={CONCURRENT}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injectionOf(update)}
+      />,
+    );
+    expect(screen.getByText(/1 × 45 min, 0 min break/)).toBeInTheDocument();
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("R12 (injected): a pending mutation for a since-changed match never applies its result to the new match", async () => {
+    const pending = (() => {
+      let resolve!: (v: MatchFormatOverrideResult) => void;
+      const promise = new Promise<MatchFormatOverrideResult>((res) => (resolve = res));
+      return { promise, resolve };
+    })();
+    const update = vi.fn(() => pending.promise);
+    const injection = injectionOf(update);
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <MatchFormatOverrideControls
+        matchId="match-a"
+        matchOverride={null}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injection}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Use this match format" }));
+
+    rerender(
+      <MatchFormatOverrideControls
+        matchId="match-b"
+        matchOverride={null}
+        inheritedFormat={null}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injection}
+      />,
+    );
+    expect(screen.getByText("Not configured")).toBeInTheDocument();
+
+    pending.resolve({ success: true, format: MATCH_OVERRIDE });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(screen.getByText("Not configured")).toBeInTheDocument();
+  });
+
+  it("R14: a prop-only reconciliation rerender never calls the injected handler", () => {
+    const update = vi.fn();
+    const { rerender } = render(
+      <MatchFormatOverrideControls
+        matchId="fixture-match-1"
+        matchOverride={null}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injectionOf(update)}
+      />,
+    );
+
+    rerender(
+      <MatchFormatOverrideControls
+        matchId="fixture-match-1"
+        matchOverride={MATCH_OVERRIDE}
+        inheritedFormat={INHERITED}
+        liveReportingStarted={false}
+        frozenFormat={null}
+        injection={injectionOf(update)}
+      />,
+    );
+    expect(screen.getByText(/\(match-specific\)/)).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+    expect(updateMatchFormatOverrideActionMock).not.toHaveBeenCalled();
+  });
+});

@@ -45,6 +45,28 @@ function draftFor(matchOverride: MatchFormat | null, inheritedFormat: MatchForma
   return matchOverride ?? inheritedFormat ?? DEFAULT_DRAFT;
 }
 
+/** Structural (value) equality for a three-field match format, never object identity. */
+function sameFormat(a: MatchFormat | null, b: MatchFormat | null): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    a.numberOfPeriods === b.numberOfPeriods &&
+    a.periodDurationMinutes === b.periodDurationMinutes &&
+    a.breakDurationMinutes === b.breakDurationMinutes
+  );
+}
+
+/**
+ * Tracks one outstanding local mutation's expected effect on `matchOverride` while the parent's
+ * server props have not yet caught up to it. `previousServerOverride` is the authoritative value
+ * observed immediately before the mutation was submitted; `expectedOverride` is the value the
+ * mutation is expected to establish (the saved format, or `null` for a clear).
+ */
+type PendingAck = {
+  matchId: string;
+  previousServerOverride: MatchFormat | null;
+  expectedOverride: MatchFormat | null;
+};
+
 /**
  * Match-specific match-format override (ADR-0146 §1, bundle §05.4). Complete-or-inherit, never
  * partial (the action rejects a partial write; the UI only ever submits all three fields).
@@ -88,19 +110,63 @@ export function MatchFormatOverrideControls({
 
   // Match identity: a mounted instance's local state must never present match A's state as
   // match B's. A genuine `matchId` change resets the editor to the new match's server-provided
-  // state (never the equivalent-object-identity churn `matchOverride`/`inheritedFormat` can see
-  // on an ordinary parent rerender for the *same* match, which intentionally leaves local state
-  // — including an in-progress edit — untouched). This also guards a pending mutation: its
-  // result is discarded below if the match has since changed, so a slow mutation for Match A can
-  // never apply to Match B.
+  // state. This also guards a pending mutation: its result is discarded below if the match has
+  // since changed, so a slow mutation for Match A can never apply to Match B.
   const matchIdRef = useRef(matchId);
   const [renderedMatchId, setRenderedMatchId] = useState(matchId);
+  // `matchOverride` as last reconciled against (see the same-match reconciliation block below).
+  // Reset alongside everything else on a genuine match-identity change, so the new match starts
+  // from a clean observation rather than comparing against the previous match's last value.
+  const observedMatchOverrideRef = useRef(matchOverride);
+  // One outstanding local mutation's expected effect, pending the parent's server props catching
+  // up to it (see "Reconcile a locally confirmed mutation result" below). Cleared on every
+  // genuine match-identity change — a pending ack belongs to the match it was issued for.
+  const pendingAckRef = useRef<PendingAck | null>(null);
   if (renderedMatchId !== matchId) {
     setRenderedMatchId(matchId);
     setIsEditing(false);
     setError(null);
     setCurrent(draftFor(matchOverride, inheritedFormat));
     setSavedOverride(matchOverride);
+    observedMatchOverrideRef.current = matchOverride;
+    pendingAckRef.current = null;
+  } else if (!sameFormat(matchOverride, observedMatchOverrideRef.current)) {
+    // Reconcile a changed authoritative `matchOverride` for the SAME match — an ordinary parent
+    // rerender that merely creates a new-but-equal object never reaches this branch (the
+    // `sameFormat` guard above is structural, not identity-based), so an active unsaved edit
+    // (`current`, while `isEditing`) is never disturbed by one. Only `savedOverride` — the
+    // committed, non-editing display value — is reconciled here; the open draft (if any) is left
+    // alone until the coach explicitly saves or cancels (see the Edit/Cancel handlers below,
+    // which reseed `current` from the latest authoritative-or-locally-confirmed value at that
+    // point, never from this stale-at-open-time closure).
+    const ack = pendingAckRef.current;
+    if (ack && ack.matchId === matchId) {
+      if (sameFormat(matchOverride, ack.expectedOverride)) {
+        // The server has caught up with our own successful mutation — acknowledged.
+        pendingAckRef.current = null;
+        setSavedOverride(matchOverride);
+      } else if (sameFormat(matchOverride, ack.previousServerOverride)) {
+        // Still the exact stale value observed before our mutation (the parent simply hasn't
+        // re-rendered with the new state yet) — keep showing our locally confirmed result rather
+        // than briefly reverting to a value we already know is superseded.
+      } else {
+        // Neither the pre-mutation value nor our own expected result: a genuinely different
+        // authoritative value arrived while our local result was still unacknowledged — most
+        // plausibly a concurrent edit by someone else. Without a server revision/timestamp on
+        // this contract, this case cannot be told apart with certainty from "the server is still
+        // relaying an even older intermediate state" — but a newer-looking authoritative value
+        // must never be silently discarded, so it is adopted as authoritative and the stale local
+        // acknowledgement is dropped. This seam introduces no optimistic-concurrency protocol;
+        // the Server Action's own validation remains the actual authority for what persists.
+        pendingAckRef.current = null;
+        setSavedOverride(matchOverride);
+      }
+    } else {
+      // No outstanding local mutation — a plain external update (replacement, removal, or
+      // creation of the match-specific override). Adopt it directly.
+      setSavedOverride(matchOverride);
+    }
+    observedMatchOverrideRef.current = matchOverride;
   }
   matchIdRef.current = matchId;
 
@@ -118,15 +184,33 @@ export function MatchFormatOverrideControls({
     return updateMatchFormatOverrideAction(matchId, format);
   }
 
+  function openEditor() {
+    setError(null);
+    setCurrent(draftFor(savedOverride, inheritedFormat));
+    setIsEditing(true);
+  }
+
+  function closeEditorWithoutSaving() {
+    setIsEditing(false);
+    setError(null);
+    setCurrent(draftFor(savedOverride, inheritedFormat));
+  }
+
   function handleSave(useOverride: boolean) {
     setError(null);
     const format = useOverride ? current : null;
     const matchIdAtCall = matchId;
+    const previousServerOverride = observedMatchOverrideRef.current;
     startTransition(async () => {
       try {
         const result = await runUpdate(format);
         if (matchIdRef.current !== matchIdAtCall || frozenRef.current) return;
         if (result.success) {
+          // A successful mutation result is stronger evidence than a server prop the parent
+          // simply hasn't refreshed yet: record what we now expect that prop to eventually show,
+          // so the reconciliation block above does not immediately revert this result if the
+          // parent's next render still supplies the pre-mutation value.
+          pendingAckRef.current = { matchId: matchIdAtCall, previousServerOverride, expectedOverride: result.format };
           setSavedOverride(result.format);
           setIsEditing(false);
         } else {
@@ -162,7 +246,7 @@ export function MatchFormatOverrideControls({
         ) : (
           <span className="text-[var(--warning)]">Not configured</span>
         )}
-        <TouchlineButton type="button" variant="ghost" size="sm" onClick={() => setIsEditing(true)}>
+        <TouchlineButton type="button" variant="ghost" size="sm" onClick={openEditor}>
           Edit
         </TouchlineButton>
       </div>
@@ -221,7 +305,7 @@ export function MatchFormatOverrideControls({
             Use inherited format
           </TouchlineButton>
         )}
-        <TouchlineButton type="button" variant="ghost" size="sm" onClick={() => setIsEditing(false)} disabled={isPending}>
+        <TouchlineButton type="button" variant="ghost" size="sm" onClick={closeEditorWithoutSaving} disabled={isPending}>
           Cancel
         </TouchlineButton>
       </div>
