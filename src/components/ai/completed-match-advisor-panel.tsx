@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Surface } from "@/components/ui/surface";
 import { TouchlineButton } from "@/components/touchline";
 import { StatusPill } from "@/components/ui/status-pill";
@@ -9,6 +9,7 @@ import {
   confirmAiDevelopmentSuggestionAction,
   dismissAiInsightAction,
   answerAiInsightClarificationAction,
+  type AiInsightActionResult,
 } from "@/app/(app)/o/[orgSlug]/matches/[matchId]/ai-insight-actions";
 import type {
   AdvisorClarificationViewModel,
@@ -16,10 +17,31 @@ import type {
   CompletedMatchAdvisorViewModel,
   DevelopmentSuggestionViewModel,
 } from "@/lib/ai/presentation/completed-match-advisor";
+import {
+  assertCompletedMatchAdvisorInjection,
+  type CompletedMatchAdvisorActions,
+  type CompletedMatchAdvisorInjection,
+} from "@/components/ai/completed-match-advisor-panel-injection";
 
 // A plain client-side display constant, not re-exported from the (`"server-only"`) view-model
 // module — a real value import from that module would pull `db`/`pg` into the client bundle.
 const VISIBLE_INSIGHT_COUNT = 5;
+
+type AdvisorViewModel = Extract<CompletedMatchAdvisorViewModel, { status: "fresh" | "stale" }>;
+
+export type CompletedMatchAdvisorPanelProps = {
+  viewModel: AdvisorViewModel;
+  /**
+   * Gate G G2 injection seam (`completed-match-advisor-panel-injection.ts`). Omitted by every
+   * production call site — the panel then resolves `useOrgSlug()` and calls the three real
+   * `ai-insight-actions.ts` Server Actions exactly as before. When supplied, every mutation this
+   * panel performs goes through `injection.actions` instead, using `injection.orgSlug` as the
+   * fixture execution context; the production Server Actions are never invoked. The mode is fixed
+   * at mount — adding or removing `injection` on an already-mounted instance throws rather than
+   * silently switching mutation sources.
+   */
+  injection?: CompletedMatchAdvisorInjection;
+};
 
 /**
  * Completed-match "AI Advisor" panel (ADR-0152 §16, 08_UI_UX_SPEC.md "Completed match"): Summary
@@ -29,12 +51,81 @@ const VISIBLE_INSIGHT_COUNT = 5;
  * suggestions — the only place an AI Advisor insight can become canonical Matchboard data, and
  * only via explicit coach action (01_LOCKED_DECISIONS.md #15). No "Player of the Match" concept.
  */
-export function CompletedMatchAdvisorPanel({
-  viewModel,
-}: {
-  viewModel: Extract<CompletedMatchAdvisorViewModel, { status: "fresh" | "stale" }>;
-}) {
+export function CompletedMatchAdvisorPanel({ viewModel, injection }: CompletedMatchAdvisorPanelProps) {
+  const hasInjection = injection !== undefined;
+  const [injectedAtMount] = useState(hasInjection);
+  if (injectedAtMount !== hasInjection) {
+    throw new Error(
+      `CompletedMatchAdvisorPanel cannot switch between production and injected mode after mount (mounted ${injectedAtMount ? "injected" : "production"}, now ${hasInjection ? "injected" : "production"}); remount it (e.g. with a new key) instead.`,
+    );
+  }
+
+  if (injectedAtMount) {
+    assertCompletedMatchAdvisorInjection(injection as CompletedMatchAdvisorInjection);
+    return <InjectedCompletedMatchAdvisorPanel viewModel={viewModel} injection={injection as CompletedMatchAdvisorInjection} />;
+  }
+
+  return <ProductionCompletedMatchAdvisorPanel viewModel={viewModel} />;
+}
+
+const PRODUCTION_ACTIONS: CompletedMatchAdvisorActions = {
+  answerClarification: answerAiInsightClarificationAction,
+  confirmDevelopmentSuggestion: confirmAiDevelopmentSuggestionAction,
+  dismissInsight: dismissAiInsightAction,
+};
+
+/**
+ * Production wrapper: resolves `useOrgSlug()` unconditionally. Only ever rendered when the panel
+ * mounted without `injection`, so this hook is never skipped by a mode that doesn't need it and
+ * is never called conditionally within one component body.
+ */
+function ProductionCompletedMatchAdvisorPanel({ viewModel }: { viewModel: AdvisorViewModel }) {
   const orgSlug = useOrgSlug();
+  return <CompletedMatchAdvisorPanelContent viewModel={viewModel} orgSlug={orgSlug} actions={PRODUCTION_ACTIONS} />;
+}
+
+/**
+ * Injected wrapper: never calls `useOrgSlug()`, so it mounts safely without a real
+ * `OrgSlugProvider` (brief §8 — a fixture must not require a real organisation or authenticated
+ * session to render the actual panel). Handlers are read through a ref updated after every
+ * commit, so a caller passing a new-but-equivalent `injection` object on every render changes
+ * neither the mode nor the mutation source, and triggers no mutation, state reset, or render loop
+ * (brief §9).
+ */
+function InjectedCompletedMatchAdvisorPanel({
+  viewModel,
+  injection,
+}: {
+  viewModel: AdvisorViewModel;
+  injection: CompletedMatchAdvisorInjection;
+}) {
+  assertCompletedMatchAdvisorInjection(injection);
+
+  const injectionRef = useRef(injection);
+  useEffect(() => {
+    injectionRef.current = injection;
+  });
+
+  const stableActions = useRef<CompletedMatchAdvisorActions>({
+    answerClarification: (...args) => injectionRef.current.actions.answerClarification(...args),
+    confirmDevelopmentSuggestion: (...args) => injectionRef.current.actions.confirmDevelopmentSuggestion(...args),
+    dismissInsight: (...args) => injectionRef.current.actions.dismissInsight(...args),
+  }).current;
+
+  return <CompletedMatchAdvisorPanelContent viewModel={viewModel} orgSlug={injection.orgSlug} actions={stableActions} />;
+}
+
+/** Shared presentation, identical in both modes — the production/injected split above exists only
+ * to isolate `useOrgSlug()`, never to duplicate this JSX. */
+function CompletedMatchAdvisorPanelContent({
+  viewModel,
+  orgSlug,
+  actions,
+}: {
+  viewModel: AdvisorViewModel;
+  orgSlug: string;
+  actions: CompletedMatchAdvisorActions;
+}) {
   return (
     <Surface padding="md">
       <div className="flex items-center gap-3">
@@ -48,9 +139,25 @@ export function CompletedMatchAdvisorPanel({
       )}
       {viewModel.summary && <p className="mt-3 text-sm text-[var(--text-muted)]">{viewModel.summary}</p>}
       {viewModel.insights.length > 0 && <AdvisorInsightList insights={viewModel.insights} />}
-      {viewModel.clarification && <ClarifyCard orgSlug={orgSlug} clarification={viewModel.clarification} />}
+      {viewModel.clarification && (
+        // Keyed by insightId (Gate G G2 fix): without this key, a new clarification replacing an
+        // answered one at the same tree position would inherit the previous one's `answered`
+        // local state and vanish instead of rendering unanswered.
+        <ClarifyCard
+          key={viewModel.clarification.insightId}
+          orgSlug={orgSlug}
+          clarification={viewModel.clarification}
+          answerClarification={actions.answerClarification}
+        />
+      )}
       {viewModel.suggestions.map((suggestion) => (
-        <DevelopmentSuggestionCard key={suggestion.insightId} orgSlug={orgSlug} suggestion={suggestion} />
+        <DevelopmentSuggestionCard
+          key={suggestion.insightId}
+          orgSlug={orgSlug}
+          suggestion={suggestion}
+          confirmDevelopmentSuggestion={actions.confirmDevelopmentSuggestion}
+          dismissInsight={actions.dismissInsight}
+        />
       ))}
       <p className="mt-3 text-xs text-[var(--text-muted)]">Generated from submitted report</p>
     </Surface>
@@ -98,7 +205,15 @@ function AdvisorInsightList({ insights }: { insights: AdvisorInsightViewModel[] 
   );
 }
 
-function ClarifyCard({ orgSlug, clarification }: { orgSlug: string; clarification: AdvisorClarificationViewModel }) {
+function ClarifyCard({
+  orgSlug,
+  clarification,
+  answerClarification,
+}: {
+  orgSlug: string;
+  clarification: AdvisorClarificationViewModel;
+  answerClarification: CompletedMatchAdvisorActions["answerClarification"];
+}) {
   const [isPending, startTransition] = useTransition();
   const [answered, setAnswered] = useState(false);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
@@ -146,10 +261,16 @@ function ClarifyCard({ orgSlug, clarification }: { orgSlug: string; clarificatio
           onClick={() => {
             setError(null);
             startTransition(async () => {
-              const result = await answerAiInsightClarificationAction(orgSlug, clarification.insightId, {
-                selectedOption: selectedOption ?? undefined,
-                answerText: answerText.trim() || undefined,
-              });
+              let result: AiInsightActionResult;
+              try {
+                result = await answerClarification(orgSlug, clarification.insightId, {
+                  selectedOption: selectedOption ?? undefined,
+                  answerText: answerText.trim() || undefined,
+                });
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "Failed to submit answer.");
+                return;
+              }
               if (result.success) setAnswered(true);
               else setError(result.error);
             });
@@ -162,7 +283,17 @@ function ClarifyCard({ orgSlug, clarification }: { orgSlug: string; clarificatio
   );
 }
 
-function DevelopmentSuggestionCard({ orgSlug, suggestion }: { orgSlug: string; suggestion: DevelopmentSuggestionViewModel }) {
+function DevelopmentSuggestionCard({
+  orgSlug,
+  suggestion,
+  confirmDevelopmentSuggestion,
+  dismissInsight,
+}: {
+  orgSlug: string;
+  suggestion: DevelopmentSuggestionViewModel;
+  confirmDevelopmentSuggestion: CompletedMatchAdvisorActions["confirmDevelopmentSuggestion"];
+  dismissInsight: CompletedMatchAdvisorActions["dismissInsight"];
+}) {
   const [isPending, startTransition] = useTransition();
   const [outcome, setOutcome] = useState<"confirmed" | "dismissed" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -188,7 +319,13 @@ function DevelopmentSuggestionCard({ orgSlug, suggestion }: { orgSlug: string; s
           onClick={() => {
             setError(null);
             startTransition(async () => {
-              const result = await confirmAiDevelopmentSuggestionAction(orgSlug, suggestion.insightId);
+              let result: AiInsightActionResult;
+              try {
+                result = await confirmDevelopmentSuggestion(orgSlug, suggestion.insightId);
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "Failed to confirm this suggestion.");
+                return;
+              }
               if (result.success) setOutcome("confirmed");
               else setError(result.error);
             });
@@ -203,7 +340,13 @@ function DevelopmentSuggestionCard({ orgSlug, suggestion }: { orgSlug: string; s
           onClick={() => {
             setError(null);
             startTransition(async () => {
-              const result = await dismissAiInsightAction(orgSlug, suggestion.insightId);
+              let result: AiInsightActionResult;
+              try {
+                result = await dismissInsight(orgSlug, suggestion.insightId);
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "Failed to dismiss this suggestion.");
+                return;
+              }
               if (result.success) setOutcome("dismissed");
               else setError(result.error);
             });
