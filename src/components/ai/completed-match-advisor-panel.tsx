@@ -237,6 +237,7 @@ function ClarifyCard({
               variant={selectedOption === option ? "primary" : "secondary"}
               size="sm"
               disabled={isPending}
+              aria-pressed={selectedOption === option}
               onClick={() => setSelectedOption(option)}
             >
               {option}

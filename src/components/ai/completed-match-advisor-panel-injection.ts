@@ -65,27 +65,58 @@ type Exhaustive<T, K extends readonly PropertyKey[]> = [Exclude<keyof T, K[numbe
 const _exhaustive: Exhaustive<CompletedMatchAdvisorActions, typeof ACTION_KEYS> = true;
 void _exhaustive;
 
-function missingFunctions(group: unknown, keys: readonly string[], prefix: string): string[] {
-  if (typeof group !== "object" || group === null) return [prefix];
-  const record = group as Record<string, unknown>;
-  return keys.filter((key) => typeof record[key] !== "function").map((key) => `${prefix}.${key}`);
+/** A plain, non-null, non-array object — the shape every level of this contract requires. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A short, human-readable description of what was actually received, for error messages. */
+function describeReceived(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  if (typeof value === "object") return "an object";
+  return `a ${typeof value}`;
+}
+
+function missingFunctions(group: Record<string, unknown>, keys: readonly string[], prefix: string): string[] {
+  return keys
+    .filter((key) => typeof group[key] !== "function")
+    .map((key) => `${prefix}.${key} (must be a function, received ${describeReceived(group[key])})`);
 }
 
 /**
- * Fails closed when an injection is incomplete or its fixture context is invalid: throws (rather
- * than letting the panel run and later reach a missing handler) and names every missing or
- * invalid piece. Never substitutes a production operation or a production organisation slug.
+ * Fails closed when an injection is incomplete, malformed, or its fixture context is invalid:
+ * throws (rather than letting the panel run and later reach a missing handler) and names every
+ * missing or invalid piece with what was actually received. Never substitutes a production
+ * operation or a production organisation slug — including when the root `injection` value itself
+ * is `null`, an array, or some other non-object value, which would otherwise throw an unrelated
+ * `TypeError` on property access instead of a descriptive, fail-closed error.
  */
 export function assertCompletedMatchAdvisorInjection(injection: CompletedMatchAdvisorInjection): void {
-  const problems: string[] = [];
-  const candidate = injection as unknown as Record<string, unknown>;
-  if (typeof candidate.orgSlug !== "string" || candidate.orgSlug.length === 0) {
-    problems.push("orgSlug (must be a non-empty string)");
+  if (!isPlainObject(injection)) {
+    throw new Error(
+      `CompletedMatchAdvisorPanel injection must be a plain object with "orgSlug" and "actions" fields (received ${describeReceived(injection)}). Injected mode never falls back to production Server Actions or a production organisation context.`,
+    );
   }
-  problems.push(...missingFunctions(candidate.actions, ACTION_KEYS, "actions"));
+
+  const problems: string[] = [];
+  const candidate: Record<string, unknown> = injection;
+
+  if (typeof candidate.orgSlug !== "string") {
+    problems.push(`orgSlug (must be a string, received ${describeReceived(candidate.orgSlug)})`);
+  } else if (candidate.orgSlug.trim().length === 0) {
+    problems.push("orgSlug (must not be empty or whitespace-only)");
+  }
+
+  if (!isPlainObject(candidate.actions)) {
+    problems.push(`actions (must be a plain object with the three handler functions, received ${describeReceived(candidate.actions)})`);
+  } else {
+    problems.push(...missingFunctions(candidate.actions, ACTION_KEYS, "actions"));
+  }
+
   if (problems.length > 0) {
     throw new Error(
-      `CompletedMatchAdvisorPanel injection is incomplete (${problems.join(", ")}). Injected mode never falls back to production Server Actions or a production organisation context; supply every handler and a valid fixture orgSlug.`,
+      `CompletedMatchAdvisorPanel injection is incomplete or invalid (${problems.join(", ")}). Injected mode never falls back to production Server Actions or a production organisation context; supply every handler and a valid fixture orgSlug.`,
     );
   }
 }

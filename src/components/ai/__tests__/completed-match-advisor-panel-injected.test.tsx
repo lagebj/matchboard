@@ -378,14 +378,145 @@ describe("CompletedMatchAdvisorPanel — injected mode", () => {
     const { rerender } = render(<CompletedMatchAdvisorPanel viewModel={makeViewModel({ clarification: makeClarification() })} injection={injectionA} />);
 
     await user.click(screen.getByRole("button", { name: "Yes" }));
+    await user.type(screen.getByPlaceholderText("Or answer in your own words"), "a partial note");
 
-    const injectionB = injectionOf(); // a fresh, equally valid object.
+    // Real selection state (aria-pressed), not just button text, and the free-text input value.
+    expect(screen.getByRole("button", { name: "Yes", pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "No", pressed: false })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Or answer in your own words")).toHaveValue("a partial note");
+
+    const injectionB = injectionOf(); // a fresh, equally valid object — same handler identities' behavior, new object reference.
     rerender(<CompletedMatchAdvisorPanel viewModel={makeViewModel({ clarification: makeClarification() })} injection={injectionB} />);
 
-    // The previously selected option button remains selected (local state survived the new object).
-    expect(screen.getByRole("button", { name: "Yes" })).toHaveTextContent("Yes");
+    // Both the selection and the free-text draft survive the new (but equivalent) injection object.
+    expect(screen.getByRole("button", { name: "Yes", pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "No", pressed: false })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Or answer in your own words")).toHaveValue("a partial note");
+    // No mutation fired merely from the rerender/object swap.
     expect(injectionA.actions.answerClarification).not.toHaveBeenCalled();
     expect(injectionB.actions.answerClarification).not.toHaveBeenCalled();
+    expectNoProductionCalls();
+  });
+
+  it("I21b: hardened validation rejects a null injection, never falling back to production", () => {
+    render(
+      <CaptureError>
+        <CompletedMatchAdvisorPanel viewModel={makeViewModel()} injection={null as unknown as CompletedMatchAdvisorInjection} />
+      </CaptureError>,
+    );
+    expect(screen.getByRole("alert").textContent).toMatch(/plain object/);
+    expectNoProductionCalls();
+  });
+
+  it("I21c: hardened validation rejects an array in place of the injection object", () => {
+    render(
+      <CaptureError>
+        <CompletedMatchAdvisorPanel viewModel={makeViewModel()} injection={[] as unknown as CompletedMatchAdvisorInjection} />
+      </CaptureError>,
+    );
+    expect(screen.getByRole("alert").textContent).toMatch(/plain object/);
+    expectNoProductionCalls();
+  });
+
+  it("I21d: hardened validation rejects an array in place of actions", () => {
+    const malformed = { orgSlug: "fixture-org", actions: [] } as unknown as CompletedMatchAdvisorInjection;
+    render(
+      <CaptureError>
+        <CompletedMatchAdvisorPanel viewModel={makeViewModel()} injection={malformed} />
+      </CaptureError>,
+    );
+    expect(screen.getByRole("alert").textContent).toMatch(/actions \(must be a plain object/);
+    expectNoProductionCalls();
+  });
+
+  it("I21e: hardened validation rejects actions being a non-function value (wrong type)", () => {
+    const malformed = {
+      orgSlug: "fixture-org",
+      actions: { ...makeActions(), dismissInsight: "not-a-function" },
+    } as unknown as CompletedMatchAdvisorInjection;
+    render(
+      <CaptureError>
+        <CompletedMatchAdvisorPanel viewModel={makeViewModel()} injection={malformed} />
+      </CaptureError>,
+    );
+    expect(screen.getByRole("alert").textContent).toMatch(/actions\.dismissInsight \(must be a function, received a string\)/);
+    expectNoProductionCalls();
+  });
+
+  it("I21f: hardened validation rejects a whitespace-only orgSlug", () => {
+    render(
+      <CaptureError>
+        <CompletedMatchAdvisorPanel viewModel={makeViewModel()} injection={injectionOf({}, "   ")} />
+      </CaptureError>,
+    );
+    expect(screen.getByRole("alert").textContent).toMatch(/orgSlug \(must not be empty or whitespace-only\)/);
+    expectNoProductionCalls();
+  });
+
+  it("I21g: hardened validation rejects a non-string orgSlug with a descriptive message", () => {
+    const malformed = { orgSlug: 42, actions: makeActions() } as unknown as CompletedMatchAdvisorInjection;
+    render(
+      <CaptureError>
+        <CompletedMatchAdvisorPanel viewModel={makeViewModel()} injection={malformed} />
+      </CaptureError>,
+    );
+    expect(screen.getByRole("alert").textContent).toMatch(/orgSlug \(must be a string, received a number\)/);
+    expectNoProductionCalls();
+  });
+
+  it("I21h: replacing the injection's handler for one action mid-mount routes to the new handler, not the old one, and leaves unrelated local state intact", async () => {
+    const user = userEvent.setup();
+    const confirmSpyA = vi.fn(async (): Promise<AiInsightActionResult> => ({ success: true }));
+    const confirmSpyB = vi.fn(async (): Promise<AiInsightActionResult> => ({ success: true }));
+    const injectionA = injectionOf({ confirmDevelopmentSuggestion: confirmSpyA });
+
+    const { rerender } = render(
+      <CompletedMatchAdvisorPanel
+        viewModel={makeViewModel({
+          suggestions: [makeSuggestion({ insightId: "sugg-a", title: "Suggestion A" }), makeSuggestion({ insightId: "sugg-b", title: "Suggestion B" })],
+        })}
+        injection={injectionA}
+      />,
+    );
+
+    // Put Suggestion B's card into a failed/error state first, to prove it survives the handler swap untouched.
+    const dismissSpyFails = vi.fn(async (): Promise<AiInsightActionResult> => ({ success: false, error: "Suggestion B dismiss failed." }));
+    rerender(
+      <CompletedMatchAdvisorPanel
+        viewModel={makeViewModel({
+          suggestions: [makeSuggestion({ insightId: "sugg-a", title: "Suggestion A" }), makeSuggestion({ insightId: "sugg-b", title: "Suggestion B" })],
+        })}
+        injection={injectionOf({ confirmDevelopmentSuggestion: confirmSpyA, dismissInsight: dismissSpyFails })}
+      />,
+    );
+    const dismissButtons = screen.getAllByRole("button", { name: "Dismiss" });
+    await user.click(dismissButtons[1]); // Suggestion B.
+    await waitFor(() => expect(screen.getByText("Suggestion B dismiss failed.")).toBeInTheDocument());
+
+    // Now swap only the confirm handler (A -> B) for a *new, valid* injection object, without remounting.
+    const injectionB = injectionOf({ confirmDevelopmentSuggestion: confirmSpyB, dismissInsight: dismissSpyFails });
+    rerender(
+      <CompletedMatchAdvisorPanel
+        viewModel={makeViewModel({
+          suggestions: [makeSuggestion({ insightId: "sugg-a", title: "Suggestion A" }), makeSuggestion({ insightId: "sugg-b", title: "Suggestion B" })],
+        })}
+        injection={injectionB}
+      />,
+    );
+
+    // Suggestion B's error state from before the swap is untouched by the handler replacement.
+    expect(screen.getByText("Suggestion B")).toBeInTheDocument();
+    expect(screen.getByText("Suggestion B dismiss failed.")).toBeInTheDocument();
+
+    const confirmButtons = screen.getAllByRole("button", { name: "Confirm as development observation" });
+    await user.click(confirmButtons[0]); // Suggestion A.
+
+    await waitFor(() => expect(confirmSpyB).toHaveBeenCalledWith("fixture-org", "sugg-a"));
+    expect(confirmSpyA).not.toHaveBeenCalled();
+    // Suggestion B's state is still intact after Suggestion A's own action resolved.
+    expect(screen.getByText("Suggestion B")).toBeInTheDocument();
+    expect(screen.getByText("Suggestion B dismiss failed.")).toBeInTheDocument();
+    expectNoProductionCalls();
   });
 
   it("I22: a new clarification identity gets fresh, unanswered local state", async () => {

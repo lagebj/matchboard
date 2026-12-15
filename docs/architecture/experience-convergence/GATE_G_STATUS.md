@@ -4617,4 +4617,105 @@ issues).
 | Authenticated production-route browser verification | `UNVERIFIED` — not run |
 | Gate B scenario adoption (`AU-B1`) | Deferred, not started |
 
-| **Overall G2 / `CompletedMatchAdvisorPanel` seam verdict** | **`IMPLEMENTED_AWAITING_REVIEW`** — PR [#910](https://github.com/lagebj/matchboard/pull/910), not yet merged |
+| **Overall G2 / `CompletedMatchAdvisorPanel` seam verdict** | **`IMPLEMENTED_AWAITING_REVIEW`** — PR [#910](https://github.com/lagebj/matchboard/pull/910), not yet merged (verdict content unchanged by the remediation round below) |
+
+#### Remediation round (same PR, before merge) — owner review findings
+
+**Findings (owner review of PR #910's original HEAD `feacc0356a0bc5db0003280ef7f0e1e37bda9430`).** Items
+1-24 above are unchanged and still hold. The owner found three targeted findings, scoped strictly
+to this work item (no Slice G2 expansion); all three are fixed in this same branch, no new PR
+opened.
+
+1. **Finding 1 — `I21` asserted button text, not real selection state.** The original `I21` ("a
+   newly allocated but equivalent injection object on rerender triggers no mutation or state
+   reset") only checked `toHaveTextContent("Yes")` on the clarification option button, which is
+   trivially true regardless of whether that option is actually selected. Fixed two ways: (a) the
+   clarification option buttons in `completed-match-advisor-panel.tsx` now carry a real
+   `aria-pressed={selectedOption === option}` attribute — the same toggle-button convention already
+   used elsewhere in this codebase (`debrief-steps-ui.tsx`, `round-board.tsx`, several Touchline
+   pitch components), not a test-only hack; (b) `I21` now asserts `getByRole("button", { name:
+   "Yes", pressed: true })` and `getByRole("button", { name: "No", pressed: false })` both before
+   and after the rerender, plus that the free-text draft (`"a partial note"`) survives the swap,
+   plus the existing no-mutation assertion.
+
+2. **Finding 2 — `assertCompletedMatchAdvisorInjection()` did not reject malformed root/`actions`
+   values or whitespace-only `orgSlug`, and its messages were not fully descriptive.** Before this
+   round: a `null` or array `injection` would have thrown an unrelated `TypeError` on property
+   access instead of a controlled, fail-closed error; a non-object `actions` (e.g. an array) fell
+   through to the same generic `missingFunctions()` path as a fully-absent one; a whitespace-only
+   `orgSlug` (e.g. `"   "`) passed the `.length === 0` check and was accepted. Fixed:
+   - A new `isPlainObject()` guard rejects the root `injection` up front when it is `null`, an
+     array, or any other non-object value, with a message naming what was actually received
+     (`describeReceived()`: `"null"`, `"an array"`, `"an object"`, or `"a <typeof>"`).
+   - `actions` is validated with the same `isPlainObject()` guard before `missingFunctions()` runs,
+     so an array or other non-object `actions` is now named explicitly
+     (`"actions (must be a plain object with the three handler functions, received an array)"`)
+     rather than silently falling through to "every key missing."
+   - `orgSlug` validation now checks `typeof` first (non-string gets its own descriptive message,
+     e.g. `"orgSlug (must be a string, received a number)"`), then `.trim().length === 0`
+     (whitespace-only gets `"orgSlug (must not be empty or whitespace-only)"`, distinct from the
+     empty-string message).
+   - Each missing-handler message now also names what was received in its place (e.g.
+     `"actions.dismissInsight (must be a function, received a string)"`), not just that it was
+     missing.
+   - No behavior changed for any previously-valid injection; fail-closed, never-fall-back-to-
+     production semantics are unchanged (regression-tested by `I15`-`I18`, still green, plus the
+     new cases below).
+   - New regression tests in `completed-match-advisor-panel-injected.test.tsx`: `I21b` (`null`
+     injection), `I21c` (array injection), `I21d` (array `actions`), `I21e` (non-function handler
+     value, wrong type), `I21f` (whitespace-only `orgSlug`), `I21g` (non-string `orgSlug` with a
+     descriptive message) — each asserts the exact descriptive message and that no production
+     Server Action is ever called.
+
+3. **Finding 3 — no test proved a handler-identity swap mid-mount routes to the new handler and
+   leaves unrelated state alone.** `I21` already proved a *new-but-equivalent* injection object
+   triggers no mutation; it did not prove that *replacing one handler's identity* (not just the
+   object wrapping it) actually takes effect for the next mutation, nor that an unrelated card's
+   already-established state (its own pending/outcome/error) survives that swap untouched. New
+   test `I21h`: mounts with `confirmDevelopmentSuggestion` spy A; first drives Suggestion B's card
+   into a failed/error state; then rerenders (no remount) with a new injection object whose
+   `confirmDevelopmentSuggestion` is spy B instead; triggers Suggestion A's confirm action; asserts
+   spy B (not spy A) receives the call, and that Suggestion B's pre-existing error state is
+   unchanged both immediately after the handler swap and after Suggestion A's own action resolves.
+   This is possible precisely because handlers are read through a ref updated after each commit
+   (item 6 above) — the ref always points at the latest injection's handlers, so a handler-identity
+   change takes effect for the *next* interaction without disturbing any card's existing local
+   state or firing anything on its own.
+
+4. **No new Gate G scope.** All three findings are narrow corrections to this PR's own
+   not-yet-merged implementation and tests — no production Server Action, the AI Advisor domain
+   model, or any read-side operation was touched; no other G2 work item (#1-4 merged, #6-7 pending)
+   was touched; mode stability and the canonical-evidence-protection invariant (item 20 above) are
+   unchanged and re-verified by the existing `I19`/`I20`/`I26` cases, still green.
+
+5. **Tests after remediation.** `completed-match-advisor-panel.test.tsx`: unchanged, 17/17 still
+   green. `completed-match-advisor-panel-injected.test.tsx`: 33 cases (the original 26 plus `I21b`-
+   `I21g`, six new validation-rejection cases, plus `I21h`, the handler-replacement case) — **50/50
+   passing**, run via `npx vitest run --config vitest.config.components.ts`. Full local re-run after
+   this round: full node suite (`vitest run`, same pre-existing-on-`main` exclusion as before)
+   655/655 files, 7464 passed + 1 skipped; full component suite 237/237 files, **1700/1700
+   passing**; `npm run lint` clean (same 3 pre-existing unrelated warnings); `npx tsc --noEmit`
+   clean; `npm run validate -- --fast` 13/13 steps passed.
+
+6. **Version.** Not incremented again — this remediation is within the same logical PR/change set
+   that already bumped `0.169.35 → 0.169.36`.
+
+7. **Final CI result and HEAD SHA.** Recorded in the PR description against this remediation
+   round's actual final HEAD, not asserted here in advance.
+
+**Remediation verdict:**
+
+| Dimension | Verdict |
+|---|---|
+| `I21` asserts real selection/input state, not just button text | `PASS` (finding 1) |
+| Clarification option buttons expose real, accessible selection state (`aria-pressed`) | `PASS` (finding 1) |
+| Malformed root `injection` (`null`, array) fails closed with a descriptive message | `PASS` (finding 2, `I21b`/`I21c`) |
+| Malformed `actions` (non-object, e.g. array) fails closed with a descriptive message | `PASS` (finding 2, `I21d`) |
+| A non-function handler value fails closed, naming the received type | `PASS` (finding 2, `I21e`) |
+| Whitespace-only `orgSlug` fails closed, distinct from the empty-string case | `PASS` (finding 2, `I21f`) |
+| Non-string `orgSlug` fails closed with a descriptive message | `PASS` (finding 2, `I21g`) |
+| No fallback to a production Server Action in any new rejection case | `PASS` (finding 2) |
+| A handler-identity swap mid-mount routes the next mutation to the new handler, not the old one | `PASS` (finding 3, `I21h`) |
+| An unrelated card's existing local state survives a handler swap untouched | `PASS` (finding 3, `I21h`) |
+| No new Gate G scope; other G2 work items untouched | `PASS` |
+| Component tests | `PASS` (50/50, see PR for full-suite results) |
