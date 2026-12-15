@@ -22,7 +22,7 @@ merges.
 | `AU-E7` (base only) | G1 | `MERGED` | [#901](https://github.com/lagebj/matchboard/pull/901) @ `05b94d0ebaf248617b456a0ef7743d833b359ebd` | Team Season Patterns / Team Detail Patterns tab conformance (`GATE-E-W3-E07-TWO-WINDOWS`, `GATE-E-W3-E07-INSUFFICIENT`). `ALREADY_CONFORMANT` for the real production Team Season Profile domain layer and Team Detail presentation. Corrected the Gate F target wording ("Season Review seasonal themes") against the real ownership chain — the production surface is Team Detail's own Patterns tab, not a Season Review tab. Found and fixed three real, previously-undetected navigation defects: an invalid/cross-organisation `periodId` crashed the route instead of falling back safely; the Team Detail season-change redirect shim silently dropped its own query string; and ordinary season selection used an organisation-unscoped path that redirected a coach with more than one eligible organisation membership to `/organisations` instead of preserving Team Detail's own already-known organisation context. A fourth, identical pair of defects in the sibling Teams-overview redirect/selector was disclosed and extended into issue #900, not fixed here (out of this unit's named ownership). The per-window breakdown half remains a separate, technically undesigned `NEW_CAPABILITY`, **not** implemented here. Overall AU-E7 base verdict `PARTIAL` — see "AU-E7" below. |
 | G2 / `MatchTacticsPanel` seam | G2 | `MERGED` | [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109` | First of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `MatchTacticsPanel` and its three nested controls (`AbsenceControl`, `AddPlayerDialog`, `FormationLibraryDrawer`); production behavior unchanged except one disclosed same-branch fix (failed initial load now reachable as an error + Retry state instead of an indefinite "Loading…"). Disclosed-not-fixed: issue [#902](https://github.com/lagebj/matchboard/issues/902). Merged 2026-12-13. See "Slice G2" below. |
 | G2 / `PlannedPlayingTimePanel` seam | G2 | `MERGED` | [#904](https://github.com/lagebj/matchboard/pull/904) @ `99850924591d33822270eca297aa70b4a183115e` | Second of seven Slice G2 injection seams. Typed, atomic injected mode for the real production `PlannedPlayingTimePanel`; production self-fetch behavior unchanged. Merged 2026-12-14. See "Slice G2" below. |
-| G2 / `CoachingIntentSelector` seam | G2 | `IMPLEMENTED_AWAITING_REVIEW` | [#905](https://github.com/lagebj/matchboard/pull/905) | Third of seven Slice G2 injection seams. Completes and hardens the existing Gate C W2 (P1-06) per-operation override pair into one atomic, typed `injection` contract; both legacy overrides remain accepted but only as a complete pair. Also fixes a pre-existing reliability gap: a failed/thrown set or remove previously still (or could still) appear saved. See "Slice G2" below. |
+| G2 / `CoachingIntentSelector` seam | G2 | `MERGED` | [#905](https://github.com/lagebj/matchboard/pull/905) @ `fab3120a651d9d7cd9f847256e421bdf0c1090e2` | Third of seven Slice G2 injection seams. Completes and hardens the existing Gate C W2 (P1-06) per-operation override pair into one atomic, typed `injection` contract; both legacy overrides remain accepted but only as a complete pair. Also fixes a pre-existing reliability gap: a failed/thrown set or remove previously still (or could still) appear saved. One review-remediation round (same PR, before merge) fixed two further findings: a Round Board integration-boundary gap (an incomplete/absent coaching-intent command pair could still reach production) and a source-kind-switching gap (legacy override pair <-> `injection` could swap without remounting). Merged 2026-12-14. See "Slice G2" below. |
 
 **Slice G1 reconciliation (2026-12-13):** PR #901 (`AU-E7` base) merged on 2026-12-12 as
 `05b94d0ebaf248617b456a0ef7743d833b359ebd`, overall `AU-E7` base verdict `PARTIAL` (unchanged —
@@ -3762,7 +3762,7 @@ Slice G2 is **not** complete until all seven have landed.
 |---|---|---|---|
 | 1 | `MatchTacticsPanel` (`src/components/matches/match-tactics-panel.tsx`) | `MERGED` | [#903](https://github.com/lagebj/matchboard/pull/903) @ `ce81448b14402f24e67307a68fa97b9c09ad7109` |
 | 2 | `PlannedPlayingTimePanel` (`src/components/matches/match-detail/planned-playing-time-panel.tsx`) | `MERGED` | [#904](https://github.com/lagebj/matchboard/pull/904) @ `99850924591d33822270eca297aa70b4a183115e` |
-| 3 | `CoachingIntentSelector` (`src/components/matches/coaching-intent-selector.tsx`) | `IMPLEMENTED_AWAITING_REVIEW` | [#905](https://github.com/lagebj/matchboard/pull/905) |
+| 3 | `CoachingIntentSelector` (`src/components/matches/coaching-intent-selector.tsx`) | `MERGED` | [#905](https://github.com/lagebj/matchboard/pull/905) @ `fab3120a651d9d7cd9f847256e421bdf0c1090e2` |
 | 4 | `MatchFormatOverrideControls` | `PENDING` | — |
 | 5 | `CompletedMatchAdvisorPanel` | `PENDING` | — |
 | 6 | `EventMatchLineupPanel` | `PENDING` | — |
@@ -4070,8 +4070,11 @@ reliability correction in item 7 (same-branch, not filed as an issue).
 
 ### G2 / `CoachingIntentSelector` — injection seam
 
-**Status:** `IMPLEMENTED_AWAITING_REVIEW` — PR [#905](https://github.com/lagebj/matchboard/pull/905), not yet merged. Do not mark this item merged,
-`AU-B1` ready, or Slice G2 complete until it actually merges.
+**Status:** `MERGED` — PR [#905](https://github.com/lagebj/matchboard/pull/905) @ `fab3120a651d9d7cd9f847256e421bdf0c1090e2`,
+merged 2026-12-14. This status line, the table rows above, and the verdict table below are updated
+by this reconciliation to reflect that merge; every finding below is unchanged from when it was
+written (no new verification claim is added by this reconciliation). `AU-B1` and Slice G2 remain
+**not** ready/complete — four of the seven G2 work items are still `PENDING`.
 
 **Review remediation round (same PR, before merge).** An independent review of this PR's original
 HEAD (`5bf385b82acda4b01f6ab969449f4ebff30e73b5`) found two real findings, both fixed in this same
@@ -4263,4 +4266,4 @@ in item 9 (deliberately not filed as a new issue — see that item for why).
 | Authenticated production-route browser verification | `UNVERIFIED` — not run |
 | Gate B scenario adoption (`AU-B1`) | Deferred, not started |
 
-| **Overall G2 / `CoachingIntentSelector` seam verdict** | **`IMPLEMENTED_AWAITING_REVIEW`** |
+| **Overall G2 / `CoachingIntentSelector` seam verdict** | **`MERGED`** (verdict content unchanged by this merge-reconciliation) |
